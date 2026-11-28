@@ -278,35 +278,33 @@ function App() {
               />
 
               {emailFactor && (
-                <TextInput
-                  label="Email address"
-                  placeholder="you@example.com"
-                  value={emailIdentifier}
-                  onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
-                  disabled={busy}
-                  rightSectionPointerEvents="all"
-                  rightSection={
-                    <Button size="sm" onClick={submitEmail} loading={busy}>
-                      Send link
-                    </Button>
-                  }
-                />
+                <>
+                  <TextInput
+                    label="Email address"
+                    placeholder="you@example.com"
+                    value={emailIdentifier}
+                    onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
+                    disabled={busy}
+                  />
+                  <Button fullWidth onClick={submitEmail} loading={busy}>
+                    Send link
+                  </Button>
+                </>
               )}
 
               {otpFactor && (
-                <TextInput
-                  label="Mobile number"
-                  placeholder="+86…"
-                  value={otpIdentifier}
-                  onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
-                  disabled={busy}
-                  rightSectionPointerEvents="all"
-                  rightSection={
-                    <Button size="sm" onClick={submitOtpRequest} loading={busy}>
-                      Send code
-                    </Button>
-                  }
-                />
+                <>
+                  <TextInput
+                    label="Mobile number"
+                    placeholder="+86…"
+                    value={otpIdentifier}
+                    onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
+                    disabled={busy}
+                  />
+                  <Button fullWidth onClick={submitOtpRequest} loading={busy}>
+                    Send code
+                  </Button>
+                </>
               )}
 
               {(emailFactor || otpFactor) && (passkeyFactor || socialProviders.length > 0) && (

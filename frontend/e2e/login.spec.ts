@@ -6,7 +6,7 @@ import { readState, latestMagicLink } from './support/harness'
 // magic-link flow against the real janux backend (G-165).
 //
 // The form renders a username field plus an always-visible email field with a
-// "Send link" button on its right; submitting POSTs to
+// "Send link" button beneath it; submitting POSTs to
 // /api/v1/auth/email/request and the server drops a verification link onto the
 // wire — captured here by the mock Resend endpoint, then followed in-browser
 // exactly as a user would click the email.
