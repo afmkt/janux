@@ -2520,35 +2520,6 @@ export type OpenapiTotpEnrollResponses = {
 
 export type OpenapiTotpEnrollResponse = OpenapiTotpEnrollResponses[keyof OpenapiTotpEnrollResponses];
 
-export type OpenapiTotpEnroll2Data = {
-    body: OpenapiTotpEnrollTotpRequest;
-    path?: never;
-    query?: never;
-    url: '/api/v1/auth/totp/enroll';
-};
-
-export type OpenapiTotpEnroll2Errors = {
-    /**
-     * Failed
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Account locked after repeated verify failures
-     */
-    429: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiTotpEnroll2Error = OpenapiTotpEnroll2Errors[keyof OpenapiTotpEnroll2Errors];
-
-export type OpenapiTotpEnroll2Responses = {
-    /**
-     * Success
-     */
-    200: OpenapiTotpEnrollTotpResponse;
-};
-
-export type OpenapiTotpEnroll2Response = OpenapiTotpEnroll2Responses[keyof OpenapiTotpEnroll2Responses];
-
 export type OpenapiTotpVerifyData = {
     body: OpenapiTotpVerifyTotpRequest;
     path?: never;
@@ -2577,35 +2548,6 @@ export type OpenapiTotpVerifyResponses = {
 };
 
 export type OpenapiTotpVerifyResponse = OpenapiTotpVerifyResponses[keyof OpenapiTotpVerifyResponses];
-
-export type OpenapiTotpVerify2Data = {
-    body: OpenapiTotpVerifyTotpRequest;
-    path?: never;
-    query?: never;
-    url: '/api/v1/auth/totp/verify';
-};
-
-export type OpenapiTotpVerify2Errors = {
-    /**
-     * Failed
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Account locked after repeated verify failures
-     */
-    429: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiTotpVerify2Error = OpenapiTotpVerify2Errors[keyof OpenapiTotpVerify2Errors];
-
-export type OpenapiTotpVerify2Responses = {
-    /**
-     * Success
-     */
-    200: OpenapiUtilsApiResponse_String_;
-};
-
-export type OpenapiTotpVerify2Response = OpenapiTotpVerify2Responses[keyof OpenapiTotpVerify2Responses];
 
 export type OpenapiVerifyVerifyData = {
     body?: never;

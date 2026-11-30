@@ -4444,52 +4444,6 @@
       }
     },
     "/api/v1/auth/totp/enroll": {
-      "get": {
-        "operationId": "openapi.totp.enroll",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.totp.EnrollTotpRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.totp.EnrollTotpResponse"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Failed"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Account locked after repeated verify failures"
-          }
-        },
-        "summary": "Enroll TOTP"
-      },
       "post": {
         "operationId": "openapi.totp.enroll",
         "requestBody": {
@@ -4538,52 +4492,6 @@
       }
     },
     "/api/v1/auth/totp/verify": {
-      "get": {
-        "operationId": "openapi.totp.verify",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.totp.VerifyTotpRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Failed"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Account locked after repeated verify failures"
-          }
-        },
-        "summary": "Request Magic Link"
-      },
       "post": {
         "operationId": "openapi.totp.verify",
         "requestBody": {

@@ -246,8 +246,8 @@ fn line_material(
 
 /// Query parameters whose VALUES are one-shot secrets or credentials
 /// (G-140). The audit hoop logs the request URI, and several ceremonies
-/// accept their secret as a query parameter (GET-routed `totp/verify`,
-/// magic-link landings, social callbacks, device flow) — logging those
+/// accept their secret as a query parameter (magic-link landings,
+/// social callbacks, device flow) — logging those
 /// verbatim writes live credentials into the log sink. Matched
 /// case-insensitively; the parameter NAME is kept (it identifies the
 /// flow), the value is not.

@@ -216,14 +216,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         // enrollment must work with any valid single-factor
                         // session, otherwise MFA step-up is circular.
                         .hoop(crate::audit::audit)
-                        .post(crate::totp::enroll)
-                        .get(crate::totp::enroll),
+                        .post(crate::totp::enroll),
                 )
                 .push(
                     Router::with_path("totp/verify")
                         .hoop(crate::audit::audit)
-                        .post(crate::totp::verify)
-                        .get(crate::totp::verify),
+                        .post(crate::totp::verify),
                 )
                 .push(
                     // Long-lived API key: session-gated, but an API key may
