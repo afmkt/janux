@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Alert, Button, Group, Text, TextInput } from '@mantine/core'
-import { openapiTotpEnroll, openapiTotpVerify } from '../../api'
+import { openapiTotpEnroll2, openapiTotpVerify2 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { envelope, type AuthSignal } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
@@ -41,7 +41,7 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
         // Step 1: the CURRENT code exchanges for a one-time step-up token
         // (the server consumes the code and re-exposes nothing).
       const { ok, data } = await run(() =>
-        openapiTotpEnroll({ body: { name: credName.trim() || 'default', code: code.trim() } }),
+        openapiTotpEnroll2({ body: { name: credName.trim() || 'default', code: code.trim() } }),
          )
       if (!ok) return
       const token = envelope<{ token?: string }>(data).data?.token
@@ -54,7 +54,7 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
       // Step 2: the NEXT code completes the step-up; the re-minted session
       // lands in the HttpOnly cookie (G-139) carrying the totp factor.
     const { ok } = await run(() =>
-      openapiTotpVerify({
+      openapiTotpVerify2({
         body: {
           user: me.username,
           name: credName.trim() || 'default',

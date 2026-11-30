@@ -19,8 +19,8 @@ import {
   openapiOtpAddVerify,
   openapiPasskeyRequest,
   openapiPasskeyVerify,
-  openapiTotpEnroll,
-  openapiTotpVerify,
+  openapiTotpEnroll2,
+  openapiTotpVerify2,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
@@ -197,7 +197,7 @@ function AccountTab() {
   const startEnroll = async () => {
     if (!credName.trim()) return
     setNotice(null)
-    const { ok, data } = await run(() => openapiTotpEnroll({ body: { name: credName.trim() } }))
+    const { ok, data } = await run(() => openapiTotpEnroll2({ body: { name: credName.trim() } }))
     if (!ok) return
     const d = envelope<{ token?: string; uri?: string; qr?: string }>(data).data
     if (!d?.token) return setError('Unexpected enroll response')
@@ -207,7 +207,7 @@ function AccountTab() {
   const confirmEnroll = async () => {
     if (!me || !pending || !code.trim()) return
     const { ok } = await run(() =>
-      openapiTotpVerify({
+      openapiTotpVerify2({
         body: {
           user: me.username,
           name: credName.trim(),
