@@ -13,6 +13,21 @@ export function bytesToBase64url(value: ArrayBuffer): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+// The server's `PasskeyResponse.publicKey` carries the *whole* webauthn-rs
+// ChallengeResponse, and that response's OWN `publicKey` field holds the DOM
+// options (challenge, user, allowCredentials, …) — i.e. the wire shape is
+// `{ publicKey: { publicKey: <options> }, token }`. Reach the options through
+// that inner level. Nesting-agnostic on purpose: a server that emits the
+// options directly at `publicKey` still satisfies this via the `?? publicKey`
+// fall-through, so the read survives a future single-level fix. The generic
+// keeps the caller's option type through the unwrap.
+export function challengeOptions<T>(
+  publicKey: { publicKey?: T } | T | undefined,
+): T | undefined {
+  const inner = (publicKey as { publicKey?: T } | undefined)?.publicKey
+  return inner ?? (publicKey as T | undefined)
+}
+
 interface ChallengeResponse {
   publicKey: {
     challenge: string
@@ -43,16 +58,20 @@ export async function passkeyCeremony(
     throw new Error(challengeData.detail ?? `Passkey challenge failed (${challengeRes.status})`)
   }
 
-  if (challengeData.publicKey.pubKeyCredParams || challengeData.publicKey.user) {
+  const opts = challengeOptions(challengeData.publicKey)
+  if (!opts) {
+    throw new Error('Unexpected passkey challenge response')
+  }
+  if (opts.pubKeyCredParams || opts.user) {
     throw new Error('This account has no passkey yet — sign in another way first')
   }
 
   const options: PublicKeyCredentialRequestOptions = {
-    challenge: base64urlToBytes(challengeData.publicKey.challenge),
-    rpId: challengeData.publicKey.rpId,
-    timeout: challengeData.publicKey.timeout,
-    userVerification: challengeData.publicKey.userVerification as UserVerificationRequirement | undefined,
-    allowCredentials: (challengeData.publicKey.allowCredentials ?? []).map((c) => ({
+    challenge: base64urlToBytes(opts.challenge),
+    rpId: opts.rpId,
+    timeout: opts.timeout,
+    userVerification: opts.userVerification as UserVerificationRequirement | undefined,
+    allowCredentials: (opts.allowCredentials ?? []).map((c) => ({
       type: c.type as PublicKeyCredentialType,
       id: base64urlToBytes(c.id),
     })),

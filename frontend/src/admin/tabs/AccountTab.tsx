@@ -21,7 +21,7 @@ import {
   openapiPasskeyVerify,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
-import { base64urlToBytes, bytesToBase64url } from '../../login/webauthn'
+import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
 import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
@@ -89,7 +89,9 @@ function AccountTab() {
     const req = await run(() => openapiPasskeyRequest({ body: me.username }))
     if (!req.ok) return
     const challenge = req.data as { publicKey?: PublicKeyCredentialCreationOptionsJSON; token?: string }
-    const opts = challenge.publicKey
+    // The server nests the webAuthn options one level under the challenge
+    // response's own `publicKey`; unwrap to the DOM options.
+    const opts = challengeOptions(challenge.publicKey)
     const token = challenge.token
     if (!opts || !token) {
       setError('Unexpected passkey challenge response')
