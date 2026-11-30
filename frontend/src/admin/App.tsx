@@ -28,7 +28,6 @@ import KeysTab from './tabs/KeysTab'
 import TenantsTab from './tabs/TenantsTab'
 import OidcConfigTab from './tabs/OidcConfigTab'
 import MetricsTab from './tabs/MetricsTab'
-import MfaTab from './tabs/MfaTab'
 import AccountTab from './tabs/AccountTab'
 
 const authed = setupAuth()
@@ -53,7 +52,6 @@ type Section =
   | 'domains'
   | 'providers'
   | 'oidc'
-  | 'mfa'
   | 'keys'
   | 'clients'
   | 'metrics'
@@ -73,7 +71,6 @@ const NAV: NavEntry[] = [
   { section: 'domains', label: 'Domains', group: 'Directory' },
   { section: 'providers', label: 'Social providers', group: 'Authentication' },
   { section: 'oidc', label: 'OIDC config', group: 'Authentication' },
-  { section: 'mfa', label: 'MFA', group: 'Authentication' },
   { section: 'keys', label: 'Signing keys', group: 'Security' },
   { section: 'clients', label: 'OAuth2 clients', group: 'Security' },
   { section: 'metrics', label: 'Metrics', group: 'Insights' },
@@ -145,8 +142,6 @@ function SectionContent({
       return <ProvidersTab />
     case 'oidc':
       return <OidcConfigTab />
-    case 'mfa':
-      return <MfaTab />
     case 'keys':
       return <KeysTab />
     case 'clients':

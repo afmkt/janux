@@ -19,6 +19,8 @@ import {
   openapiOtpAddVerify,
   openapiPasskeyRequest,
   openapiPasskeyVerify,
+  openapiTotpEnroll,
+  openapiTotpVerify,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
@@ -48,6 +50,11 @@ function AccountTab() {
   const [keyRoles, setKeyRoles] = useState<string[]>([])
   const [mintedToken, setMintedToken] = useState<string | null>(null)
   const [mintedExpires, setMintedExpires] = useState<number | null>(null)
+
+  // TOTP second-factor enrollment (self-service)
+  const [credName, setCredName] = useState('default')
+  const [pending, setPending] = useState<{ token: string; uri: string; qr: string } | null>(null)
+  const [code, setCode] = useState('')
 
   const addEmail = async () => {
     if (!email.trim()) return
@@ -185,6 +192,44 @@ function AccountTab() {
     }
   }
 
+  // TOTP enrollment: mint a secret + enrollment token, then prove possession with
+  // a code to activate the record and re-mint the session carrying the factor.
+  const startEnroll = async () => {
+    if (!credName.trim()) return
+    setNotice(null)
+    const { ok, data } = await run(() => openapiTotpEnroll({ body: { name: credName.trim() } }))
+    if (!ok) return
+    const d = envelope<{ token?: string; uri?: string; qr?: string }>(data).data
+    if (!d?.token) return setError('Unexpected enroll response')
+    setPending({ token: d.token, uri: d.uri ?? '', qr: d.qr ?? '' })
+  }
+
+  const confirmEnroll = async () => {
+    if (!me || !pending || !code.trim()) return
+    const { ok } = await run(() =>
+      openapiTotpVerify({
+        body: {
+          user: me.username,
+          name: credName.trim(),
+          code: code.trim(),
+          token: pending.token,
+          cookie: SESSION_COOKIE,
+        },
+      }),
+    )
+    if (!ok) return
+    setPending(null)
+    setCode('')
+    setNotice('TOTP enrolled — your session was re-minted with the second factor.')
+    refresh()
+  }
+
+  const qrSrc = pending?.qr
+    ? pending.qr.startsWith('data:')
+      ? pending.qr
+      : `data:image/png;base64,${pending.qr}`
+    : null
+
   const keyRoleOptions = (me?.roles ?? []).map((r) => ({ value: r, label: r }))
 
   return (
@@ -261,6 +306,53 @@ function AccountTab() {
         Adding credentials requires a recently authenticated session (sudo mode) — if you get a
         403, sign in again first.
       </Text>
+
+      <Title order={4}>Authenticator apps (TOTP)</Title>
+      <Text size="xs" c="dimmed">
+        A time-based one-time code (Google Authenticator, 1Password, …) as a step-up second factor.
+      </Text>
+      {!pending ? (
+        <Group align="flex-end">
+          <TextInput
+            label="Credential name"
+            placeholder="default"
+            value={credName}
+            onChange={(e) => setCredName(e.currentTarget.value)}
+            disabled={busy}
+          />
+          <Button onClick={startEnroll} loading={busy}>
+            Enroll TOTP
+          </Button>
+        </Group>
+      ) : (
+        <Stack gap="sm">
+          <Text size="sm">
+            Scan the QR code (or enter the URI manually) in your authenticator app, then confirm
+            with a code:
+          </Text>
+          {qrSrc && <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />}
+          <Text size="xs" c="dimmed" className="text-break">
+            {pending.uri}
+          </Text>
+          <Group align="flex-end">
+            <TextInput
+              label="Code"
+              placeholder="123456"
+              value={code}
+              onChange={(e) => setCode(e.currentTarget.value)}
+              disabled={busy}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+            />
+            <Button onClick={confirmEnroll} loading={busy} disabled={!code.trim()}>
+              Confirm enrollment
+            </Button>
+            <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>
+              Cancel
+            </Button>
+          </Group>
+        </Stack>
+      )}
 
       <Title order={4}>API keys</Title>
       <Text size="sm" c="dimmed">

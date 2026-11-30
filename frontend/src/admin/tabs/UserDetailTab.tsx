@@ -10,6 +10,7 @@ import {
   MultiSelect,
   Select,
   Stack,
+  Table,
   Text,
   Title,
 } from '@mantine/core'
@@ -19,6 +20,8 @@ import {
   openapiOtpRemove,
   openapiPasskeyDeactivate,
   openapiRoleAllRoles,
+  openapiTotpListTotp,
+  openapiTotpRemoveTotp,
   openapiUserActivateUser,
   openapiUserAddRole,
   openapiUserDeleteUser,
@@ -37,6 +40,11 @@ const LIFETIME_OPTIONS = [
   { value: '2592000', label: '30 days' },
   { value: '31536000', label: '1 year' },
 ]
+
+interface TotpRecord {
+  name: string
+  active: boolean
+}
 
 interface UserDetailTabProps {
   username: string
@@ -62,6 +70,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const [keyRoles, setKeyRoles] = useState<string[]>([])
   const [mintedToken, setMintedToken] = useState<string | null>(null)
   const [mintedExpires, setMintedExpires] = useState<number | null>(null)
+  const [totpRecords, setTotpRecords] = useState<TotpRecord[]>([])
 
   const loadRoles = useCallback(async () => {
     const { ok, data } = await run(() => openapiUserUserRoles({ query: { user: username } }))
@@ -185,6 +194,20 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     }
   }
 
+  // Admin management of this user's TOTP credentials (list/remove are admin-gated).
+  const listTotp = useCallback(async () => {
+    const { ok, data } = await run(() => openapiTotpListTotp({ body: { name: username } }))
+    if (!ok) return
+    setTotpRecords(pageItems<TotpRecord>(data))
+  }, [run, username])
+
+  const removeTotp = async (name: string) => {
+    if (!window.confirm(`Remove TOTP credential "${name}" from "${username}"?`)) return
+    const { ok } = await run(() => openapiTotpRemoveTotp({ body: { name: username, totp: name } }))
+    if (!ok) return
+    void listTotp()
+  }
+
   const roleOptions = catalog.map((r) => ({ value: r.name, label: `${r.name} (L${r.level})` }))
   // Key roles must be a subset of the *session* roles (backend rule).
   const keyRoleOptions = (me?.roles ?? []).map((r) => ({ value: r, label: r }))
@@ -296,6 +319,50 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
             Remove mobile…
           </Button>
         </Group>
+      </Card>
+
+      {/* ── TOTP credentials (admin) ────────────────────────────────────── */}
+      <Card withBorder padding="md" radius="md">
+        <Title order={4} mb="sm">
+          TOTP credentials
+        </Title>
+        <Text size="sm" c="dimmed" mb="md">
+          Authenticator-app second factors enrolled by this user. Listing and removal are
+          admin-gated.
+        </Text>
+        <Group gap="xs" mb="md">
+          <Button size="sm" variant="default" disabled={busy} onClick={() => void listTotp()}>
+            List TOTP
+          </Button>
+        </Group>
+        <Table>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Name</Table.Th>
+              <Table.Th>Active</Table.Th>
+              <Table.Th>Actions</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {totpRecords.map((rec) => (
+              <Table.Tr key={rec.name}>
+                <Table.Td>{rec.name}</Table.Td>
+                <Table.Td>{rec.active ? 'yes' : 'no'}</Table.Td>
+                <Table.Td>
+                  <Button
+                    size="xs"
+                    color="red"
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => removeTotp(rec.name)}
+                  >
+                    Remove
+                  </Button>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
       </Card>
 
       {/* ── API keys (self only) ────────────────────────────────────────── */}
