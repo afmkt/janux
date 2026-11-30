@@ -73,3 +73,47 @@ body {
     background: rgb(0 0 0 / 0.3);
   }
 }
+
+/* ─── Field styling, shipped static ───────────────────────────────────────────
+   The server's `style-src 'self'` CSP blocks inline `style` attributes, so these
+   replace the React `style={{...}}` props in ./tabs. All but `.danger-card` set
+   only properties Mantine does not itself set, so a plain class wins. The danger
+   card must beat Mantine's Paper border, which is drawn from `--paper-border-color`
+   (default gray) on the same element at equal specificity — the `!important` makes
+   the override win regardless of stylesheet load order. */
+.th-actions {
+  width: 100px;
+}
+.row-clickable {
+  cursor: pointer;
+}
+.field-min-140 {
+  min-width: 140px;
+}
+.field-grow-180 {
+  flex: 1;
+  min-width: 180px;
+}
+.field-grow-200 {
+  flex: 1;
+  min-width: 200px;
+}
+.code-block {
+  word-break: break-all;
+  max-height: 200px;
+  overflow: auto;
+}
+.text-break {
+  word-break: break-all;
+}
+.danger-card {
+  border-color: var(--mantine-color-red-6) !important;
+}
+.metrics {
+  white-space: pre-wrap;
+  font-family: monospace;
+  font-size: 0.75rem;
+  background: var(--mantine-color-gray-filled-hover);
+  padding: 0.75rem;
+  border-radius: 4px;
+}

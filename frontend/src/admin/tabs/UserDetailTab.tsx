@@ -269,7 +269,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
             searchable
             clearable
             disabled={busy}
-            style={{ flex: 1, minWidth: 180 }}
+            className="field-grow-180"
           />
           <Button onClick={addRole} loading={busy} disabled={!roleToAdd}>
             Add
@@ -315,7 +315,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
               value={lifetime}
               onChange={setLifetime}
               disabled={busy}
-              style={{ minWidth: 140 }}
+              className="field-min-140"
             />
             <MultiSelect
               label="Roles (optional subset)"
@@ -325,7 +325,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
               onChange={setKeyRoles}
               disabled={busy}
               clearable
-              style={{ flex: 1, minWidth: 200 }}
+              className="field-grow-200"
             />
             <Button onClick={mintApiKey} loading={busy}>
               Mint API key
@@ -349,7 +349,12 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
       )}
 
       {/* ── Danger zone ─────────────────────────────────────────────────── */}
-      <Card withBorder padding="md" radius="md" style={{ borderColor: 'var(--mantine-color-red-6)' }}>
+      <Card
+        withBorder
+        padding="md"
+        radius="md"
+        className="danger-card"
+      >
         <Title order={4} mb="sm" c="red">
           Danger zone
         </Title>
@@ -380,7 +385,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
               Effective lifetime: {mintedExpires} seconds
             </Text>
           )}
-          <Code block style={{ wordBreak: 'break-all', maxHeight: 200, overflow: 'auto' }}>
+          <Code block className="code-block">
             {mintedToken}
           </Code>
           <Group>

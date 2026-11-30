@@ -26,16 +26,7 @@ function MetricsTab() {
               </Button>
               <Text size="xs" c="dimmed">Prometheus text exposition format (process-global).</Text>
              </Group>
-             <pre
-        style={{
-           whiteSpace: 'pre-wrap',
-            fontFamily: 'monospace',
-            fontSize: '0.75rem',
-            background: 'var(--mantine-color-gray-filled-hover)',
-            padding: '0.75rem',
-            borderRadius: '4px',
-          }}
-       >
+             <pre className="metrics">
        {text ?? 'Loading…'}
          </pre>
        </Stack>

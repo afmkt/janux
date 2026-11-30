@@ -73,7 +73,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
           <Table.Tr>
             <Table.Th>User</Table.Th>
             <Table.Th>Roles</Table.Th>
-            <Table.Th style={{ width: 100 }} />
+            <Table.Th className="th-actions" />
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -89,7 +89,11 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
           {users.map((u) => {
             const cached = roleCache[u]
             return (
-              <Table.Tr key={u} style={{ cursor: 'pointer' }} onClick={() => onSelectUser(u)}>
+              <Table.Tr
+                key={u}
+                className="row-clickable"
+                onClick={() => onSelectUser(u)}
+              >
                 <Table.Td>
                   <Text fw={500}>{u}</Text>
                 </Table.Td>

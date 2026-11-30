@@ -117,7 +117,7 @@ function MfaTab() {
               with a code:
                </Text>
               {qrSrc && <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />}
-              <Text size="xs" c="dimmed" style={{ wordBreak: 'break-all' }}>
+              <Text size="xs" c="dimmed" className="text-break">
                {pending.uri}
               </Text>
               <Group align="flex-end">

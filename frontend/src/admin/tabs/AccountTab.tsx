@@ -274,7 +274,7 @@ function AccountTab() {
           value={lifetime}
           onChange={setLifetime}
           disabled={busy}
-          style={{ minWidth: 140 }}
+          className="field-min-140"
         />
         <MultiSelect
           label="Roles (optional subset)"
@@ -284,7 +284,7 @@ function AccountTab() {
           onChange={setKeyRoles}
           disabled={busy}
           clearable
-          style={{ flex: 1, minWidth: 200 }}
+          className="field-grow-200"
         />
         <Button onClick={mintApiKey} loading={busy} disabled={!me}>
           Mint API key
@@ -313,7 +313,7 @@ function AccountTab() {
               Effective lifetime: {mintedExpires} seconds
             </Text>
           )}
-          <Code block style={{ wordBreak: 'break-all', maxHeight: 200, overflow: 'auto' }}>
+          <Code block className="code-block">
             {mintedToken}
           </Code>
           <Group>
