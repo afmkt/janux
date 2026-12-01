@@ -656,6 +656,45 @@ async fn migrate_key_retired(path: &Path) {
     }
 }
 
+/// API-key registry table creation for legacy tenant DBs.
+///
+/// toasty's `push_schema` emits every `CREATE TABLE` in one atomic batch with
+/// no `IF NOT EXISTS`, so on a DB that already holds the older tables the first
+/// `CREATE TABLE` fails with "table already exists" and the whole batch rolls
+/// back, leaving a table added *after* the DB was created (here, `api_keys`)
+/// uncreated — exactly why `GET /api/v1/auth/api-key` fails with
+/// "no such table: api_keys".
+///
+/// The table must be created on a toasty `concurrent_writes()` (MVCC)
+/// connection — the same journal the list/revoke queries use. A table written
+/// by a plain `new_local` connection lands in a different journal and the query
+/// connection never sees it (verified: `new_local` + `wal_checkpoint` still
+/// leaves the MVCC connection reporting "no such table"). We create it only
+/// *after* the all-models `push_schema` has already failed on "already exists"
+/// (i.e. a legacy DB), so a *fresh* DB — where the atomic batch succeeds and
+/// creates the whole schema including `api_keys` — is never touched, avoiding a
+/// rollback that would drop the just-created `users`/`emails`/`keys`. Tolerate
+/// "already exists" so a re-migration (the table already present from a prior
+/// boot) is a no-op.
+async fn ensure_api_keys_table(path: &Path) -> toasty::Result<()> {
+    let driver = toasty_driver_turso::Turso::file(path).concurrent_writes();
+    let db = toasty::Db::builder()
+        .models(toasty::models!(crate::apikey::ApiKey))
+        .build(driver)
+        .await?;
+    match db.push_schema().await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("table") && msg.contains("already exists") {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
 async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
     ensure_dir(dir).await?;
     let path = PathBuf::from(dir).join("janux.db");
@@ -689,6 +728,12 @@ async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("table") && msg.contains("already exists") {
+                // Legacy DB: the atomic all-models batch rolled back on the
+                // first pre-existing table, so a table added after this DB was
+                // created (here, `api_keys`) was never reached. Create just that
+                // table on a toasty (MVCC) connection — the journal the
+                // list/revoke queries run on — so they can see it.
+                ensure_api_keys_table(&path).await?;
                 Ok(db)
             } else {
                 Err(e)
@@ -3574,5 +3619,82 @@ mod tests {
                 .expect("unknown id"),
             "an unknown id is a clean not-found"
         );
+    }
+
+    /// API-key registry micro-migration: a tenant DB created before the
+    /// `api_keys` table lacks it, and toasty's `push_schema` can't add it —
+    /// its atomic batch rolls back on the first existing table. On reload
+    /// `connect_tenant` recreates the table (via `ensure_api_keys_table`), so
+    /// listing / revoking API keys works without a manual `CREATE TABLE`.
+    #[tokio::test]
+    async fn legacy_tenant_db_gains_api_keys_table_on_reload() {
+        // Signing keys are encrypted at rest (H2); the process-wide
+        // encryption key is first-call-wins across test envs.
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // First boot on the current schema; create a user so the tenant is a
+        // real one (its tables exist), then drop the registry table to
+        // simulate a pre-registry DB.
+        {
+            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("legacy").await.expect("tenant");
+            storage
+                .add_domain(DOMAIN, "legacy")
+                .await
+                .expect("domain");
+            let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
+            tenant.user_create("alice").await.expect("user");
+        }
+
+        // Simulate a pre-registry database: drop the table behind toasty's
+        // back (and its indexes, so the migration must recreate them too).
+        let db_path = tmp
+            .path()
+            .join("tenants")
+            .join("legacy")
+            .join("janux.db")
+            .display()
+            .to_string();
+        {
+            let db = turso::Builder::new_local(&db_path)
+                .build()
+                .await
+                .expect("open legacy db");
+            let conn = db.connect().expect("connect");
+            conn.execute("DROP TABLE api_keys", ())
+                .await
+                .expect("drop table");
+        }
+
+        // Prove the pre-condition: the drop took effect on the journal the
+        // server reads, so without the migration the query below would fail
+        // with "no such table: api_keys".
+        {
+            let driver = toasty_driver_turso::Turso::file(&db_path).concurrent_writes();
+            let mut probe = toasty::Db::builder()
+                .models(toasty::models!(crate::apikey::ApiKey))
+                .build(driver)
+                .await
+                .expect("probe build");
+            let gone = crate::apikey::ApiKey::all().exec(&mut probe).await;
+            assert!(
+                gone.is_err(),
+                "api_keys must be gone before reload, but query returned {gone:?}"
+            );
+        }
+
+        // Reload: `connect_tenant` must recreate the table, so the registry
+        // query works again. The row is gone (the table was dropped), but the
+        // query itself no longer fails with "no such table: api_keys".
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("reload storage");
+        let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
+        let page = tenant
+            .api_keys_page(uuid::Uuid::new_v4(), DOMAIN, 50, 0)
+            .await
+            .expect("api_keys query works after migration");
+        assert!(page.items.is_empty(), "the dropped table comes back empty");
     }
 }
