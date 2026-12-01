@@ -1,11 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Alert,
   Button,
-  Code,
   Group,
-  Modal,
-  MultiSelect,
   Select,
   Stack,
   Text,
@@ -13,7 +10,6 @@ import {
   Title,
 } from '@mantine/core'
 import {
-  openapiApikeyMint,
   openapiEmailAdd,
   openapiOtpAdd,
   openapiOtpAddVerify,
@@ -21,20 +17,14 @@ import {
   openapiPasskeyVerify,
   openapiTotpEnroll,
   openapiTotpVerify,
+  openapiUserAllUsers,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
-import { envelope } from '../api'
+import { envelope, fetchAllPages, sessionExpired } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
-
-const LIFETIME_OPTIONS = [
-  { value: '3600', label: '1 hour' },
-  { value: '86400', label: '1 day' },
-  { value: '604800', label: '7 days' },
-  { value: '2592000', label: '30 days' },
-  { value: '31536000', label: '1 year' },
-]
+import { ApiKeySection } from './ApiKeySection'
 
 function AccountTab() {
   const { me, refresh } = useWhoami()
@@ -45,16 +35,31 @@ function AccountTab() {
   const [otpToken, setOtpToken] = useState<string | null>(null)
   const [otpCode, setOtpCode] = useState('')
 
-  // API key mint
-  const [lifetime, setLifetime] = useState<string | null>('86400')
-  const [keyRoles, setKeyRoles] = useState<string[]>([])
-  const [mintedToken, setMintedToken] = useState<string | null>(null)
-  const [mintedExpires, setMintedExpires] = useState<number | null>(null)
-
   // TOTP second-factor enrollment (self-service)
   const [credName, setCredName] = useState('default')
   const [pending, setPending] = useState<{ token: string; uri: string; qr: string } | null>(null)
   const [code, setCode] = useState('')
+
+  // "Manage account for": an admin opens another user's account; a regular user
+  // is locked to their own. This is a UI affordance — the server still enforces
+  // the level gate on every management call. The directory is fetched only for
+  // admins so a non-admin's page never calls the admin-gated user list.
+  const canManageUsers = !!me?.roles?.some((r) => r === 'admin' || r === 'root')
+  const [users, setUsers] = useState<string[]>([])
+  useEffect(() => {
+    if (!canManageUsers) return
+    let cancelled = false
+    void (async () => {
+      const r = await fetchAllPages<string>((query) => openapiUserAllUsers({ query }))
+      if (cancelled) return
+      if (r.unauthorized) return sessionExpired()
+      if (r.errorText) return setError(r.errorText)
+      setUsers(r.items)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [canManageUsers, setError])
 
   const addEmail = async () => {
     if (!email.trim()) return
@@ -156,42 +161,6 @@ function AccountTab() {
     }
   }
 
-  const mintApiKey = async () => {
-    setNotice(null)
-    setMintedToken(null)
-    const secs = lifetime ? Number(lifetime) : undefined
-    const { ok, data } = await run(() =>
-      openapiApikeyMint({
-        body: {
-          lifetime_seconds: secs && secs > 0 ? secs : null,
-          roles: keyRoles.length > 0 ? keyRoles : null,
-        },
-      }),
-    )
-    if (!ok) return
-    const payload = envelope<{
-      access_token: string
-      expires_in: number
-      typ: string
-    }>(data).data
-    if (!payload?.access_token) {
-      setError('Mint succeeded but no token was returned')
-      return
-    }
-    setMintedToken(payload.access_token)
-    setMintedExpires(payload.expires_in)
-  }
-
-  const copyToken = async () => {
-    if (!mintedToken) return
-    try {
-      await navigator.clipboard.writeText(mintedToken)
-      setNotice('API key copied to clipboard.')
-    } catch {
-      setError('Could not copy — select the token and copy manually.')
-    }
-  }
-
   // TOTP enrollment: mint a secret + enrollment token, then prove possession with
   // a code to activate the record and re-mint the session carrying the factor.
   const startEnroll = async () => {
@@ -230,8 +199,6 @@ function AccountTab() {
       : `data:image/png;base64,${pending.qr}`
     : null
 
-  const keyRoleOptions = (me?.roles ?? []).map((r) => ({ value: r, label: r }))
-
   return (
     <Stack gap="md">
       <ErrorAlert error={error} />
@@ -247,6 +214,40 @@ function AccountTab() {
           proven this session: {me.mfa.length > 0 ? me.mfa.join(', ') : '(single factor)'}
         </Text>
       )}
+
+      {/* Manage another user: an admin opens their account; a regular user is
+          locked to their own. Selecting a user routes to its admin page. */}
+      <Title order={4}>Manage account for</Title>
+      {canManageUsers ? (
+        <Group key="manage-admin" align="flex-end">
+          <Select
+            label="User"
+            placeholder="Choose a user to manage"
+            data={users.map((u) => ({ value: u, label: u }))}
+            searchable
+            disabled={busy}
+            onChange={(v) => {
+              if (v) window.location.hash = `users/${encodeURIComponent(v)}`
+            }}
+            className="field-grow-180"
+          />
+        </Group>
+      ) : (
+        <Group key="manage-self" align="flex-end">
+          <Select
+            label="User"
+            data={me ? [{ value: me.username, label: `${me.username} (you)` }] : []}
+            value={me?.username ?? null}
+            disabled
+            className="field-grow-180"
+          />
+        </Group>
+      )}
+      <Text size="xs" c="dimmed">
+        {canManageUsers
+          ? 'Pick a user to open their account and manage roles, credentials, and status.'
+          : 'Regular users can set up only their own account here.'}
+      </Text>
 
       <Title order={4}>Add an email address</Title>
       <Group align="flex-end">
@@ -354,74 +355,7 @@ function AccountTab() {
         </Stack>
       )}
 
-      <Title order={4}>API keys</Title>
-      <Text size="sm" c="dimmed">
-        Mint a long-lived <Code>api_key+jwt</Code> for automation. The token is shown once; store it
-        securely. Keys cannot refresh or mint further keys.
-      </Text>
-      <Group align="flex-end">
-        <Select
-          label="Lifetime"
-          data={LIFETIME_OPTIONS}
-          value={lifetime}
-          onChange={setLifetime}
-          disabled={busy}
-          className="field-min-140"
-        />
-        <MultiSelect
-          label="Roles (optional subset)"
-          placeholder="All session roles"
-          data={keyRoleOptions}
-          value={keyRoles}
-          onChange={setKeyRoles}
-          disabled={busy}
-          clearable
-          className="field-grow-200"
-        />
-        <Button onClick={mintApiKey} loading={busy} disabled={!me}>
-          Mint API key
-        </Button>
-      </Group>
-      <Text size="xs" c="dimmed">
-        Leaving roles empty copies your full session role set. Requested roles must be a subset —
-        escalation is rejected.
-      </Text>
-
-      <Modal
-        opened={!!mintedToken}
-        onClose={() => {
-          setMintedToken(null)
-          setMintedExpires(null)
-        }}
-        title="API key minted"
-        size="lg"
-      >
-        <Stack gap="md">
-          <Alert color="yellow">
-            Copy this token now — it will not be shown again. Treat it like a password.
-          </Alert>
-          {mintedExpires != null && (
-            <Text size="sm" c="dimmed">
-              Effective lifetime: {mintedExpires} seconds
-            </Text>
-          )}
-          <Code block className="code-block">
-            {mintedToken}
-          </Code>
-          <Group>
-            <Button onClick={copyToken}>Copy to clipboard</Button>
-            <Button
-              variant="default"
-              onClick={() => {
-                setMintedToken(null)
-                setMintedExpires(null)
-              }}
-            >
-              Done
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      <ApiKeySection />
     </Stack>
   )
 }

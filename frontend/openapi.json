@@ -93,6 +93,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "id": {
+            "description": "The registry identity (a UUID string) of the minted key — the handle\nthe `list`/`revoke` endpoints key off, NOT the token.",
+            "type": "string"
+          },
           "token_type": {
             "description": "Always `\"Bearer\"`.",
             "type": "string"
@@ -103,6 +107,7 @@
           }
         },
         "required": [
+          "id",
           "access_token",
           "token_type",
           "expires_in",
@@ -110,9 +115,58 @@
         ],
         "type": "object"
       },
+      "openapi.apikey.ApiKeyEntry": {
+        "description": "The non-secret projection of an [`ApiKey`] returned by `list`. The token\nitself is never exposed — it is a bearer credential, shown only at mint.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "revoked": {
+            "description": "True once revoked: a revoked key is rejected by every validation path\nbut stays listed so the operator can see it was retired.",
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "roles",
+          "created_at",
+          "expires_at",
+          "revoked"
+        ],
+        "type": "object"
+      },
       "openapi.apikey.ApiKeyRequest": {
         "description": "Request body for `POST /api/v1/auth/api-key`.",
         "properties": {
+          "label": {
+            "description": "An optional human-readable label so the key is identifiable in the\n`list` view later (the token itself is shown only once, at mint time).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lifetime_seconds": {
             "description": "Requested lifetime in seconds. Clamped into\n`[API_KEY_MIN_LIFETIME_SECS, API_KEY_MAX_LIFETIME_SECS]`; the effective\nvalue is echoed back as `expires_in`. Omitted / non-positive → the\nminimum.",
             "format": "int64",
@@ -132,6 +186,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "openapi.apikey.RevokeApiKeyRequest": {
+        "properties": {
+          "id": {
+            "description": "The registry id returned by `list`/`mint` (a UUID string) — the token\nitself is never the handle, since it is shown only once.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
         "type": "object"
       },
       "openapi.db.HttpMethod": {
@@ -1235,6 +1301,21 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.utils.Page<openapi.apikey.ApiKeyEntry>"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse<openapi.utils.Page<openapi.idp.OAuth2ClientDto>>": {
         "properties": {
           "data": {
@@ -1346,6 +1427,38 @@
           "items": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_offset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.Page<openapi.apikey.ApiKeyEntry>": {
+        "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.apikey.ApiKeyEntry"
             },
             "type": "array"
           },
@@ -3625,6 +3738,64 @@
       }
     },
     "/api/v1/auth/api-key": {
+      "get": {
+        "operationId": "openapi.apikey.list",
+        "parameters": [
+          {
+            "description": "Max items per page (server-enforced default and cap)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>"
+                }
+              }
+            },
+            "description": "The session owner's API keys"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Lookup failure"
+          }
+        },
+        "summary": "List the current session's API keys"
+      },
       "post": {
         "operationId": "openapi.apikey.mint",
         "requestBody": {
@@ -3690,6 +3861,84 @@
           }
         },
         "summary": "Mint a long-lived API key for the current session"
+      }
+    },
+    "/api/v1/auth/api-key/revoke": {
+      "post": {
+        "operationId": "openapi.apikey.revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.apikey.RevokeApiKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "API key revoked"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid request body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "API keys cannot revoke"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unknown API key"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Revocation failure"
+          }
+        },
+        "summary": "Revoke one of the current session's API keys"
       }
     },
     "/api/v1/auth/email/add": {

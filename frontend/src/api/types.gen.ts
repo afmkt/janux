@@ -61,6 +61,11 @@ export type OpenapiApikeyApiKeyData = {
      */
     expires_in: number;
     /**
+     * The registry identity (a UUID string) of the minted key — the handle
+     * the `list`/`revoke` endpoints key off, NOT the token.
+     */
+    id: string;
+    /**
      * Always `"Bearer"`.
      */
     token_type: string;
@@ -71,9 +76,32 @@ export type OpenapiApikeyApiKeyData = {
 };
 
 /**
+ * The non-secret projection of an [`ApiKey`] returned by `list`. The token
+ * itself is never exposed — it is a bearer credential, shown only at mint.
+ */
+export type OpenapiApikeyApiKeyEntry = {
+    created_at: string;
+    expires_at: string;
+    id: string;
+    label: string;
+    /**
+     * True once revoked: a revoked key is rejected by every validation path
+     * but stays listed so the operator can see it was retired.
+     */
+    revoked: boolean;
+    revoked_at?: string | null;
+    roles: Array<string>;
+};
+
+/**
  * Request body for `POST /api/v1/auth/api-key`.
  */
 export type OpenapiApikeyApiKeyRequest = {
+    /**
+     * An optional human-readable label so the key is identifiable in the
+     * `list` view later (the token itself is shown only once, at mint time).
+     */
+    label?: string | null;
     /**
      * Requested lifetime in seconds. Clamped into
      * `[API_KEY_MIN_LIFETIME_SECS, API_KEY_MAX_LIFETIME_SECS]`; the effective
@@ -87,6 +115,14 @@ export type OpenapiApikeyApiKeyRequest = {
      * escalation); any role the session does not hold is a 400.
      */
     roles?: Array<string> | null;
+};
+
+export type OpenapiApikeyRevokeApiKeyRequest = {
+    /**
+     * The registry id returned by `list`/`mint` (a UUID string) — the token
+     * itself is never the handle, since it is shown only once.
+     */
+    id: string;
 };
 
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';
@@ -505,6 +541,11 @@ export type OpenapiUtilsApiResponse_openapiUtilsPage_String__ = {
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__ = {
+    data: OpenapiUtilsPage_openapiApikeyApiKeyEntry_;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__ = {
     data: OpenapiUtilsPage_openapiIdpOAuth2ClientDto_;
     ok: boolean;
@@ -546,6 +587,17 @@ export type OpenapiUtilsApiResponse_openapiVerifySessionInfo_ = {
  */
 export type OpenapiUtilsPage_String_ = {
     items: Array<string>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
+export type OpenapiUtilsPage_openapiApikeyApiKeyEntry_ = {
+    items: Array<OpenapiApikeyApiKeyEntry>;
     limit: number;
     next_offset?: number | null;
     offset: number;
@@ -1933,6 +1985,44 @@ export type OpenapiUserUserRolesResponses = {
 
 export type OpenapiUserUserRolesResponse = OpenapiUserUserRolesResponses[keyof OpenapiUserUserRolesResponses];
 
+export type OpenapiApikeyListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/auth/api-key';
+};
+
+export type OpenapiApikeyListErrors = {
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Lookup failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiApikeyListError = OpenapiApikeyListErrors[keyof OpenapiApikeyListErrors];
+
+export type OpenapiApikeyListResponses = {
+    /**
+     * The session owner's API keys
+     */
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__;
+};
+
+export type OpenapiApikeyListResponse = OpenapiApikeyListResponses[keyof OpenapiApikeyListResponses];
+
 export type OpenapiApikeyMintData = {
     body: OpenapiApikeyApiKeyRequest;
     path?: never;
@@ -1969,6 +2059,47 @@ export type OpenapiApikeyMintResponses = {
 };
 
 export type OpenapiApikeyMintResponse = OpenapiApikeyMintResponses[keyof OpenapiApikeyMintResponses];
+
+export type OpenapiApikeyRevokeData = {
+    body: OpenapiApikeyRevokeApiKeyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/api-key/revoke';
+};
+
+export type OpenapiApikeyRevokeErrors = {
+    /**
+     * Invalid request body
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * API keys cannot revoke
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Unknown API key
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Revocation failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiApikeyRevokeError = OpenapiApikeyRevokeErrors[keyof OpenapiApikeyRevokeErrors];
+
+export type OpenapiApikeyRevokeResponses = {
+    /**
+     * API key revoked
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiApikeyRevokeResponse = OpenapiApikeyRevokeResponses[keyof OpenapiApikeyRevokeResponses];
 
 export type OpenapiEmailAddData = {
     body: OpenapiEmailEmailAddRequest;

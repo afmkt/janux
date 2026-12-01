@@ -84,3 +84,146 @@ async fn api_key_cannot_self_mint() {
         "an API key must not be able to mint another API key"
     );
 }
+
+/// A minted key is listed through the registry as a non-secret projection and
+/// can be revoked by its registry id; after revocation the list marks it
+/// revoked, and revoking an unknown id is a clean 404 (not a 500).
+#[tokio::test]
+async fn list_and_revoke_a_minted_key() {
+    let base_url = super::shared_server().await;
+    let session = TestApiClient::admin_bearer_token().await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/auth/api-key", base_url.trim_end_matches('/'));
+    let revoke_url = format!("{}/revoke", url);
+
+    // 1. Mint a labelled key; the response carries its registry id.
+    let mint = client
+        .post(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-key" }))
+        .send()
+        .await
+        .expect("mint request");
+    assert_eq!(mint.status(), reqwest::StatusCode::OK, "mint the key");
+    let mint_body: serde_json::Value = mint.json().await.expect("mint json body");
+    let key_id = mint_body["data"]["id"].as_str().expect("mint returns a registry id");
+
+    // 2. List: the key appears, non-secret (no token field), active.
+    let list = client
+        .get(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .send()
+        .await
+        .expect("list request");
+    assert_eq!(list.status(), reqwest::StatusCode::OK, "a session may list its own keys");
+    let list_body: serde_json::Value = list.json().await.expect("list json body");
+    let items = list_body["data"]["items"].as_array().expect("items array");
+    let mine = items
+        .iter()
+        .find(|k| k["id"].as_str() == Some(key_id))
+        .expect("the minted key is in the list");
+    assert_eq!(mine["label"].as_str(), Some("e2e-key"));
+    assert_eq!(mine["revoked"], false, "a fresh key is active");
+    assert!(
+        mine.get("access_token").is_none(),
+        "the list never exposes the token itself"
+    );
+
+    // 3. Revoke by registry id.
+    let revoke = client
+        .post(&revoke_url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "id": key_id }))
+        .send()
+        .await
+        .expect("revoke request");
+    assert_eq!(
+        revoke.status(),
+        reqwest::StatusCode::OK,
+        "revoking an owned key succeeds"
+    );
+
+    // 4. The key stays listed but is now marked revoked.
+    let list2 = client
+        .get(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .send()
+        .await
+        .expect("list request");
+    let list2_body: serde_json::Value = list2.json().await.expect("list json body");
+    let items2 = list2_body["data"]["items"].as_array().expect("items array");
+    let mine2 = items2
+        .iter()
+        .find(|k| k["id"].as_str() == Some(key_id))
+        .expect("the key stays listed after revocation");
+    assert_eq!(mine2["revoked"], true, "the list marks a revoked key");
+
+    // 5. Revoking an unknown id is a clean 404, not a 500.
+    let unknown = client
+        .post(&revoke_url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }))
+        .send()
+        .await
+        .expect("unknown-revoke request");
+    assert_eq!(
+        unknown.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "revoking an unknown id is a 404"
+    );
+}
+
+/// An API key presented to the management endpoints (list / revoke) is refused,
+/// just like self-mint: `reject_if_apikey` guards the whole `api-key` subtree.
+#[tokio::test]
+async fn api_key_cannot_manage_keys() {
+    let base_url = super::shared_server().await;
+    let session = TestApiClient::admin_bearer_token().await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/auth/api-key", base_url.trim_end_matches('/'));
+    let revoke_url = format!("{}/revoke", url);
+
+    // Mint a key to use as the (untrusted) presenter.
+    let mint = client
+        .post(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600 }))
+        .send()
+        .await
+        .expect("mint request");
+    let mint_body: serde_json::Value = mint.json().await.expect("mint json body");
+    let api_key = mint_body["data"]["access_token"].as_str().expect("a minted token");
+
+    // Both management verbs refuse an API-key presenter.
+    let list = client
+        .get(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .send()
+        .await
+        .expect("list-as-key request");
+    assert_eq!(
+        list.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "an API key must not list keys"
+    );
+    let revoke = client
+        .post(&revoke_url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }))
+        .send()
+        .await
+        .expect("revoke-as-key request");
+    assert_eq!(
+        revoke.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "an API key must not revoke keys"
+    );
+}

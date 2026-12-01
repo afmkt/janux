@@ -60,8 +60,16 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
   Open). Create jumps into the new user's detail page.
 - **API key mint UI** on Account and on the self user-detail page: lifetime
   preset, optional role subset (session roles only), one-time reveal modal with
-  copy. Wires the existing `POST /api/v1/auth/api-key` endpoint; there is still
-  no server-side key registry, so list/revoke-by-id is out of scope.
+  copy. Wires the existing `POST /api/v1/auth/api-key` endpoint.
+- **API key management** (`frontend/src/admin/tabs/ApiKeySection.tsx`,
+  `src/apikey.rs`, `src/db.rs`): the minted keys are now listed and revocable. A
+  server-side registry (the `api_keys` table, token stored encrypted at rest)
+  records every mint; `GET /api/v1/auth/api-key` returns the caller's keys as a
+  non-secret projection (id · label · roles · created · expiry · revoked) and
+  `POST /api/v1/auth/api-key/revoke` revokes a key by registry id through the
+  existing token-revocation store. The list/revoke block mounts on Account and on
+  the self user-detail page; an API key may not manage keys (`reject_if_apikey`
+  guards the whole subtree).
 
 - `Resend` is now **one optional backend**, not a hard dependency. The email
   magic-link factor is available via Resend **or** Zonemail **or** a built-in

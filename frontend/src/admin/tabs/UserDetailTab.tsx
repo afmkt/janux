@@ -4,10 +4,7 @@ import {
   Badge,
   Button,
   Card,
-  Code,
   Group,
-  Modal,
-  MultiSelect,
   Select,
   Stack,
   Table,
@@ -15,7 +12,6 @@ import {
   Title,
 } from '@mantine/core'
 import {
-  openapiApikeyMint,
   openapiEmailRemove,
   openapiOtpRemove,
   openapiPasskeyDeactivate,
@@ -31,15 +27,7 @@ import {
 import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useMount, useWhoami, type RoleRow } from '../common'
-
-/** Lifetime presets for API-key mint (seconds). Clamped server-side to [1h, 1y]. */
-const LIFETIME_OPTIONS = [
-  { value: '3600', label: '1 hour' },
-  { value: '86400', label: '1 day' },
-  { value: '604800', label: '7 days' },
-  { value: '2592000', label: '30 days' },
-  { value: '31536000', label: '1 year' },
-]
+import { ApiKeySection } from './ApiKeySection'
 
 interface TotpRecord {
   name: string
@@ -58,18 +46,15 @@ interface UserDetailTabProps {
  */
 function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const { me } = useWhoami()
-  const { busy, error, run, setError } = useApi()
+  const { busy, error, run } = useApi()
   const [roles, setRoles] = useState<string[]>([])
   const [catalog, setCatalog] = useState<RoleRow[]>([])
   const [roleToAdd, setRoleToAdd] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  // API key mint (only when the signed-in actor is this user — mint is session-bound)
+  // API key management is delegated to the shared self-service section, shown
+  // only when the signed-in actor is this user (mint is session-bound).
   const isSelf = me?.username === username
-  const [lifetime, setLifetime] = useState<string | null>('86400')
-  const [keyRoles, setKeyRoles] = useState<string[]>([])
-  const [mintedToken, setMintedToken] = useState<string | null>(null)
-  const [mintedExpires, setMintedExpires] = useState<number | null>(null)
   const [totpRecords, setTotpRecords] = useState<TotpRecord[]>([])
 
   const loadRoles = useCallback(async () => {
@@ -158,42 +143,6 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     onBack()
   }
 
-  const mintApiKey = async () => {
-    setNotice(null)
-    setMintedToken(null)
-    const secs = lifetime ? Number(lifetime) : undefined
-    const { ok, data } = await run(() =>
-      openapiApikeyMint({
-        body: {
-          lifetime_seconds: secs && secs > 0 ? secs : null,
-          roles: keyRoles.length > 0 ? keyRoles : null,
-        },
-      }),
-    )
-    if (!ok) return
-    const payload = envelope<{
-      access_token: string
-      expires_in: number
-      typ: string
-    }>(data).data
-    if (!payload?.access_token) {
-      setError('Mint succeeded but no token was returned')
-      return
-    }
-    setMintedToken(payload.access_token)
-    setMintedExpires(payload.expires_in)
-  }
-
-  const copyToken = async () => {
-    if (!mintedToken) return
-    try {
-      await navigator.clipboard.writeText(mintedToken)
-      setNotice('API key copied to clipboard.')
-    } catch {
-      setError('Could not copy — select the token and copy manually.')
-    }
-  }
-
   // Admin management of this user's TOTP credentials (list/remove are admin-gated).
   const listTotp = useCallback(async () => {
     const { ok, data } = await run(() => openapiTotpListTotp({ body: { name: username } }))
@@ -209,8 +158,6 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   }
 
   const roleOptions = catalog.map((r) => ({ value: r.name, label: `${r.name} (L${r.level})` }))
-  // Key roles must be a subset of the *session* roles (backend rule).
-  const keyRoleOptions = (me?.roles ?? []).map((r) => ({ value: r, label: r }))
 
   return (
     <Stack gap="lg">
@@ -368,40 +315,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
       {/* ── API keys (self only) ────────────────────────────────────────── */}
       {isSelf ? (
         <Card withBorder padding="md" radius="md">
-          <Title order={4} mb="sm">
-            API keys
-          </Title>
-          <Text size="sm" c="dimmed" mb="md">
-            Mint a long-lived <Code>api_key+jwt</Code> for automation. The token is shown once; store
-            it securely. Keys cannot refresh or mint further keys.
-          </Text>
-          <Group align="flex-end" mb="md">
-            <Select
-              label="Lifetime"
-              data={LIFETIME_OPTIONS}
-              value={lifetime}
-              onChange={setLifetime}
-              disabled={busy}
-              className="field-min-140"
-            />
-            <MultiSelect
-              label="Roles (optional subset)"
-              placeholder="All session roles"
-              data={keyRoleOptions}
-              value={keyRoles}
-              onChange={setKeyRoles}
-              disabled={busy}
-              clearable
-              className="field-grow-200"
-            />
-            <Button onClick={mintApiKey} loading={busy}>
-              Mint API key
-            </Button>
-          </Group>
-          <Text size="xs" c="dimmed">
-            Leaving roles empty copies your full session role set. Requested roles must be a subset
-            — escalation is rejected.
-          </Text>
+          <ApiKeySection />
         </Card>
       ) : (
         <Card withBorder padding="md" radius="md">
@@ -432,43 +346,6 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
           Delete user
         </Button>
       </Card>
-
-      {/* One-time token reveal */}
-      <Modal
-        opened={!!mintedToken}
-        onClose={() => {
-          setMintedToken(null)
-          setMintedExpires(null)
-        }}
-        title="API key minted"
-        size="lg"
-      >
-        <Stack gap="md">
-          <Alert color="yellow">
-            Copy this token now — it will not be shown again. Treat it like a password.
-          </Alert>
-          {mintedExpires != null && (
-            <Text size="sm" c="dimmed">
-              Effective lifetime: {mintedExpires} seconds
-            </Text>
-          )}
-          <Code block className="code-block">
-            {mintedToken}
-          </Code>
-          <Group>
-            <Button onClick={copyToken}>Copy to clipboard</Button>
-            <Button
-              variant="default"
-              onClick={() => {
-                setMintedToken(null)
-                setMintedExpires(null)
-              }}
-            >
-              Done
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
     </Stack>
   )
 }

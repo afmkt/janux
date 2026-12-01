@@ -3476,4 +3476,103 @@ mod tests {
             "a revoked API key must fail validation"
         );
     }
+
+    /// The registry lists a minted key through its non-secret projection and
+    /// revokes it by id: the token stops verifying, the revoke is idempotent,
+    /// and the lookup is owner-scoped (a non-owner and an unknown id reach no
+    /// key). The stored token is ciphertext, never the plaintext.
+    #[tokio::test]
+    async fn api_key_registry_lists_and_revokes() {
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
+        let session = JwtData {
+            user: alice.id.to_string(),
+            username: "alice".into(),
+            domain: DOMAIN.into(),
+            mfa: HashSet::new(),
+            roles: HashSet::from(["user".to_string()]),
+            typ: None,
+        };
+        let roles = HashSet::from(["user".to_string()]);
+        let (jwt, secs) = tenant
+            .mint_api_key(TEST_ISSUER, DOMAIN, &session, None, roles.clone())
+            .await
+            .expect("mint");
+        // Match the token's own `exp` (minute-granularity), as the mint
+        // handler does, so the stored window agrees with what verifies.
+        let now = jiff::Timestamp::now();
+        let expires_at =
+            jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+        let recorded = tenant
+            .record_api_key(alice.id, DOMAIN, &jwt, &roles, Some("ci-bot"), expires_at)
+            .await
+            .expect("record");
+        let id = recorded.id;
+
+        // It validates while live.
+        let live = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            TEST_ISSUER,
+            DOMAIN,
+            &jwt,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("a live key validates");
+        assert_eq!(live.claims.data.typ.as_deref(), Some(API_KEY_TYP));
+
+        // The page returns the owner's key, non-secret and not yet revoked.
+        let page = tenant.api_keys_page(alice.id, DOMAIN, 50, 0).await.expect("list");
+        assert_eq!(page.items.len(), 1, "exactly one key recorded");
+        assert_eq!(page.items[0].id, id);
+        assert_eq!(page.items[0].label, "ci-bot");
+        assert!(page.items[0].revoked_at.is_none(), "not revoked yet");
+        assert_ne!(
+            page.items[0].token.as_str(),
+            jwt,
+            "the token is stored encrypted, not plaintext"
+        );
+
+        // Revoke by id: the token stops verifying and the row is marked.
+        assert!(
+            tenant.revoke_api_key(alice.id, id).await.expect("revoke"),
+            "first revoke reports success"
+        );
+        assert!(
+            matches!(
+                crate::utils::validate_token::<JwtData>(
+                    &mut tenant,
+                    TEST_ISSUER,
+                    DOMAIN,
+                    &jwt,
+                    crate::utils::ValidateOpts::default(),
+                )
+                .await,
+                Err(crate::utils::TokenReject::Revoked)
+            ),
+            "a revoked key must fail validation"
+        );
+        // Idempotent: revoking again is a clean no-op success.
+        assert!(
+            tenant.revoke_api_key(alice.id, id).await.expect("revoke again"),
+            "revoke is idempotent"
+        );
+        // Owner-scoped: a caller who does not own the key reaches no key, and
+        // an unknown id is a clean not-found (neither is an error).
+        assert!(
+            !tenant
+                .revoke_api_key(uuid::Uuid::new_v4(), id)
+                .await
+                .expect("scoped revoke"),
+            "a non-owner cannot revoke another's key"
+        );
+        assert!(
+            !tenant
+                .revoke_api_key(alice.id, uuid::Uuid::new_v4())
+                .await
+                .expect("unknown id"),
+            "an unknown id is a clean not-found"
+        );
+    }
 }

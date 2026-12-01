@@ -7,9 +7,14 @@
 // explicit revocation — it is NOT refreshed and must not drive session-only
 // flows (credential add/remove, sudo/reauth). See `apikey.md`.
 
-use crate::db::{API_KEY_TYP, JwtData, JwtVerify};
+use crate::db::{API_KEY_TYP, JwtData, JwtVerify, Tenant};
+use crate::role::Caller;
 use crate::server::ServerState;
-use crate::utils::{ApiProblem, ApiResponse, extract, get_domain, get_issuer};
+use crate::utils::{
+    ApiProblem, ApiResponse, Page, caller_from_depot, extract, get_domain, get_issuer, page_bounds,
+    page_params,
+};
+use anyhow::Result;
 use salvo::oapi::ToSchema;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -29,11 +34,18 @@ pub struct ApiKeyRequest {
     /// escalation); any role the session does not hold is a 400.
     #[serde(default)]
     pub roles: Option<Vec<String>>,
+    /// An optional human-readable label so the key is identifiable in the
+    /// `list` view later (the token itself is shown only once, at mint time).
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// `data` of the mint response.
 #[derive(Serialize, Debug, ToSchema)]
 pub struct ApiKeyData {
+    /// The registry identity (a UUID string) of the minted key — the handle
+    /// the `list`/`revoke` endpoints key off, NOT the token.
+    pub id: String,
     /// The minted API-key JWT.
     pub access_token: String,
     /// Always `"Bearer"`.
@@ -42,6 +54,195 @@ pub struct ApiKeyData {
     pub expires_in: i64,
     /// The payload `typ` marker, `"api_key+jwt"`.
     pub typ: String,
+}
+
+// ─── Key registry ────────────────────────────────────────────────────────────
+//
+// The token is shown ONCE, at mint time, so by the time an operator wants to
+// retire a key they no longer hold it. The registry keeps one row per mint —
+// a durable handle for listing and revoking — WITHOUT ever re-exposing the
+// token. `revoke` blacklists the exact JWT string in the process-wide
+// revocation store (the same record the RFC 7009 / logout path writes), so
+// every validation path rejects the key from that instant on.
+
+/// The durable registry of minted API keys.
+///
+/// `token` is the full API-key JWT, stored ENCRYPTED at rest — it is
+/// bearer-equivalent (a holder can authenticate), so it is treated like a
+/// TOTP secret or a signing key. Only the revocation path decrypts it; every
+/// other read returns [`ApiKeyEntry`], which omits it.
+#[derive(Debug, toasty::Model, Clone)]
+pub struct ApiKey {
+    /// Registry identity (UUID), returned to the caller and used to select a
+    /// key for revocation. Never the token itself.
+    #[key]
+    pub id: uuid::Uuid,
+
+    /// The owner's `User.id`. The `list`/`revoke` handlers scope every query
+    /// by this, so a caller manages only its own keys.
+    #[index]
+    pub user_id: uuid::Uuid,
+
+    /// The tenant domain the key was minted on.
+    #[index]
+    pub domain_id: String,
+
+    /// The full API-key JWT, encrypted at rest (see the module doc).
+    pub token: String,
+
+    /// Roles frozen at mint time, JSON-encoded (e.g. `["user","admin"]`).
+    pub roles: String,
+
+    /// Optional operator-assigned label; empty when the mint omitted one.
+    #[default("".to_string())]
+    pub label: String,
+
+    /// When the token stops verifying.
+    #[index]
+    pub expires_at: jiff::Timestamp,
+
+    /// Set when the key has been revoked; `None` = still valid.
+    #[default(None)]
+    pub revoked_at: Option<jiff::Timestamp>,
+
+    #[auto]
+    pub created_at: jiff::Timestamp,
+    #[auto]
+    pub updated_at: jiff::Timestamp,
+}
+
+/// The non-secret projection of an [`ApiKey`] returned by `list`. The token
+/// itself is never exposed — it is a bearer credential, shown only at mint.
+#[derive(Serialize, Debug, ToSchema)]
+pub struct ApiKeyEntry {
+    pub id: String,
+    pub label: String,
+    pub roles: Vec<String>,
+    #[salvo(schema(value_type = String))]
+    pub created_at: jiff::Timestamp,
+    #[salvo(schema(value_type = String))]
+    pub expires_at: jiff::Timestamp,
+    /// True once revoked: a revoked key is rejected by every validation path
+    /// but stays listed so the operator can see it was retired.
+    pub revoked: bool,
+    #[salvo(schema(value_type = Option<String>))]
+    pub revoked_at: Option<jiff::Timestamp>,
+}
+
+impl ApiKeyEntry {
+    /// Project a stored row to its list-safe form, decrypting nothing.
+    fn from_row(k: ApiKey) -> Self {
+        let roles = serde_json::from_str::<Vec<String>>(&k.roles).unwrap_or_default();
+        Self {
+            id: k.id.to_string(),
+            label: k.label,
+            roles,
+            created_at: k.created_at,
+            expires_at: k.expires_at,
+            revoked: k.revoked_at.is_some(),
+            revoked_at: k.revoked_at,
+        }
+    }
+}
+
+impl Tenant {
+    /// Record a freshly minted API key so it can later be listed and revoked.
+    /// The full token is encrypted at rest; `roles` is JSON-encoded.
+    pub async fn record_api_key(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        token: &str,
+        roles: &HashSet<String>,
+        label: Option<&str>,
+        expires_at: jiff::Timestamp,
+    ) -> Result<ApiKey> {
+        let roles_json = serde_json::to_string(&roles.iter().cloned().collect::<Vec<String>>())?;
+        let token = crate::crypto::encrypt_secret(token)?;
+        toasty::create!(ApiKey {
+            id: uuid::Uuid::new_v4(),
+            user_id,
+            domain_id: domain.to_string(),
+            token,
+            roles: roles_json,
+            label: label.unwrap_or("").to_string(),
+            expires_at,
+            revoked_at: None,
+        })
+        .exec(&mut self.database)
+        .await
+        .map_err::<anyhow::Error, _>(Into::into)
+    }
+
+    /// One DB-level page of the owner's API keys, newest first.
+    pub async fn api_keys_page(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<ApiKey>> {
+        let (fetch, offset) = page_bounds(limit, offset);
+        let rows = ApiKey::filter(
+            ApiKey::fields()
+                .user_id()
+                .eq(user_id)
+                .and(ApiKey::fields().domain_id().eq(domain)),
+        )
+        .order_by(ApiKey::fields().created_at().desc())
+        .limit(fetch)
+        .offset(offset)
+        .exec(&mut self.database)
+        .await
+        .map_err::<anyhow::Error, _>(Into::into)?;
+        Ok(Page::from_rows(rows, limit, offset))
+    }
+
+    /// Revoke one of the caller's API keys. The lookup is scoped by
+    /// `caller_user_id`, so a caller can only reach its own keys; a key that is
+    /// not found or belongs to another user yields `Ok(false)` (rendered as an
+    /// "unknown key" 404, with no cross-owner leak). `Ok(true)` = this call
+    /// revoked it or it was already revoked (idempotent). A real failure (DB or
+    /// revocation-store error) is `Err`.
+    pub async fn revoke_api_key(
+        &mut self,
+        caller_user_id: uuid::Uuid,
+        key_id: uuid::Uuid,
+    ) -> Result<bool> {
+        let row = match ApiKey::get_by_id(&mut self.database, key_id).await {
+            Ok(row) => row,
+            Err(_) => return Ok(false),
+        };
+        // Ownership: the registry row belongs to the session owner. A forged or
+        // mismatched id can never reach another user's key.
+        if row.user_id != caller_user_id {
+            return Ok(false);
+        }
+        if row.revoked_at.is_some() {
+            return Ok(true); // idempotent
+        }
+        // Blacklist the exact token string in the process-wide store so every
+        // validation path rejects it from now on — the same record the RFC 7009
+        // / logout path writes.
+        let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        crate::utils::revoke_token(self, &token, Some(row.expires_at), "api-key revoke").await?;
+        toasty::update!(ApiKey::filter(ApiKey::fields().id().eq(key_id)) {
+            revoked_at: Some(jiff::Timestamp::now()),
+        })
+        .exec(&mut self.database)
+        .await?;
+        Ok(true)
+    }
+}
+
+/// The session owner's `User.id`, or `None` when there is no verified session
+/// or the subject is not a user id. The `list`/`revoke` handlers fail closed
+/// on `None`.
+fn owner_user_id(depot: &Depot) -> Option<uuid::Uuid> {
+    let Caller::Jwt(caller) = caller_from_depot(depot)? else {
+        return None;
+    };
+    uuid::Uuid::try_parse(&caller.user).ok()
 }
 
 /// Decide which roles an API key carries from a requested subset and the
@@ -172,20 +373,16 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }
     };
 
-    // 5. Mint: copy identity, freeze mfa, stamp the marker, clamp the lifetime.
-    match tenant
-        .mint_api_key(&issuer, &domain, &identity, body.lifetime_seconds, roles)
+    // 5. Mint: copy identity, freeze mfa, stamp the marker, clamp the
+    //    lifetime. Then persist a registry row so the key can later be listed
+    //    and revoked. A registry failure fails the mint: handing back a token
+    //    with no durable handle would reopen exactly the gap this registry
+    //    closes (the token is shown once, so it could never be retired).
+    let (jwt, secs) = match tenant
+        .mint_api_key(&issuer, &domain, &identity, body.lifetime_seconds, roles.clone())
         .await
     {
-        Ok((jwt, secs)) => {
-            res.status_code(StatusCode::OK);
-            res.render(Json(ApiResponse::ok(ApiKeyData {
-                access_token: jwt,
-                token_type: "Bearer".to_string(),
-                expires_in: secs,
-                typ: API_KEY_TYP.to_string(),
-            })));
-        }
+        Ok(ok) => ok,
         Err(e) => {
             tracing::warn!(
                 target: "auth::apikey",
@@ -194,6 +391,189 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             );
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
             res.render(Json(ApiProblem::server_error("failed to mint API key")));
+            return;
+        }
+    };
+    let user_id = match uuid::Uuid::try_parse(&identity.user) {
+        Ok(id) => id,
+        Err(_) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("session subject is not a user id")));
+            return;
+        }
+    };
+    // Match the token's own `exp` (minute-granularity, as `mint_api_key`
+    // computes it) so the stored `expires_at` and the revocation window agree
+    // with what actually verifies.
+    let now = jiff::Timestamp::now();
+    let expires_at = jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+    let key = match tenant
+        .record_api_key(user_id, &domain, &jwt, &roles, body.label.as_deref(), expires_at)
+        .await
+    {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to record API key"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to record API key")));
+            return;
+        }
+    };
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(ApiKeyData {
+        id: key.id.to_string(),
+        access_token: jwt,
+        token_type: "Bearer".to_string(),
+        expires_in: secs,
+        typ: API_KEY_TYP.to_string(),
+    })));
+}
+
+#[derive(Deserialize, Debug, ToSchema)]
+pub struct RevokeApiKeyRequest {
+    /// The registry id returned by `list`/`mint` (a UUID string) — the token
+    /// itself is never the handle, since it is shown only once.
+    pub id: String,
+}
+
+/// Resolve the session owner's `User.id`, rendering a 401 into `res` and
+/// returning `None` when there is no verified session / the subject is not a
+/// user id; `Some(id)` to proceed.
+fn require_owner(depot: &Depot, res: &mut Response) -> Option<uuid::Uuid> {
+    match owner_user_id(depot) {
+        Some(id) => Some(id),
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            None
+        }
+    }
+}
+
+#[endpoint(
+    summary = "List the current session's API keys",
+    parameters(
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip"),
+    ),
+    responses(
+        (status_code = 200, description = "The session owner's API keys", body = ApiResponse<Page<ApiKeyEntry>>),
+        (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 500, description = "Lookup failure", body = ApiProblem),
+    )
+)]
+pub async fn list(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some(user_id) = require_owner(depot, res) else {
+        return;
+    };
+    let state = match depot.get_typed::<ServerState>() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let domain = match get_domain(req, state) {
+        Some(d) => d.to_string(),
+        None => return,
+    };
+    let (limit, offset) = page_params(req);
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_str()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("no tenant for domain")));
+            return;
+        }
+    };
+    match tenant.api_keys_page(user_id, &domain, limit, offset).await {
+        Ok(page) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(page.map(ApiKeyEntry::from_row))));
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to list API keys"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to list API keys")));
+        }
+    }
+}
+
+#[endpoint(
+    summary = "Revoke one of the current session's API keys",
+    request_body = RevokeApiKeyRequest,
+    responses(
+        (status_code = 200, description = "API key revoked", body = ApiResponse<()>),
+        (status_code = 400, description = "Invalid request body", body = ApiProblem),
+        (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 403, description = "API keys cannot revoke", body = ApiProblem),
+        (status_code = 404, description = "Unknown API key", body = ApiProblem),
+        (status_code = 500, description = "Revocation failure", body = ApiProblem),
+    )
+)]
+pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some(user_id) = require_owner(depot, res) else {
+        return;
+    };
+    let body = match extract::<RevokeApiKeyRequest>(req, None).await {
+        Some(b) => b,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request("invalid request body")));
+            return;
+        }
+    };
+    let key_id = match uuid::Uuid::try_parse(&body.id) {
+        Ok(id) => id,
+        Err(_) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("unknown API key")));
+            return;
+        }
+    };
+    let state = match depot.get_typed::<ServerState>() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let domain = match get_domain(req, state) {
+        Some(d) => d.to_string(),
+        None => return,
+    };
+    // Record which key was retired in the audit trail (the `audit` hoop on the
+    // parent router captures the route; this names the target).
+    crate::audit::record_target_detail(res, "credential", &format!("api-key:{}", key_id), "revoke");
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_str()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("no tenant for domain")));
+            return;
+        }
+    };
+    match tenant.revoke_api_key(user_id, key_id).await {
+        Ok(true) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Ok(false) => {
+            // Not found or not this caller's: a 404 that leaks nothing about
+            // other owners' keys.
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("unknown API key")));
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to revoke API key"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to revoke API key")));
         }
     }
 }
