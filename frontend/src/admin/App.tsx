@@ -21,11 +21,10 @@ import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
 import RolesTab from './tabs/RolesTab'
 import PoliciesTab from './tabs/PoliciesTab'
-import DomainsTab from './tabs/DomainsTab'
 import ClientsTab from './tabs/ClientsTab'
 import ProvidersTab from './tabs/ProvidersTab'
 import KeysTab from './tabs/KeysTab'
-import TenantsTab from './tabs/TenantsTab'
+import TenantsSection from './tabs/TenantsSection'
 import OidcConfigTab from './tabs/OidcConfigTab'
 import MetricsTab from './tabs/MetricsTab'
 import AccountTab from './tabs/AccountTab'
@@ -37,8 +36,8 @@ const authed = setupAuth()
 // instead of a 12-item strip. Each panel still lives in its own file under
 // ./tabs and is mounted only when its section is active (the <SectionContent>
 // switch below, the same lazy-mount behavior the old Mantine <Tabs> had — no
-// panel fetches until it is shown). `account` is self-service, so it lives in
-// the user menu rather than the nav tree.
+// panel fetches until it is shown). `account` is self-service; it is its own
+// top-level nav group, so it sits one click from the tree instead of the menu.
 //
 // Users is a *directory*: `#users` lists people; `#users/<name>` is the
 // dedicated single-user surface where roles, credentials, status, and (for
@@ -49,7 +48,6 @@ type Section =
   | 'roles'
   | 'policies'
   | 'tenants'
-  | 'domains'
   | 'providers'
   | 'oidc'
   | 'keys'
@@ -67,16 +65,16 @@ const NAV: NavEntry[] = [
   { section: 'users', label: 'Users', group: 'Identity' },
   { section: 'roles', label: 'Roles', group: 'Identity' },
   { section: 'policies', label: 'Policies', group: 'Identity' },
-  { section: 'tenants', label: 'Tenants', group: 'Directory' },
-  { section: 'domains', label: 'Domains', group: 'Directory' },
-  { section: 'providers', label: 'Social providers', group: 'Authentication' },
-  { section: 'oidc', label: 'OIDC config', group: 'Authentication' },
-  { section: 'keys', label: 'Signing keys', group: 'Security' },
-  { section: 'clients', label: 'OAuth2 clients', group: 'Security' },
-  { section: 'metrics', label: 'Metrics', group: 'Insights' },
+  { section: 'tenants', label: 'Tenants & Domains', group: 'Tenants' },
+  { section: 'providers', label: 'Social providers', group: 'OAuth' },
+  { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
+  { section: 'oidc', label: 'Dynamic client registration', group: 'OAuth' },
+  { section: 'keys', label: 'Signing keys', group: 'Setup' },
+  { section: 'metrics', label: 'Metrics', group: 'Setup' },
+  { section: 'account', label: 'My account', group: 'Account' },
 ]
 
-const GROUPS = ['Identity', 'Directory', 'Authentication', 'Security', 'Insights']
+const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
 
 // The nav group that holds a section — the accordion keeps the group of the
 // active section open so the current panel is always visible.
@@ -98,7 +96,6 @@ interface RouteState {
 function routeFromHash(): RouteState {
   const raw = window.location.hash.replace(/^#/, '')
   if (!raw) return { section: 'users', user: null }
-  if (raw === 'account') return { section: 'account', user: null }
 
   // #users/<name> — name is path-segment encoded
   if (raw === 'users' || raw.startsWith('users/')) {
@@ -135,9 +132,7 @@ function SectionContent({
     case 'policies':
       return <PoliciesTab />
     case 'tenants':
-      return <TenantsTab />
-    case 'domains':
-      return <DomainsTab />
+      return <TenantsSection />
     case 'providers':
       return <ProvidersTab />
     case 'oidc':
@@ -210,7 +205,7 @@ function Sidebar({
   )
 }
 
-function UserMenu({ me, onAccount }: { me: SessionMe | null; onAccount: () => void }) {
+function UserMenu({ me }: { me: SessionMe | null }) {
   const signOut = () => {
     clearSession()
     window.location.assign('/login')
@@ -244,9 +239,6 @@ function UserMenu({ me, onAccount }: { me: SessionMe | null; onAccount: () => vo
           </Text>
         ) : null}
         <Menu.Divider />
-        <Menu.Item leftSection={<span aria-hidden>◈</span>} onClick={onAccount}>
-          Account
-        </Menu.Item>
         <Menu.Item color="red" onClick={signOut}>
           Sign out
         </Menu.Item>
@@ -312,7 +304,7 @@ function Console() {
     ? `Identity / Users / ${route.user}`
     : active
       ? `${active.group} / ${active.label}`
-      : 'Account'
+      : ''
 
   return (
     <div className="shell">
@@ -339,7 +331,7 @@ function Console() {
         </Group>
         <Group gap="xs">
           <ColorSchemeToggle />
-          <UserMenu me={me} onAccount={() => navigate('account')} />
+          <UserMenu me={me} />
         </Group>
       </header>
 

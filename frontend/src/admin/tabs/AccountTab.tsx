@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   Alert,
   Button,
+  Card,
   Group,
-  Select,
   Stack,
   Text,
   TextInput,
@@ -17,11 +17,10 @@ import {
   openapiPasskeyVerify,
   openapiTotpEnroll,
   openapiTotpVerify,
-  openapiUserAllUsers,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
-import { envelope, fetchAllPages, sessionExpired } from '../api'
+import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
 import { ApiKeySection } from './ApiKeySection'
@@ -39,27 +38,6 @@ function AccountTab() {
   const [credName, setCredName] = useState('default')
   const [pending, setPending] = useState<{ token: string; uri: string; qr: string } | null>(null)
   const [code, setCode] = useState('')
-
-  // "Manage account for": an admin opens another user's account; a regular user
-  // is locked to their own. This is a UI affordance — the server still enforces
-  // the level gate on every management call. The directory is fetched only for
-  // admins so a non-admin's page never calls the admin-gated user list.
-  const canManageUsers = !!me?.roles?.some((r) => r === 'admin' || r === 'root')
-  const [users, setUsers] = useState<string[]>([])
-  useEffect(() => {
-    if (!canManageUsers) return
-    let cancelled = false
-    void (async () => {
-      const r = await fetchAllPages<string>((query) => openapiUserAllUsers({ query }))
-      if (cancelled) return
-      if (r.unauthorized) return sessionExpired()
-      if (r.errorText) return setError(r.errorText)
-      setUsers(r.items)
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [canManageUsers, setError])
 
   const addEmail = async () => {
     if (!email.trim()) return
@@ -208,153 +186,146 @@ function AccountTab() {
         </Alert>
       )}
 
+      {/* Overview: who's signed in, with what. */}
       {me && (
-        <Text size="sm" c="dimmed">
-          Signed in as <b>{me.username}</b> — roles: {me.roles.join(', ') || '(none)'} — factors
-          proven this session: {me.mfa.length > 0 ? me.mfa.join(', ') : '(single factor)'}
-        </Text>
-      )}
-
-      {/* Manage another user: an admin opens their account; a regular user is
-          locked to their own. Selecting a user routes to its admin page. */}
-      <Title order={4}>Manage account for</Title>
-      {canManageUsers ? (
-        <Group key="manage-admin" align="flex-end">
-          <Select
-            label="User"
-            placeholder="Choose a user to manage"
-            data={users.map((u) => ({ value: u, label: u }))}
-            searchable
-            disabled={busy}
-            onChange={(v) => {
-              if (v) window.location.hash = `users/${encodeURIComponent(v)}`
-            }}
-            className="field-grow-180"
-          />
-        </Group>
-      ) : (
-        <Group key="manage-self" align="flex-end">
-          <Select
-            label="User"
-            data={me ? [{ value: me.username, label: `${me.username} (you)` }] : []}
-            value={me?.username ?? null}
-            disabled
-            className="field-grow-180"
-          />
-        </Group>
-      )}
-      <Text size="xs" c="dimmed">
-        {canManageUsers
-          ? 'Pick a user to open their account and manage roles, credentials, and status.'
-          : 'Regular users can set up only their own account here.'}
-      </Text>
-
-      <Title order={4}>Add an email address</Title>
-      <Group align="flex-end">
-        <TextInput
-          label="Email"
-          placeholder="you@example.com"
-          value={email}
-          onChange={(e) => setEmail(e.currentTarget.value)}
-          disabled={busy}
-        />
-        <Button onClick={addEmail} loading={busy} disabled={!email.trim()}>
-          Send confirmation
-        </Button>
-      </Group>
-
-      <Title order={4}>Add a mobile number</Title>
-      {!otpToken ? (
-        <Group align="flex-end">
-          <TextInput
-            label="Mobile"
-            placeholder="13800000000"
-            value={mobile}
-            onChange={(e) => setMobile(e.currentTarget.value)}
-            disabled={busy}
-          />
-          <Button onClick={addMobile} loading={busy} disabled={!mobile.trim()}>
-            Send SMS code
-          </Button>
-        </Group>
-      ) : (
-        <Group align="flex-end">
-          <TextInput
-            label="SMS code"
-            placeholder="123456"
-            value={otpCode}
-            onChange={(e) => setOtpCode(e.currentTarget.value)}
-            disabled={busy}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-          />
-          <Button onClick={confirmMobile} loading={busy} disabled={!otpCode.trim()}>
-            Confirm
-          </Button>
-          <Button variant="subtle" color="gray" onClick={() => setOtpToken(null)} disabled={busy}>
-            Cancel
-          </Button>
-        </Group>
-      )}
-
-      <Title order={4}>Passkeys</Title>
-      <Group>
-        <Button onClick={addPasskey} loading={busy} disabled={!me}>
-          Register a passkey
-        </Button>
-      </Group>
-      <Text size="xs" c="dimmed">
-        Adding credentials requires a recently authenticated session (sudo mode) — if you get a
-        403, sign in again first.
-      </Text>
-
-      <Title order={4}>Authenticator apps (TOTP)</Title>
-      <Text size="xs" c="dimmed">
-        A time-based one-time code (Google Authenticator, 1Password, …) as a step-up second factor.
-      </Text>
-      {!pending ? (
-        <Group align="flex-end">
-          <TextInput
-            label="Credential name"
-            placeholder="default"
-            value={credName}
-            onChange={(e) => setCredName(e.currentTarget.value)}
-            disabled={busy}
-          />
-          <Button onClick={startEnroll} loading={busy}>
-            Enroll TOTP
-          </Button>
-        </Group>
-      ) : (
-        <Stack gap="sm">
-          <Text size="sm">
-            Scan the QR code (or enter the URI manually) in your authenticator app, then confirm
-            with a code:
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Overview
+          </Title>
+          <Text size="sm" c="dimmed">
+            Signed in as <b>{me.username}</b> — roles: {me.roles.join(', ') || '(none)'} — factors
+            proven this session: {me.mfa.length > 0 ? me.mfa.join(', ') : '(single factor)'}
           </Text>
-          {qrSrc && <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />}
-          <Text size="xs" c="dimmed" className="text-break">
-            {pending.uri}
-          </Text>
+        </Card>
+      )}
+
+      {/* Email */}
+      <Card withBorder>
+        <Title order={5} mb="xs">
+          Email
+        </Title>
+        <Group align="flex-end">
+          <TextInput
+            label="Email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.currentTarget.value)}
+            disabled={busy}
+          />
+          <Button onClick={addEmail} loading={busy} disabled={!email.trim()}>
+            Send confirmation
+          </Button>
+        </Group>
+      </Card>
+
+      {/* Phone */}
+      <Card withBorder>
+        <Title order={5} mb="xs">
+          Phone
+        </Title>
+        {!otpToken ? (
           <Group align="flex-end">
             <TextInput
-              label="Code"
+              label="Mobile"
+              placeholder="13800000000"
+              value={mobile}
+              onChange={(e) => setMobile(e.currentTarget.value)}
+              disabled={busy}
+            />
+            <Button onClick={addMobile} loading={busy} disabled={!mobile.trim()}>
+              Send SMS code
+            </Button>
+          </Group>
+        ) : (
+          <Group align="flex-end">
+            <TextInput
+              label="SMS code"
               placeholder="123456"
-              value={code}
-              onChange={(e) => setCode(e.currentTarget.value)}
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.currentTarget.value)}
               disabled={busy}
               inputMode="numeric"
               autoComplete="one-time-code"
             />
-            <Button onClick={confirmEnroll} loading={busy} disabled={!code.trim()}>
-              Confirm enrollment
+            <Button onClick={confirmMobile} loading={busy} disabled={!otpCode.trim()}>
+              Confirm
             </Button>
-            <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>
+            <Button variant="subtle" color="gray" onClick={() => setOtpToken(null)} disabled={busy}>
               Cancel
             </Button>
           </Group>
-        </Stack>
-      )}
+        )}
+      </Card>
 
+      {/* Passkey */}
+      <Card withBorder>
+        <Title order={5} mb="xs">
+          Passkeys
+        </Title>
+        <Group>
+          <Button onClick={addPasskey} loading={busy} disabled={!me}>
+            Register a passkey
+          </Button>
+        </Group>
+        <Text size="xs" c="dimmed">
+          Adding credentials requires a recently authenticated session (sudo mode) — if you get a
+          403, sign in again first.
+        </Text>
+      </Card>
+
+      {/* 2FA / TOTP */}
+      <Card withBorder>
+        <Title order={5} mb="xs">
+          Authenticator apps (2FA)
+        </Title>
+        <Text size="xs" c="dimmed">
+          A time-based one-time code (Google Authenticator, 1Password, …) as a step-up second factor.
+        </Text>
+        {!pending ? (
+          <Group align="flex-end">
+            <TextInput
+              label="Credential name"
+              placeholder="default"
+              value={credName}
+              onChange={(e) => setCredName(e.currentTarget.value)}
+              disabled={busy}
+            />
+            <Button onClick={startEnroll} loading={busy}>
+              Enroll TOTP
+            </Button>
+          </Group>
+        ) : (
+          <Stack gap="sm">
+            <Text size="sm">
+              Scan the QR code (or enter the URI manually) in your authenticator app, then confirm
+              with a code:
+            </Text>
+            {qrSrc && <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />}
+            <Text size="xs" c="dimmed" className="text-break">
+              {pending.uri}
+            </Text>
+            <Group align="flex-end">
+              <TextInput
+                label="Code"
+                placeholder="123456"
+                value={code}
+                onChange={(e) => setCode(e.currentTarget.value)}
+                disabled={busy}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+              />
+              <Button onClick={confirmEnroll} loading={busy} disabled={!code.trim()}>
+                Confirm enrollment
+              </Button>
+              <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>
+                Cancel
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Card>
+
+      {/* API keys — self-contained: its own title + alerts. */}
       <ApiKeySection />
     </Stack>
   )
