@@ -5,7 +5,7 @@ use crate::db::JwtVerify;
 use crate::db::Tenant;
 use crate::server::ServerState;
 use crate::user::User;
-use crate::utils::{ApiProblem, ApiResponse};
+use crate::utils::{ApiProblem, ApiResponse, Page};
 
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
@@ -89,6 +89,34 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         }
+    }
+
+    /// Paginated mobile (OTP) list for a user (or every user when `username` is
+    /// `None`) — the list-API sibling of [`all_mobiles`], mirroring
+    /// [`Tenant::totps_page`] minus the domain filter.
+    pub async fn mobiles_page(
+        &mut self,
+        user: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<OTP>> {
+        let (fetch, offset) = crate::utils::page_bounds(limit, offset);
+        let uid = match user {
+            Some(name) => Some(self.user(name).await?.id),
+            None => None,
+        };
+        let query = match uid {
+            Some(user_id) => OTP::filter(OTP::fields().user_id().eq(user_id)),
+            None => OTP::all(),
+        };
+        let rows = query
+            .order_by(OTP::fields().id().asc())
+            .limit(fetch)
+            .offset(offset)
+            .exec(&mut self.database)
+            .await
+            .map_err::<anyhow::Error, _>(Into::into)?;
+        Ok(Page::from_rows(rows, limit, offset))
     }
 
     pub async fn mobile_create(&mut self, user_name: &str, mobile: &str) -> Result<()> {
@@ -673,37 +701,83 @@ struct MobileEntry {
 }
 
 #[endpoint(
-    summary = "Return all mobile numbers of a user",    
+    summary = "List a target user's mobile numbers: self for any session, any user for admin",
     request_body = AllMobileRequest,
+    parameters(
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip"),
+    ),
     responses(
-        (status_code = 200, description = "Success", body = ApiResponse<Vec<MobileEntry>>),
-        (status_code = 401, description = "Failed")
+        (status_code = 200, description = "Success", body = ApiResponse<Page<MobileEntry>>),
+        (status_code = 400, description = "Failed", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not read this user's credentials", body = ApiProblem)
     )
 )]
-pub async fn all_mobile(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // G-140: credential *listing* is self-scoped by default (see
+    // `email::list_emails`). Any authenticated caller reads its own numbers;
+    // only an admin-tier caller may name a different user. `name` omitted →
+    // the caller's own user. Fail closed without a session. Mirrors
+    // `totp::list_totp` (name-scoped, paginated) — the only addition is the
+    // per-target gate, so a non-admin cannot enumerate others.
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
+    let (limit, offset) = crate::utils::page_params(req);
     if let Some(req_request) = crate::utils::extract::<AllMobileRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && let Ok(data) = tenant.all_mobiles(req_request.name.as_deref()).await
     {
-        let tmp: Vec<MobileEntry> = data
-            .iter()
-            .map(|a| MobileEntry {
-                mobile: a.id.clone(),
-                name: a.user.get().name.clone(),
-            })
-            .collect();
-        res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse::ok(tmp)));
-        return;
+        // Resolve the target: an explicit `name`, else the caller's own user.
+        let target_name = match &caller {
+            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
+            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        };
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            "list",
+            &format!("user={},flow=list", target_name),
+        );
+        // Gate: a non-admin may name only its own user; an admin any user. The
+        // target is always resolved, so the page is single-owner and the
+        // entry's owner comes from the resolved target, not the (unloaded)
+        // deferred `OTP.user` join.
+        if !target_name.is_empty()
+            && let Ok(target) = tenant.user(&target_name).await
+        {
+            if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+                crate::utils::render_admin_error(res, e);
+                return;
+            }
+            if let Ok(page) =
+                tenant.mobiles_page(Some(target_name.as_str()), limit, offset).await
+            {
+                let owner = target.name.clone();
+                let page = page.map(|a| MobileEntry {
+                    mobile: a.id.clone(),
+                    name: owner.clone(),
+                });
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(page)));
+                return;
+            }
+        }
     }
 
-    let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
-    res.render(Json(err));
+    res.render(Json(ApiProblem::validation_error(
+        "Failed to list mobile numbers",
+    )));
 }
 
 // ── session-gated mobile add ─────────────────────────────────────────
@@ -721,6 +795,25 @@ struct MobileAddRequest {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct MobileAddVerifyRequest {
+    pub token: String,
+    pub code: String,
+}
+
+/// Admin-driven attach: the target `name` and the new `mobile` to prove.
+/// Gated by `require_above_user` (H3) — the caller must outrank the target.
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+pub struct MobileAttachRequest {
+    pub name: String,
+    pub mobile: String,
+}
+
+/// Second half of the admin-driven attach: the proof token from
+/// `mobile/attach`, the one-time code texted to the number, and the target
+/// `name` (re-gated at verify so a changed admin session cannot reuse a token
+/// against a now-forbidden target).
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+pub struct MobileAttachVerifyRequest {
+    pub name: String,
     pub token: String,
     pub code: String,
 }
@@ -1000,6 +1093,325 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
         ok: false,
         code: StatusCode::UNAUTHORIZED.as_u16(),
         msg: format!("Unauthorized: {}", err_msg),
+        jwt: None,
+    }));
+}
+
+// ── admin-driven mobile attach (possession-proven) ─────────────────────
+//
+// `email/attach` VOUCHES a credential (G-131): a possession factor like a
+// mobile cannot be vouched, so the admin-driven attach instead *proves* it.
+// The admin names a target user and a new number; `attach` texts a one-time
+// code to that number, and `attach/verify` attaches it only once the code is
+// presented. Both steps are H3 level-gated (`require_above_user`), so a lower
+// admin cannot grant a login factor onto an equal-or-higher account, and the
+// proof token is bound to the *target* user, not the caller.
+
+#[endpoint(
+    summary = "Admin-driven mobile attach: text a one-time code to a target user's new number",
+    description = "G-131 (admin), possession-proven. The admin names a target user and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.",
+    request_body = MobileAttachRequest,
+    responses(
+        (status_code = 200, description = "Success — SMS code sent", body = MobileResponse),
+        (status_code = 400, description = "Unknown user, invalid number, or the number is already in use", body = MobileResponse),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Caller does not outrank the target user", body = ApiProblem),
+        (status_code = 429, description = "Per-recipient dispatch budget exhausted", body = MobileResponse)
+    )
+)]
+pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // H3: a credential mutation — the caller must outrank the target. Fail
+    // closed without a session; vouch nothing (a possession factor is proven).
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
+    let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+    let req_request = match crate::utils::extract::<MobileAttachRequest>(req, None).await {
+        Some(r) => r,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: "Invalid request".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    if req_request.name.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::BAD_REQUEST.as_u16(),
+            msg: "Unknown user".to_string(),
+            jwt: None,
+        }));
+        return;
+    }
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: "Failed to find tenant".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    // H3: the caller must outrank the target before we spend an SMS.
+    let target = match tenant.user(&req_request.name).await {
+        Ok(t) => t,
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: "Unknown user".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    if let Err(e) = tenant.require_above_user(&caller, target.id).await {
+        crate::utils::render_admin_error(res, e);
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("mobile:{}", req_request.mobile),
+        &format!("user={},flow=attach", req_request.name),
+    );
+    // G-105: canonicalize at the boundary; non-numbers get a clean 400.
+    let Some(mobile) = canonical_mobile(&req_request.mobile) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::BAD_REQUEST.as_u16(),
+            msg: "Invalid mobile number".to_string(),
+            jwt: None,
+        }));
+        return;
+    };
+    // per-recipient throttle — adding must not become an SMS bomb.
+    if !crate::utils::send_throttle_allows(
+        &format!("{domain}|mobile:{}", throttle_digits(&mobile)),
+        3,
+    )
+    .await
+    {
+        res.status_code(StatusCode::TOO_MANY_REQUESTS);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+            msg: "Too many requests".to_string(),
+            jwt: None,
+        }));
+        return;
+    }
+    // Foreign ownership is refused — a number already in use cannot be
+    // re-pointed at another user (ownership disputes are never settled here).
+    if tenant.user_by_mobile(&mobile).await.is_ok() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::BAD_REQUEST.as_u16(),
+            msg: "Mobile already in use".to_string(),
+            jwt: None,
+        }));
+        return;
+    }
+    let cfg = match OTPDTO::load(&mut tenant).await {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::UNAUTHORIZED.as_u16(),
+                msg: "Failed to load OTP config".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    // Bind the proof token to the TARGET user (not the caller) so
+    // `attach_verify` can only attach to the vouched target.
+    if let Ok(token) = tenant
+        .jwt_authenticate(
+            issuer.as_str(),
+            domain.as_str(),
+            &req_request.name,
+            &OtpAddData {
+                mobile: mobile.clone(),
+            },
+            15,
+        )
+        .await
+    {
+        let code = generate_otp_code();
+        // G-153: drop the tenant write guard before the SMS network hop —
+        // a slow provider must not stall every request for the tenant.
+        drop(tenant);
+        if sendsms(&cfg, &mobile, code.as_str()).await.is_ok() {
+            OTP_CODE_CACHE
+                .insert(format!("otp_attach:{}:{}", domain, token), code)
+                .await
+                .ok();
+            res.status_code(StatusCode::OK);
+            res.render(Json(MobileResponse {
+                ok: true,
+                code: StatusCode::OK.as_u16(),
+                msg: "Success".to_string(),
+                jwt: Some(token),
+            }));
+            return;
+        }
+    }
+    res.status_code(StatusCode::BAD_REQUEST);
+    res.render(Json(MobileResponse {
+        ok: false,
+        code: StatusCode::BAD_REQUEST.as_u16(),
+        msg: "Fail to send SMS".to_string(),
+        jwt: None,
+    }));
+}
+
+#[endpoint(
+    summary = "Complete an admin-driven mobile attach by proving the texted code",
+    request_body = MobileAttachVerifyRequest,
+    responses(
+        (status_code = 200, description = "Success — mobile attached to the target user", body = MobileResponse),
+        (status_code = 400, description = "Unknown user or the number was claimed in the meantime", body = MobileResponse),
+        (status_code = 401, description = "No session, unknown/consumed token, or wrong code", body = MobileResponse),
+        (status_code = 403, description = "Caller does not outrank the target user", body = ApiProblem)
+    )
+)]
+pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Re-gate at verify (H3): the token is bound to a target, but a changed
+    // admin session must not reuse it against a now-forbidden target.
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
+    let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+    let verify_request = match crate::utils::extract::<MobileAttachVerifyRequest>(req, None).await {
+        Some(r) => r,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::UNAUTHORIZED.as_u16(),
+                msg: "Invalid request".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    if verify_request.name.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::BAD_REQUEST.as_u16(),
+            msg: "Unknown user".to_string(),
+            jwt: None,
+        }));
+        return;
+    }
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: "Failed to find tenant".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    let target = match tenant.user(&verify_request.name).await {
+        Ok(t) => t,
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: "Unknown user".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+    };
+    if let Err(e) = tenant.require_above_user(&caller, target.id).await {
+        crate::utils::render_admin_error(res, e);
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "auth",
+        &verify_request.name,
+        "factor=otp,flow=attach",
+    );
+    // One-shot code from the `attach` step, bound to the target's token.
+    let stored = OTP_CODE_CACHE
+        .get_one_shot(&format!("otp_attach:{}:{}", domain, verify_request.token))
+        .await;
+    if let Some(stored_code) = stored
+        && let Ok(data) = tenant
+            .jwt_verify::<OtpAddData>(&issuer, &verify_request.name, &verify_request.token)
+            .await
+        && stored_code == verify_request.code
+    {
+        if tenant
+            .mobile_create(&verify_request.name, &data.mobile)
+            .await
+            .is_ok()
+        {
+            res.status_code(StatusCode::OK);
+            res.render(Json(MobileResponse {
+                ok: true,
+                code: StatusCode::OK.as_u16(),
+                msg: "Success".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::BAD_REQUEST.as_u16(),
+            msg: "Mobile already in use".to_string(),
+            jwt: None,
+        }));
+        return;
+    }
+    res.status_code(StatusCode::UNAUTHORIZED);
+    res.render(Json(MobileResponse {
+        ok: false,
+        code: StatusCode::UNAUTHORIZED.as_u16(),
+        msg: "Invalid or expired token".to_string(),
         jwt: None,
     }));
 }
@@ -1919,6 +2331,33 @@ mod tests {
         ctrl.call_next(req, depot, res).await;
     }
 
+    /// An `admin` (level 80) session for alice, standing in for the
+    /// `protect_admin` hoop on the admin surface — the caller the H3 gate
+    /// (`require_above_user`) must compare against its target.
+    #[handler]
+    async fn inject_admin_caller(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: crate::db::JwtData {
+                user: "alice".to_string(),
+                username: "alice".to_string(),
+                domain: DOMAIN.to_string(),
+                mfa: HashSet::from([AuthType::OTP.as_str().to_string()]),
+                roles: HashSet::from(["admin".to_string()]),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: DOMAIN.to_string(),
+            auth_time: Some(jiff::Timestamp::now().as_second().max(0) as usize),
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
     fn otp_add_service<H: salvo::Handler>(
         state: crate::server::ServerState,
         session: H,
@@ -2103,5 +2542,57 @@ mod tests {
         let reloaded = OTPDTO::load(&mut tenant).await.expect("reload");
         assert_eq!(reloaded.api_secret, "secret");
         assert_eq!(reloaded.api_key, "key");
+    }
+
+    /// H3: the admin-driven `mobile/attach` is level-gated exactly like every
+    /// other credential mutation — an admin (80) may not attach a login factor
+    /// onto a root (100) account, and an unknown target is a clean 400, not a
+    /// silent no-op. The SMS proof hop is not exercised here (it needs a live
+    /// provider); the gate runs *before* the hop, so the denials are decisive.
+    #[tokio::test]
+    async fn mobile_attach_enforces_the_level_gate() {
+        let (state, _tmp) = otp_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            for (name, _) in crate::role::BUILTIN_ROLES {
+                tenant
+                    .role_create(&bootstrap, name, 0)
+                    .await
+                    .expect("builtin role");
+            }
+            tenant.user_create("boss").await.expect("boss");
+            tenant
+                .user_add_role(&bootstrap, "boss", "root")
+                .await
+                .expect("boss holds root");
+        }
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .hoop(inject_admin_caller)
+                .push(Router::with_path("mobile/attach").post(attach)),
+        );
+        async fn post(service: &Service, name: &str, mobile: &str) -> StatusCode {
+            let res = salvo::test::TestClient::post(format!("http://{DOMAIN}/mobile/attach"))
+                .add_header("Host", DOMAIN, true)
+                .json(&serde_json::json!({ "name": name, "mobile": mobile }))
+                .send(service)
+                .await;
+            res.status_code.expect("status")
+        }
+
+        // H3: an admin (80) may not attach a factor onto a root (100) account.
+        assert_eq!(
+            post(&service, "boss", "13900000000").await,
+            StatusCode::FORBIDDEN,
+            "a lower admin cannot grant a factor onto a higher account"
+        );
+        // Unknown user → 400, not a silent no-op.
+        assert_eq!(
+            post(&service, "ghost", "13900000000").await,
+            StatusCode::BAD_REQUEST,
+            "an unknown target must be refused, not silently ignored"
+        );
     }
 }

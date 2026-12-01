@@ -127,6 +127,10 @@ export type OpenapiApikeyRevokeApiKeyRequest = {
 
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';
 
+export type OpenapiEmailAllEmailRequest = {
+    name?: string | null;
+};
+
 export type OpenapiEmailAttachEmailRequest = {
     email: string;
     name: string;
@@ -139,6 +143,11 @@ export type OpenapiEmailEmailAddRequest = {
 export type OpenapiEmailEmailAddVerifyRequest = {
     email: string;
     token: string;
+};
+
+export type OpenapiEmailEmailEntry = {
+    email: string;
+    name: string;
 };
 
 export type OpenapiEmailEmailResponse = {
@@ -256,6 +265,10 @@ export type OpenapiOpsHealthyResponse = {
     ok: boolean;
 };
 
+export type OpenapiOtpAllMobileRequest = {
+    name?: string | null;
+};
+
 export type OpenapiOtpMobileAddRequest = {
     mobile: string;
 };
@@ -263,6 +276,32 @@ export type OpenapiOtpMobileAddRequest = {
 export type OpenapiOtpMobileAddVerifyRequest = {
     code: string;
     token: string;
+};
+
+/**
+ * Admin-driven attach: the target `name` and the new `mobile` to prove.
+ * Gated by `require_above_user` (H3) — the caller must outrank the target.
+ */
+export type OpenapiOtpMobileAttachRequest = {
+    mobile: string;
+    name: string;
+};
+
+/**
+ * Second half of the admin-driven attach: the proof token from
+ * `mobile/attach`, the one-time code texted to the number, and the target
+ * `name` (re-gated at verify so a changed admin session cannot reuse a token
+ * against a now-forbidden target).
+ */
+export type OpenapiOtpMobileAttachVerifyRequest = {
+    code: string;
+    name: string;
+    token: string;
+};
+
+export type OpenapiOtpMobileEntry = {
+    mobile: string;
+    name: string;
 };
 
 export type OpenapiOtpMobileResponse = {
@@ -546,6 +585,11 @@ export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__ 
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiEmailEmailEntry__ = {
+    data: OpenapiUtilsPage_openapiEmailEmailEntry_;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__ = {
     data: OpenapiUtilsPage_openapiIdpOAuth2ClientDto_;
     ok: boolean;
@@ -553,6 +597,11 @@ export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__
 
 export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiKeyKeyEntry__ = {
     data: OpenapiUtilsPage_openapiKeyKeyEntry_;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiOtpMobileEntry__ = {
+    data: OpenapiUtilsPage_openapiOtpMobileEntry_;
     ok: boolean;
 };
 
@@ -607,6 +656,17 @@ export type OpenapiUtilsPage_openapiApikeyApiKeyEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
+export type OpenapiUtilsPage_openapiEmailEmailEntry_ = {
+    items: Array<OpenapiEmailEmailEntry>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
 export type OpenapiUtilsPage_openapiIdpOAuth2ClientDto_ = {
     items: Array<OpenapiIdpOAuth2ClientDto>;
     limit: number;
@@ -620,6 +680,17 @@ export type OpenapiUtilsPage_openapiIdpOAuth2ClientDto_ = {
  */
 export type OpenapiUtilsPage_openapiKeyKeyEntry_ = {
     items: Array<OpenapiKeyKeyEntry>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
+export type OpenapiUtilsPage_openapiOtpMobileEntry_ = {
+    items: Array<OpenapiOtpMobileEntry>;
     limit: number;
     next_offset?: number | null;
     offset: number;
@@ -772,6 +843,123 @@ export type OpenapiAdminAllDomainsResponses = {
 
 export type OpenapiAdminAllDomainsResponse = OpenapiAdminAllDomainsResponses[keyof OpenapiAdminAllDomainsResponses];
 
+export type OpenapiEmailAttachData = {
+    body: OpenapiEmailAttachEmailRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/email/attach';
+};
+
+export type OpenapiEmailAttachErrors = {
+    /**
+     * Unknown user, or the address belongs to another user
+     */
+    400: OpenapiEmailEmailResponse;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiEmailAttachError = OpenapiEmailAttachErrors[keyof OpenapiEmailAttachErrors];
+
+export type OpenapiEmailAttachResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiEmailEmailResponse;
+};
+
+export type OpenapiEmailAttachResponse = OpenapiEmailAttachResponses[keyof OpenapiEmailAttachResponses];
+
+export type OpenapiEmailListEmailsData = {
+    body: OpenapiEmailAllEmailRequest;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/admin/email/list';
+};
+
+export type OpenapiEmailListEmailsErrors = {
+    /**
+     * Failed
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not read this user's credentials
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiEmailListEmailsError = OpenapiEmailListEmailsErrors[keyof OpenapiEmailListEmailsErrors];
+
+export type OpenapiEmailListEmailsResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiEmailEmailEntry__;
+};
+
+export type OpenapiEmailListEmailsResponse = OpenapiEmailListEmailsResponses[keyof OpenapiEmailListEmailsResponses];
+
+export type OpenapiEmailRemoveData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * User name
+         */
+        name: string;
+        /**
+         * Email address to remove
+         */
+        email: string;
+    };
+    url: '/api/v1/admin/email/remove';
+};
+
+export type OpenapiEmailRemoveErrors = {
+    /**
+     * Failed
+     */
+    400: OpenapiEmailEmailResponse;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiEmailRemoveError = OpenapiEmailRemoveErrors[keyof OpenapiEmailRemoveErrors];
+
+export type OpenapiEmailRemoveResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiEmailEmailResponse;
+};
+
+export type OpenapiEmailRemoveResponse = OpenapiEmailRemoveResponses[keyof OpenapiEmailRemoveResponses];
+
 export type OpenapiKeyAddKeyData = {
     body: OpenapiKeyAddkey;
     path?: never;
@@ -908,6 +1096,160 @@ export type OpenapiOpsMetricsResponses = {
 };
 
 export type OpenapiOpsMetricsResponse = OpenapiOpsMetricsResponses[keyof OpenapiOpsMetricsResponses];
+
+export type OpenapiOtpAttachData = {
+    body: OpenapiOtpMobileAttachRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mobile/attach';
+};
+
+export type OpenapiOtpAttachErrors = {
+    /**
+     * Unknown user, invalid number, or the number is already in use
+     */
+    400: OpenapiOtpMobileResponse;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller does not outrank the target user
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Per-recipient dispatch budget exhausted
+     */
+    429: OpenapiOtpMobileResponse;
+};
+
+export type OpenapiOtpAttachError = OpenapiOtpAttachErrors[keyof OpenapiOtpAttachErrors];
+
+export type OpenapiOtpAttachResponses = {
+    /**
+     * Success — SMS code sent
+     */
+    200: OpenapiOtpMobileResponse;
+};
+
+export type OpenapiOtpAttachResponse = OpenapiOtpAttachResponses[keyof OpenapiOtpAttachResponses];
+
+export type OpenapiOtpAttachVerifyData = {
+    body: OpenapiOtpMobileAttachVerifyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mobile/attach/verify';
+};
+
+export type OpenapiOtpAttachVerifyErrors = {
+    /**
+     * Unknown user or the number was claimed in the meantime
+     */
+    400: OpenapiOtpMobileResponse;
+    /**
+     * No session, unknown/consumed token, or wrong code
+     */
+    401: OpenapiOtpMobileResponse;
+    /**
+     * Caller does not outrank the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOtpAttachVerifyError = OpenapiOtpAttachVerifyErrors[keyof OpenapiOtpAttachVerifyErrors];
+
+export type OpenapiOtpAttachVerifyResponses = {
+    /**
+     * Success — mobile attached to the target user
+     */
+    200: OpenapiOtpMobileResponse;
+};
+
+export type OpenapiOtpAttachVerifyResponse = OpenapiOtpAttachVerifyResponses[keyof OpenapiOtpAttachVerifyResponses];
+
+export type OpenapiOtpListMobilesData = {
+    body: OpenapiOtpAllMobileRequest;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/admin/mobile/list';
+};
+
+export type OpenapiOtpListMobilesErrors = {
+    /**
+     * Failed
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not read this user's credentials
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOtpListMobilesError = OpenapiOtpListMobilesErrors[keyof OpenapiOtpListMobilesErrors];
+
+export type OpenapiOtpListMobilesResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiOtpMobileEntry__;
+};
+
+export type OpenapiOtpListMobilesResponse = OpenapiOtpListMobilesResponses[keyof OpenapiOtpListMobilesResponses];
+
+export type OpenapiOtpRemoveData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * User name
+         */
+        name: string;
+        /**
+         * User mobile
+         */
+        mobile: string;
+    };
+    url: '/api/v1/admin/mobile/remove';
+};
+
+export type OpenapiOtpRemoveErrors = {
+    /**
+     * Failed
+     */
+    400: OpenapiOtpMobileResponse;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOtpRemoveError = OpenapiOtpRemoveErrors[keyof OpenapiOtpRemoveErrors];
+
+export type OpenapiOtpRemoveResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiOtpMobileResponse;
+};
+
+export type OpenapiOtpRemoveResponse = OpenapiOtpRemoveResponses[keyof OpenapiOtpRemoveResponses];
 
 export type OpenapiIdpNewOauth2ClientData = {
     body: OpenapiIdpNewOauth2Client;
@@ -1117,6 +1459,39 @@ export type OpenapiOidcExtSetOidcConfigResponses = {
 };
 
 export type OpenapiOidcExtSetOidcConfigResponse = OpenapiOidcExtSetOidcConfigResponses[keyof OpenapiOidcExtSetOidcConfigResponses];
+
+export type OpenapiPasskeyDeactivateData = {
+    body: OpenapiPasskeyRemovePasskeyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/passkey/remove';
+};
+
+export type OpenapiPasskeyDeactivateErrors = {
+    /**
+     * Unknown user or bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiPasskeyDeactivateError = OpenapiPasskeyDeactivateErrors[keyof OpenapiPasskeyDeactivateErrors];
+
+export type OpenapiPasskeyDeactivateResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiPasskeyDeactivateResponse = OpenapiPasskeyDeactivateResponses[keyof OpenapiPasskeyDeactivateResponses];
 
 export type OpenapiPolicyAddPolicyData = {
     body: OpenapiPolicyPolicyEntry;
@@ -1390,6 +1765,37 @@ export type OpenapiRoleAllRolesResponses = {
 
 export type OpenapiRoleAllRolesResponse = OpenapiRoleAllRolesResponses[keyof OpenapiRoleAllRolesResponses];
 
+export type OpenapiSocialRemoveData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/social/remove';
+};
+
+export type OpenapiSocialRemoveErrors = {
+    /**
+     * Failure
+     */
+    400: unknown;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the target user
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialRemoveError = OpenapiSocialRemoveErrors[keyof OpenapiSocialRemoveErrors];
+
+export type OpenapiSocialRemoveResponses = {
+    /**
+     * Success
+     */
+    200: unknown;
+};
+
 export type OpenapiAdminNewTenantData = {
     body: OpenapiAdminNewTenant;
     path?: never;
@@ -1628,39 +2034,6 @@ export type OpenapiUserAddRoleResponses = {
 
 export type OpenapiUserAddRoleResponse = OpenapiUserAddRoleResponses[keyof OpenapiUserAddRoleResponses];
 
-export type OpenapiEmailAttachData = {
-    body: OpenapiEmailAttachEmailRequest;
-    path?: never;
-    query?: never;
-    url: '/api/v1/admin/user/attach_email';
-};
-
-export type OpenapiEmailAttachErrors = {
-    /**
-     * Unknown user, or the address belongs to another user
-     */
-    400: OpenapiEmailEmailResponse;
-    /**
-     * No verified session
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Level gate refused the target user
-     */
-    403: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiEmailAttachError = OpenapiEmailAttachErrors[keyof OpenapiEmailAttachErrors];
-
-export type OpenapiEmailAttachResponses = {
-    /**
-     * Success
-     */
-    200: OpenapiEmailEmailResponse;
-};
-
-export type OpenapiEmailAttachResponse = OpenapiEmailAttachResponses[keyof OpenapiEmailAttachResponses];
-
 export type OpenapiUserAddUserData = {
     body: OpenapiUserAddUser;
     path?: never;
@@ -1778,123 +2151,6 @@ export type OpenapiUserAllUsersResponses = {
 
 export type OpenapiUserAllUsersResponse = OpenapiUserAllUsersResponses[keyof OpenapiUserAllUsersResponses];
 
-export type OpenapiEmailRemoveData = {
-    body?: never;
-    path?: never;
-    query: {
-        /**
-         * User name
-         */
-        name: string;
-        /**
-         * Email address to remove
-         */
-        email: string;
-    };
-    url: '/api/v1/admin/user/remove_email';
-};
-
-export type OpenapiEmailRemoveErrors = {
-    /**
-     * Failed
-     */
-    400: OpenapiEmailEmailResponse;
-    /**
-     * No verified session
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Level gate refused the target user
-     */
-    403: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiEmailRemoveError = OpenapiEmailRemoveErrors[keyof OpenapiEmailRemoveErrors];
-
-export type OpenapiEmailRemoveResponses = {
-    /**
-     * Success
-     */
-    200: OpenapiEmailEmailResponse;
-};
-
-export type OpenapiEmailRemoveResponse = OpenapiEmailRemoveResponses[keyof OpenapiEmailRemoveResponses];
-
-export type OpenapiOtpRemoveData = {
-    body?: never;
-    path?: never;
-    query: {
-        /**
-         * User name
-         */
-        name: string;
-        /**
-         * User mobile
-         */
-        mobile: string;
-    };
-    url: '/api/v1/admin/user/remove_mobile';
-};
-
-export type OpenapiOtpRemoveErrors = {
-    /**
-     * Failed
-     */
-    400: OpenapiOtpMobileResponse;
-    /**
-     * No verified session
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Level gate refused the target user
-     */
-    403: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiOtpRemoveError = OpenapiOtpRemoveErrors[keyof OpenapiOtpRemoveErrors];
-
-export type OpenapiOtpRemoveResponses = {
-    /**
-     * Success
-     */
-    200: OpenapiOtpMobileResponse;
-};
-
-export type OpenapiOtpRemoveResponse = OpenapiOtpRemoveResponses[keyof OpenapiOtpRemoveResponses];
-
-export type OpenapiPasskeyDeactivateData = {
-    body: OpenapiPasskeyRemovePasskeyRequest;
-    path?: never;
-    query?: never;
-    url: '/api/v1/admin/user/remove_passkey';
-};
-
-export type OpenapiPasskeyDeactivateErrors = {
-    /**
-     * Unknown user or bad request
-     */
-    400: OpenapiUtilsApiProblem;
-    /**
-     * No verified session
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Level gate refused the target user
-     */
-    403: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiPasskeyDeactivateError = OpenapiPasskeyDeactivateErrors[keyof OpenapiPasskeyDeactivateErrors];
-
-export type OpenapiPasskeyDeactivateResponses = {
-    /**
-     * Success
-     */
-    200: OpenapiUtilsApiResponse____;
-};
-
-export type OpenapiPasskeyDeactivateResponse = OpenapiPasskeyDeactivateResponses[keyof OpenapiPasskeyDeactivateResponses];
-
 export type OpenapiUserRemoveRoleData = {
     body: OpenapiUserRemoveRole;
     path?: never;
@@ -1923,37 +2179,6 @@ export type OpenapiUserRemoveRoleResponses = {
 };
 
 export type OpenapiUserRemoveRoleResponse = OpenapiUserRemoveRoleResponses[keyof OpenapiUserRemoveRoleResponses];
-
-export type OpenapiSocialRemoveData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/v1/admin/user/remove_social';
-};
-
-export type OpenapiSocialRemoveErrors = {
-    /**
-     * Failure
-     */
-    400: unknown;
-    /**
-     * No verified session
-     */
-    401: OpenapiUtilsApiProblem;
-    /**
-     * Level gate refused the target user
-     */
-    403: OpenapiUtilsApiProblem;
-};
-
-export type OpenapiSocialRemoveError = OpenapiSocialRemoveErrors[keyof OpenapiSocialRemoveErrors];
-
-export type OpenapiSocialRemoveResponses = {
-    /**
-     * Success
-     */
-    200: unknown;
-};
 
 export type OpenapiUserUserRolesData = {
     body?: never;

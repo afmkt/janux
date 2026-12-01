@@ -195,6 +195,35 @@ impl Tenant {
         }
     }
 
+    /// The gate for credential *listing* (email/mobile enumeration): a
+    /// read-only operation, so — unlike the strict lifecycle gate
+    /// [`require_above_user`], which must never let a peer or a superior be
+    /// acted upon — an admin-tier caller may enumerate *any* target, while a
+    /// sub-admin caller is confined to its own user.
+    ///
+    /// `Ok` iff the target IS the caller (a caller may always read its own
+    /// credentials at any level) OR the caller is `Bootstrap` / sits at or
+    /// above the `admin` level. A caller below `admin` naming a *different*
+    /// user is refused. The self-check keys off the stable surrogate id, so a
+    /// rename in flight cannot smuggle another user through the self path.
+    pub async fn require_self_or_admin(
+        &mut self,
+        caller: &Caller,
+        target: &User,
+    ) -> anyhow::Result<()> {
+        if matches!(caller, Caller::Jwt(d) if d.user == target.id.to_string()) {
+            return Ok(());
+        }
+        if matches!(caller, Caller::Bootstrap) {
+            return Ok(());
+        }
+        let admin_level = builtin_level("admin").expect("admin is a builtin role");
+        match self.effective_level(caller).await {
+            Some(l) if l >= admin_level => Ok(()),
+            _ => Err(AdminError::Forbidden.into()),
+        }
+    }
+
     // role CRUD
     /// One DB-level page of roles, ordered by id so pages are stable and
     /// disjoint. The `limit + 1` probe row (see [`crate::utils::Page`]) is

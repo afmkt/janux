@@ -324,7 +324,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
           </Title>
           <Text size="sm" c="dimmed">
             API keys are minted by the signed-in principal for themselves. Open this user while
-            signed in as them, or use Account → API keys, to mint.
+            signed in as them, or use My Account → API keys, to mint.
           </Text>
         </Card>
       )}

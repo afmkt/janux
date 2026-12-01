@@ -104,7 +104,7 @@ port = 8080
 # closed). Give bootstrap accounts their credential via the `email`
 # field below (seeded VERIFIED on every boot — idempotent, and the
 # repair path for an already-booted credential-less admin is "add the
-# email, restart"), or later via `admin/user/attach_email`. Replace the
+# email, restart"), or later via `admin/email/attach`. Replace the
 # placeholder addresses before running on a publicly reachable host.
 
 [[seed]]

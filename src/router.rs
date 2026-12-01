@@ -340,31 +340,67 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::user::remove_role),
                 )
                 .push(
-                    Router::with_path("user/remove_email")
+                    Router::with_path("email/remove")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::email::remove),
                 )
                 .push(
-                    Router::with_path("user/attach_email")
+                    Router::with_path("email/attach")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::email::attach),
                 )
                 .push(
-                    Router::with_path("user/remove_mobile")
+                    Router::with_path("mobile/remove")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::otp::remove),
                 )
+                // G-140: credential *listing* is self-scoped by default, and
+                // mirrors `totp/list` — one route per factor under the factor
+                // name (`email/list`, `mobile/list`). The `session` hoop (not
+                // `protect_admin`) admits any authenticated caller; the handler
+                // gates the target — a non-admin reads only its own credentials,
+                // an admin any user.
                 .push(
-                    Router::with_path("user/remove_passkey")
+                    Router::with_path("email/list")
+                        .hoop(crate::verify::session)
+                        .hoop(crate::audit::audit)
+                        .post(crate::email::list_emails),
+                )
+                .push(
+                    Router::with_path("mobile/list")
+                        .hoop(crate::verify::session)
+                        .hoop(crate::audit::audit)
+                        .post(crate::otp::list_mobiles),
+                )
+                // G-131 (admin), possession-proven: the admin names a target
+                // user and a new mobile; `attach` texts a one-time code to that
+                // number, `attach/verify` attaches it once the admin proves
+                // possession. Unlike `email/attach` this vouches nothing — a
+                // possession factor must be proven. Admin-gated + level-gated
+                // (`require_above_user`) like every credential mutation.
+                .push(
+                    Router::with_path("mobile/attach")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::otp::attach),
+                )
+                .push(
+                    Router::with_path("mobile/attach/verify")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::otp::attach_verify),
+                )
+                .push(
+                    Router::with_path("passkey/remove")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::passkey::deactivate),
                 )
                 .push(
-                    Router::with_path("user/remove_social")
+                    Router::with_path("social/remove")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::social::remove),

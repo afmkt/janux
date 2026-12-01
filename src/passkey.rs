@@ -687,7 +687,7 @@ pub struct RemovePasskeyRequest {
 
 #[endpoint(
     summary = "Deactivate all passkeys of a user (admin recovery path)",
-    description = "G-101: a user who lost every authenticator was unrecoverable — passkey deactivation was self-session-only, so there was no admin path back into a passkey-only account. This is the recovery lever: an admin (outranking the target, H3) deactivates the user's passkeys on this domain; the user then signs in with a remaining factor, or an admin vouches an email credential (`user/attach_email`, G-131) and the user re-registers passkeys after the magic-link signin.",
+    description = "G-101: a user who lost every authenticator was unrecoverable — passkey deactivation was self-session-only, so there was no admin path back into a passkey-only account. This is the recovery lever: an admin (outranking the target, H3) deactivates the user's passkeys on this domain; the user then signs in with a remaining factor, or an admin vouches an email credential (`email/attach`, G-131) and the user re-registers passkeys after the magic-link signin.",
     request_body = RemovePasskeyRequest,
     responses(
         (status_code = 200, description = "Success", body = ApiResponse<()>),
@@ -1055,10 +1055,10 @@ mod tests {
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
                 .hoop(inject_admin_caller)
-                .push(Router::with_path("user/remove_passkey").post(deactivate)),
+                .push(Router::with_path("passkey/remove").post(deactivate)),
         );
         async fn call(service: &Service, name: &str) -> Option<StatusCode> {
-            salvo::test::TestClient::post(format!("http://{DOMAIN}/user/remove_passkey"))
+            salvo::test::TestClient::post(format!("http://{DOMAIN}/passkey/remove"))
                 .add_header("Host", DOMAIN, true)
                 .json(&serde_json::json!({ "name": name }))
                 .send(service)

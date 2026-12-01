@@ -992,6 +992,7 @@ pub async fn user_roles(req: &mut Request, depot: &mut Depot, res: &mut Response
 mod tests {
     use super::*;
     use crate::db::{JwtData, JwtVerify};
+    use salvo::test::ResponseExt;
     use std::collections::HashSet;
     use std::sync::LazyLock;
 
@@ -2066,6 +2067,179 @@ mod tests {
         let service = cred_remove_service_anon(state);
 
         for (status, endpoint) in remove_all_four(&service, "dave").await {
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{endpoint} must fail closed without a session"
+            );
+        }
+    }
+
+    // ── G-140: credential *listing* is self-scoped; admin reaches any user ──
+    //
+    // `email/list` and `mobile/list` must let any authenticated
+    // caller read its own credentials and an admin-tier caller read any
+    // user's, while refusing a sub-admin caller that names a *different* user,
+    // and fail closed with no session. The gate is `require_self_or_admin`,
+    // the read-only sibling of `require_above_user` (which must never let a
+    // peer act on a peer, so it cannot serve a read). `inject_dave_session`
+    // (a `user`-role caller) is defined above in the user-lifecycle section.
+
+    /// The two list endpoints behind one injected session.
+    fn list_service<H: salvo::Handler + 'static>(
+        state: crate::server::ServerState,
+        injector: H,
+    ) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .hoop(injector)
+                .push(Router::with_path("email/list").post(crate::email::list_emails))
+                .push(Router::with_path("mobile/list").post(crate::otp::list_mobiles)),
+        )
+    }
+
+    /// The same two endpoints with no session hoop (fail-closed probe).
+    fn list_service_anon(state: crate::server::ServerState) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("email/list").post(crate::email::list_emails))
+                .push(Router::with_path("mobile/list").post(crate::otp::list_mobiles)),
+        )
+    }
+
+    /// POST a list request and return `(status, parsed JSON body)`.
+    async fn post_list(
+        service: &Service,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut res = salvo::test::TestClient::post(format!("http://localhost/{path}"))
+            .add_header("Host", DOMAIN, true)
+            .json(&body)
+            .send(service)
+            .await;
+        let status = res.status_code.expect("status code");
+        let s = res.take_string().await.unwrap_or_default();
+        (status, serde_json::from_str(&s).unwrap_or_default())
+    }
+
+    /// A caller without the admin role reads its OWN credentials: omitted
+    /// `name` resolves to the caller, and the read returns its address.
+    #[tokio::test]
+    async fn credential_listing_self_is_allowed_for_subadmin() {
+        let (state, _tmp) = cred_remove_env().await;
+        {
+            let mut t = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            t.email_create("dave", "dave@example.com")
+                .await
+                .expect("email");
+        }
+        let service = list_service(state, inject_dave_session);
+        let (status, body) = post_list(&service, "email/list", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::OK, "a user must read its own list");
+        let data = body["data"]["items"].as_array().expect("data array");
+        let emails: Vec<&str> = data.iter().filter_map(|e| e["email"].as_str()).collect();
+        assert!(
+            emails.contains(&"dave@example.com"),
+            "self list must contain the user's own address: {body}"
+        );
+    }
+
+    /// A sub-admin naming a DIFFERENT user is refused on both endpoints.
+    #[tokio::test]
+    async fn credential_listing_denies_other_for_subadmin() {
+        let (state, _tmp) = cred_remove_env().await;
+        let service = list_service(state, inject_dave_session);
+        for (status, endpoint) in [
+            (
+                post_json(
+                    &service,
+                    "email/list",
+                    serde_json::json!({ "name": "alice" }),
+                )
+                .await,
+                "email/list",
+            ),
+            (
+                post_json(
+                    &service,
+                    "mobile/list",
+                    serde_json::json!({ "name": "alice" }),
+                )
+                .await,
+                "mobile/list",
+            ),
+        ] {
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{endpoint} must refuse a sub-admin reading another user"
+            );
+        }
+    }
+
+    /// An admin-tier caller reaches another user's credentials (and the read
+    /// returns that user's address, not the caller's).
+    #[tokio::test]
+    async fn credential_listing_admin_reaches_other() {
+        let (state, _tmp) = cred_remove_env().await;
+        {
+            let mut t = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            t.email_create("bob", "bob@example.com")
+                .await
+                .expect("email");
+        }
+        let service = list_service(state, inject_admin_session);
+        let (status, body) = post_list(
+            &service,
+            "email/list",
+            serde_json::json!({ "name": "bob" }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "admin must read another user's list"
+        );
+        let data = body["data"]["items"].as_array().expect("data array");
+        let emails: Vec<&str> = data.iter().filter_map(|e| e["email"].as_str()).collect();
+        assert!(
+            emails.contains(&"bob@example.com"),
+            "admin list must contain the target's address: {body}"
+        );
+    }
+
+    /// The apex role (root) reaches an admin's credentials too.
+    #[tokio::test]
+    async fn credential_listing_root_reaches_admin() {
+        let (state, _tmp) = cred_remove_env().await;
+        let service = list_service(state, inject_root_session);
+        let status = post_json(
+            &service,
+            "email/list",
+            serde_json::json!({ "name": "alice" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "root must read an admin's list");
+    }
+
+    /// No verified session → 401 on both endpoints (fail closed).
+    #[tokio::test]
+    async fn credential_listing_without_session_is_unauthorized() {
+        let (state, _tmp) = cred_remove_env().await;
+        let service = list_service_anon(state);
+        for (status, endpoint) in [
+            (
+                post_json(&service, "email/list", serde_json::json!({})).await,
+                "email/list",
+            ),
+            (
+                post_json(&service, "mobile/list", serde_json::json!({})).await,
+                "mobile/list",
+            ),
+        ] {
             assert_eq!(
                 status,
                 StatusCode::UNAUTHORIZED,

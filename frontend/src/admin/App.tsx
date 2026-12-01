@@ -28,6 +28,7 @@ import TenantsSection from './tabs/TenantsSection'
 import OidcConfigTab from './tabs/OidcConfigTab'
 import MetricsTab from './tabs/MetricsTab'
 import AccountTab from './tabs/AccountTab'
+import { ApiKeySection } from './tabs/ApiKeySection'
 
 const authed = setupAuth()
 
@@ -54,6 +55,7 @@ type Section =
   | 'clients'
   | 'metrics'
   | 'account'
+  | 'api-keys'
 
 interface NavEntry {
   section: Section
@@ -68,13 +70,14 @@ const NAV: NavEntry[] = [
   { section: 'tenants', label: 'Tenants & Domains', group: 'Tenants' },
   { section: 'providers', label: 'Social providers', group: 'OAuth' },
   { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
-  { section: 'oidc', label: 'Dynamic client registration', group: 'OAuth' },
+  { section: 'oidc', label: 'Dynamic registration', group: 'OAuth' },
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
-  { section: 'account', label: 'My account', group: 'Account' },
+  { section: 'account', label: 'Credentials', group: 'My Account' },
+  { section: 'api-keys', label: 'API keys', group: 'My Account' },
 ]
 
-const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
+const GROUPS = ['My Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
 
 // The nav group that holds a section — the accordion keeps the group of the
 // active section open so the current panel is always visible.
@@ -90,7 +93,7 @@ interface RouteState {
 // Hash routing:
 //   #users           → user directory
 //   #users/alice     → dedicated page for alice
-//   #roles, #account → top-level sections
+//   #roles, #account, #api-keys → top-level sections
 // A hash keeps deep-links and back/forward working without a new server route
 // — the catch-all serves admin.html and the hash never reaches janux.
 function routeFromHash(): RouteState {
@@ -145,6 +148,8 @@ function SectionContent({
       return <MetricsTab />
     case 'account':
       return <AccountTab />
+    case 'api-keys':
+      return <ApiKeySection />
     case 'users':
     default:
       return <UsersTab selectedUser={user} onSelectUser={onSelectUser} />

@@ -6,7 +6,7 @@ use crate::db::JwtVerify;
 use crate::db::Tenant;
 use crate::server::ServerState;
 use crate::user::User;
-use crate::utils::{ApiProblem, ApiResponse};
+use crate::utils::{ApiProblem, ApiResponse, Page};
 
 use crate::mailer::{MailCommon, Mailer, build_mailer};
 use crate::utils::extract;
@@ -97,6 +97,34 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         }
+    }
+
+    /// Paginated email list for a user (or every user when `username` is
+    /// `None`) — the list-API sibling of [`all_emails`], mirroring
+    /// [`Tenant::totps_page`] minus the domain filter (email carries no domain).
+    pub async fn emails_page(
+        &mut self,
+        user: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<Email>> {
+        let (fetch, offset) = crate::utils::page_bounds(limit, offset);
+        let uid = match user {
+            Some(name) => Some(self.user(name).await?.id),
+            None => None,
+        };
+        let query = match uid {
+            Some(user_id) => Email::filter(Email::fields().user_id().eq(user_id)),
+            None => Email::all(),
+        };
+        let rows = query
+            .order_by(Email::fields().id().asc())
+            .limit(fetch)
+            .offset(offset)
+            .exec(&mut self.database)
+            .await
+            .map_err::<anyhow::Error, _>(Into::into)?;
+        Ok(Page::from_rows(rows, limit, offset))
     }
 
     /// Attach an email WITHOUT an ownership proof (SCIM/admin provisioning).
@@ -835,37 +863,83 @@ struct EmailEntry {
 }
 
 #[endpoint(
-    summary = "Return all email addresses of a user",    
+    summary = "List a target user's email addresses: self for any session, any user for admin",
     request_body = AllEmailRequest,
+    parameters(
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip"),
+    ),
     responses(
-        (status_code = 200, description = "Success", body = ApiResponse<Vec<EmailEntry>>),
-        (status_code = 401, description = "Failed")
+        (status_code = 200, description = "Success", body = ApiResponse<Page<EmailEntry>>),
+        (status_code = 400, description = "Failed", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not read this user's credentials", body = ApiProblem)
     )
 )]
-pub async fn all_emails(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // G-140: credential *listing* is self-scoped by default. Any authenticated
+    // caller reads its own addresses; only an admin-tier caller may name a
+    // different user. `name` omitted → the caller's own user. Fail closed
+    // without a session. Mirrors `totp::list_totp` (name-scoped, paginated) —
+    // the only addition is the per-target gate, so a non-admin cannot
+    // enumerate others.
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
+    let (limit, offset) = crate::utils::page_params(req);
     if let Some(req_request) = extract::<AllEmailRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && let Ok(data) = tenant.all_emails(req_request.name.as_deref()).await
     {
-        let tmp: Vec<EmailEntry> = data
-            .iter()
-            .map(|a| EmailEntry {
-                email: a.id.clone(),
-                name: a.user.get().name.clone(),
-            })
-            .collect();
-        res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse::ok(tmp)));
-        return;
+        // Resolve the target: an explicit `name`, else the caller's own user.
+        let target_name = match &caller {
+            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
+            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        };
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            "list",
+            &format!("user={},flow=list", target_name),
+        );
+        // Gate: a non-admin may name only its own user; an admin any user. The
+        // target is always resolved, so the page is single-owner and the
+        // entry's owner comes from the resolved target, not the (unloaded)
+        // deferred `Email.user` join.
+        if !target_name.is_empty()
+            && let Ok(target) = tenant.user(&target_name).await
+        {
+            if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+                crate::utils::render_admin_error(res, e);
+                return;
+            }
+            if let Ok(page) =
+                tenant.emails_page(Some(target_name.as_str()), limit, offset).await
+            {
+                let owner = target.name.clone();
+                let page = page.map(|a| EmailEntry {
+                    email: a.id.clone(),
+                    name: owner.clone(),
+                });
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(page)));
+                return;
+            }
+        }
     }
 
-    let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
-    res.render(Json(err));
+    res.render(Json(ApiProblem::validation_error(
+        "Failed to list email addresses",
+    )));
 }
 
 // ── session-gated email add ──────────────────────────────────────────
@@ -1861,7 +1935,7 @@ mod tests {
         email: &str,
     ) -> (StatusCode, serde_json::Value) {
         use salvo::test::ResponseExt;
-        let mut res = salvo::test::TestClient::post("http://localhost/user/attach_email")
+        let mut res = salvo::test::TestClient::post("http://localhost/email/attach")
             .add_header("Host", DOMAIN, true)
             .json(&serde_json::json!({ "name": name, "email": email }))
             .send(service)
@@ -1903,7 +1977,7 @@ mod tests {
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
                 .hoop(inject_admin_caller)
-                .push(Router::with_path("user/attach_email").post(attach)),
+                .push(Router::with_path("email/attach").post(attach)),
         );
 
         // The credential-less user gets a first, VERIFIED credential —

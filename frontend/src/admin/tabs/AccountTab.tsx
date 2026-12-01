@@ -23,7 +23,6 @@ import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../logi
 import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
-import { ApiKeySection } from './ApiKeySection'
 
 function AccountTab() {
   const { me, refresh } = useWhoami()
@@ -324,9 +323,6 @@ function AccountTab() {
           </Stack>
         )}
       </Card>
-
-      {/* API keys — self-contained: its own title + alerts. */}
-      <ApiKeySection />
     </Stack>
   )
 }
