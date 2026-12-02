@@ -45,6 +45,16 @@ export function useWhoami() {
   return { me, refresh }
 }
 
+/**
+ * An admin-tier session. `protect_admin` — the guard on every `/api/v1/admin/*`
+ * route — admits only the literal `admin` role, so this is exactly when the
+ * console may act on another user's account or keys. A non-admin is confined to
+ * its own account; the per-user dropdowns stay disabled for it.
+ */
+export function isAdmin(me: SessionMe | null): boolean {
+  return me?.roles.includes('admin') ?? false
+}
+
 // ─── The call epilogue, centralised ───────────────────────────────────────────
 // Every admin API call used to hand-roll this same block (~37 copies):
 //

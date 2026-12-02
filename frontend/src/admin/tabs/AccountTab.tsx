@@ -22,12 +22,20 @@ import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
 import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useApi, useWhoami } from '../common'
+import { useApi, useWhoami, isAdmin } from '../common'
+import { UserSelect } from './UserSelect'
 
 function AccountTab() {
   const { me, refresh } = useWhoami()
   const { busy, error, run, setError } = useApi()
   const [notice, setNotice] = useState<string | null>(null)
+  // The target account this page shows. An admin may pick any user; a
+  // non-admin is locked to its own account. Self-service credential add is
+  // proven by the account holder, so the add forms are offered only for
+  // yourself.
+  const [selected, setSelected] = useState<string | null>(null)
+  const target = selected ?? me?.username ?? null
+  const isSelf = !isAdmin(me) || target === me?.username
   const [email, setEmail] = useState('')
   const [mobile, setMobile] = useState('')
   const [otpToken, setOtpToken] = useState<string | null>(null)
@@ -185,6 +193,12 @@ function AccountTab() {
         </Alert>
       )}
 
+      {/* Picker: an admin scopes this page to any user; a non-admin stays on
+          its own account (the control is disabled). */}
+      <Group align="flex-end" wrap="wrap">
+        <UserSelect value={selected} onChange={setSelected} busy={busy} />
+      </Group>
+
       {/* Overview: who's signed in, with what. */}
       {me && (
         <Card withBorder>
@@ -198,6 +212,10 @@ function AccountTab() {
         </Card>
       )}
 
+      {/* Self-service add: offered only for your own account. An admin viewing
+          another user instead sees a pointer to that user's detail page. */}
+      {isSelf ? (
+      <>
       {/* Email */}
       <Card withBorder>
         <Title order={5} mb="xs">
@@ -323,6 +341,19 @@ function AccountTab() {
           </Stack>
         )}
       </Card>
+      </>
+      ) : (
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Credentials
+          </Title>
+          <Text size="sm" c="dimmed">
+            Viewing <b>{target}</b>. Self-service credential add (email, mobile, passkey, TOTP) is
+            proven by the account holder, so it is unavailable for another user. Manage this
+            user&rsquo;s credentials from their detail page.
+          </Text>
+        </Card>
+      )}
     </Stack>
   )
 }

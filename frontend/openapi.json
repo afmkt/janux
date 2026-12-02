@@ -81,6 +81,74 @@
         ],
         "type": "object"
       },
+      "openapi.apikey.AdminApiKeyListRequest": {
+        "properties": {
+          "name": {
+            "description": "The target user's login name. Omitted → the caller's own user.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "openapi.apikey.AdminApiKeyMintRequest": {
+        "properties": {
+          "label": {
+            "description": "An optional human-readable label, as the self mint.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lifetime_seconds": {
+            "description": "Requested lifetime in seconds; clamped like the self mint. Omitted →\nthe minimum.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The target user's login name. Omitted → the caller's own user.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "roles": {
+            "description": "Roles the key should carry. Omitted / empty → the target's full role\nset; non-empty → must be a subset of the target's roles (no escalation).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "openapi.apikey.AdminApiKeyRevokeRequest": {
+        "properties": {
+          "id": {
+            "description": "The registry id returned by `list`/`mint` — the token is never the\nhandle, since it is shown only once.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The target user's login name. Omitted → the caller's own user.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "openapi.apikey.ApiKeyData": {
         "description": "`data` of the mint response.",
         "properties": {
@@ -1909,6 +1977,262 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/api-key/list": {
+      "post": {
+        "operationId": "openapi.apikey.admin_list",
+        "parameters": [
+          {
+            "description": "Max items per page (server-enforced default and cap)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.apikey.AdminApiKeyListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>"
+                }
+              }
+            },
+            "description": "The target user's API keys"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No target named"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller may not manage this user's keys"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unknown user"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Lookup failure"
+          }
+        },
+        "summary": "List a target user's API keys (self for any session, any user for admin)"
+      }
+    },
+    "/api/v1/admin/api-key/mint": {
+      "post": {
+        "operationId": "openapi.apikey.admin_mint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.apikey.AdminApiKeyMintRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.apikey.ApiKeyData>"
+                }
+              }
+            },
+            "description": "API key minted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request / role escalation"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller may not mint for this user"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unknown user"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Signing failure"
+          }
+        },
+        "summary": "Mint a long-lived API key for a target user (admin; self by default)"
+      }
+    },
+    "/api/v1/admin/api-key/revoke": {
+      "post": {
+        "operationId": "openapi.apikey.admin_revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.apikey.AdminApiKeyRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "API key revoked"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid request body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller may not manage this user's keys"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unknown API key"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Revocation failure"
+          }
+        },
+        "summary": "Revoke one of a target user's API keys (admin; self by default)"
+      }
+    },
     "/api/v1/admin/domain/create": {
       "post": {
         "operationId": "openapi.admin.add_domain",

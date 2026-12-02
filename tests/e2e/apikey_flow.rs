@@ -227,3 +227,107 @@ async fn api_key_cannot_manage_keys() {
         "an API key must not revoke keys"
     );
 }
+
+/// An admin may list, mint, and revoke *another user's* API keys through the
+/// `name`-targeted admin endpoints (the self-service `/auth/api-key` verbs are
+/// session-scoped). A key minted for a target carries that user's identity and
+/// is revocable by its registry id.
+#[tokio::test]
+async fn admin_manages_a_target_users_api_keys() {
+    let base_url = super::shared_server().await;
+    let session = TestApiClient::admin_bearer_token().await;
+    let client = reqwest::Client::new();
+    let base = base_url.trim_end_matches('/');
+    let target = "e2e-target-user";
+
+    // 1. Ensure a target user exists (a fresh create; ignored if the shared
+    //    server already has it from a prior run in this process).
+    let _ = client
+        .post(format!("{base}/api/v1/admin/user/create"))
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "name": target }))
+        .send()
+        .await;
+
+    // 2. Mint a key for the target through the admin endpoint.
+    let mint = client
+        .post(format!("{base}/api/v1/admin/api-key/mint"))
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "name": target, "lifetime_seconds": 3600, "label": "e2e-admin-mint" }))
+        .send()
+        .await
+        .expect("admin mint request");
+    assert_eq!(
+        mint.status(),
+        reqwest::StatusCode::OK,
+        "an admin may mint a key for a target user"
+    );
+    let mint_body: serde_json::Value = mint.json().await.expect("admin mint body");
+    assert_eq!(
+        mint_body["data"]["typ"].as_str(),
+        Some("api_key+jwt"),
+        "the target key carries the api_key+jwt marker"
+    );
+    let key_id = mint_body["data"]["id"].as_str().expect("admin mint returns a registry id");
+
+    // 3. List the target's keys through the admin endpoint (name-targeted).
+    let list = client
+        .post(format!("{base}/api/v1/admin/api-key/list"))
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "name": target }))
+        .send()
+        .await
+        .expect("admin list request");
+    assert_eq!(
+        list.status(),
+        reqwest::StatusCode::OK,
+        "an admin may list a target user's keys"
+    );
+    let list_body: serde_json::Value = list.json().await.expect("admin list body");
+    let items = list_body["data"]["items"].as_array().expect("items array");
+    let mine = items
+        .iter()
+        .find(|k| k["id"].as_str() == Some(key_id))
+        .expect("the target's minted key is listed");
+    assert_eq!(mine["label"].as_str(), Some("e2e-admin-mint"));
+    assert_eq!(mine["revoked"], false, "a fresh key is active");
+    assert!(
+        mine.get("access_token").is_none(),
+        "the admin list never exposes the token itself"
+    );
+
+    // 4. Revoke the target's key through the admin endpoint.
+    let revoke = client
+        .post(format!("{base}/api/v1/admin/api-key/revoke"))
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "name": target, "id": key_id }))
+        .send()
+        .await
+        .expect("admin revoke request");
+    assert_eq!(
+        revoke.status(),
+        reqwest::StatusCode::OK,
+        "an admin may revoke a target user's key"
+    );
+
+    // 5. After revocation the key stays listed but is now marked revoked.
+    let list2 = client
+        .post(format!("{base}/api/v1/admin/api-key/list"))
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "name": target }))
+        .send()
+        .await
+        .expect("admin list request");
+    let list2_body: serde_json::Value = list2.json().await.expect("admin list body");
+    let items2 = list2_body["data"]["items"].as_array().expect("items array");
+    let mine2 = items2
+        .iter()
+        .find(|k| k["id"].as_str() == Some(key_id))
+        .expect("the key stays listed after revocation");
+    assert_eq!(mine2["revoked"], true, "the admin list marks a revoked key");
+}

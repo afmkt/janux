@@ -73,11 +73,11 @@ const NAV: NavEntry[] = [
   { section: 'oidc', label: 'Dynamic registration', group: 'OAuth' },
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
-  { section: 'account', label: 'Credentials', group: 'My Account' },
-  { section: 'api-keys', label: 'API keys', group: 'My Account' },
+  { section: 'account', label: 'Credentials', group: 'Account' },
+  { section: 'api-keys', label: 'API keys', group: 'Account' },
 ]
 
-const GROUPS = ['My Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
+const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
 
 // The nav group that holds a section — the accordion keeps the group of the
 // active section open so the current panel is always visible.

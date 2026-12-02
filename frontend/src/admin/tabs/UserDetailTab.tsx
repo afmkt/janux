@@ -26,7 +26,7 @@ import {
 } from '../../api'
 import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useApi, useMount, useWhoami, type RoleRow } from '../common'
+import { useApi, useMount, useWhoami, isAdmin, type RoleRow } from '../common'
 import { ApiKeySection } from './ApiKeySection'
 
 interface TotpRecord {
@@ -52,8 +52,9 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const [roleToAdd, setRoleToAdd] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  // API key management is delegated to the shared self-service section, shown
-  // only when the signed-in actor is this user (mint is session-bound).
+  // API key management is delegated to the shared section. Viewing yourself shows
+  // it; an admin viewing another user shows it scoped to that user (the admin
+  // endpoints accept a target name); a non-admin viewing another user cannot.
   const isSelf = me?.username === username
   const [totpRecords, setTotpRecords] = useState<TotpRecord[]>([])
 
@@ -312,10 +313,14 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
         </Table>
       </Card>
 
-      {/* ── API keys (self only) ────────────────────────────────────────── */}
+      {/* ── API keys ────────────────────────────────────────────────────── */}
       {isSelf ? (
         <Card withBorder padding="md" radius="md">
           <ApiKeySection />
+        </Card>
+      ) : isAdmin(me) ? (
+        <Card withBorder padding="md" radius="md">
+          <ApiKeySection user={username} />
         </Card>
       ) : (
         <Card withBorder padding="md" radius="md">
@@ -323,8 +328,8 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
             API keys
           </Title>
           <Text size="sm" c="dimmed">
-            API keys are minted by the signed-in principal for themselves. Open this user while
-            signed in as them, or use My Account → API keys, to mint.
+            API keys are minted by the account holder. Only an admin can manage another user&rsquo;s
+            keys — sign in as {username} to mint your own.
           </Text>
         </Card>
       )}

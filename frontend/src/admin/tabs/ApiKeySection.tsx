@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -15,14 +15,14 @@ import {
   Title,
 } from '@mantine/core'
 import {
-  openapiApikeyList,
-  openapiApikeyMint,
-  openapiApikeyRevoke,
+  openapiUserUserRoles,
   type OpenapiApikeyApiKeyEntry,
 } from '../../api'
 import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useApi, useMount, useWhoami } from '../common'
+import { useApi, useMount, useWhoami, isAdmin } from '../common'
+import { apikeySurface, type ApikeyMintRequest } from './apikeyApi'
+import { UserSelect } from './UserSelect'
 
 /** Lifetime presets for API-key mint (seconds). Clamped server-side to [1h, 1y]. */
 const LIFETIME_OPTIONS = [
@@ -40,16 +40,32 @@ function formatTimestamp(iso: string): string {
   return d.toISOString().replace('T', ' ').replace(/(\.\d+)?Z$/, ' UTC')
 }
 
+interface ApiKeySectionProps {
+  /**
+   * When set (the section is embedded in a user's detail page) the section acts
+   * on that user and shows no picker. When omitted (the top-level Account page)
+   * the picker scopes it: an admin may name any user, a non-admin is locked to
+   * its own account.
+   */
+  user?: string
+}
+
 /**
- * The self-service API-key surface: mint a long-lived `api_key+jwt` and manage
- * the keys the signed-in principal has minted (list, revoke). Shared by the
- * Account tab and a user's own detail page so the mint + management UI lives
- * here once. The token itself is shown only once, at mint time; after that the
- * registry id is the only handle, which is what revoke keys off.
+ * The API-key surface: mint a long-lived `api_key+jwt` and manage a user's keys
+ * (list, revoke). Shared by the Account page and a user's own detail page so the
+ * mint + management UI lives here once. The token itself is shown only once, at
+ * mint time; after that the registry id is the only handle, which is what
+ * revoke keys off.
+ *
+ * An admin acts on the picker's target through the admin endpoints (which accept
+ * a `name`); a non-admin is confined to its own keys through the self-service
+ * endpoints. A minted key carries only a subset of the *target* user's roles, so
+ * it can act no wider than that user.
  */
-export function ApiKeySection() {
+export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
   const { me } = useWhoami()
   const { busy, error, run, setError } = useApi()
+  const admin = isAdmin(me)
   const [notice, setNotice] = useState<string | null>(null)
 
   // mint form
@@ -59,32 +75,55 @@ export function ApiKeySection() {
   const [mintedToken, setMintedToken] = useState<string | null>(null)
   const [mintedExpires, setMintedExpires] = useState<number | null>(null)
 
-  // the managed key list
-  const [keys, setKeys] = useState<OpenapiApikeyApiKeyEntry[]>([])
+  // The target user this section acts on. Embedded (`user` prop) fixes it;
+  // top-level, the picker scopes it. A non-admin is always its own user.
+  const [selected, setSelected] = useState<string | null>(null)
+  const embedded = user !== undefined
+  const target = user ?? selected ?? me?.username ?? null
 
-  const keyRoleOptions = (me?.roles ?? []).map((r) => ({ value: r, label: r }))
+  // The managed key list
+  const [keys, setKeys] = useState<OpenapiApikeyApiKeyEntry[]>([])
+  // Roles the target user holds — the mint may carry only a subset of these, so
+  // the picker offers them for a non-self target (fetched; the server rejects
+  // any role the target does not hold).
+  const [targetRoles, setTargetRoles] = useState<string[]>([])
+
+  const isSelfTarget = !admin || target === me?.username
+  const roleSource = isSelfTarget ? (me?.roles ?? []) : targetRoles
+  const keyRoleOptions = roleSource.map((r) => ({ value: r, label: r }))
 
   const load = useCallback(async () => {
-    const { ok, data } = await run(() => openapiApikeyList({ query: { limit: 200, offset: 0 } }))
+    const { ok, data } = await run(() => apikeySurface(admin, target ?? '').list())
     if (!ok) return
     setKeys(pageItems<OpenapiApikeyApiKeyEntry>(data))
-  }, [run])
+  }, [run, admin, target])
 
   useMount(load)
+
+  // Fetch the target user's roles so the mint picker offers a valid subset when
+  // an admin acts on someone other than itself.
+  useEffect(() => {
+    if (isSelfTarget || !target) return
+    let alive = true
+    void run(() => openapiUserUserRoles({ query: { user: target } })).then(({ ok, data }) => {
+      if (!alive || !ok) return
+      setTargetRoles(envelope<string[]>(data).data ?? [])
+    })
+    return () => {
+      alive = false
+    }
+  }, [isSelfTarget, target, run])
 
   const mintApiKey = async () => {
     setNotice(null)
     setMintedToken(null)
     const secs = lifetime ? Number(lifetime) : undefined
-    const { ok, data } = await run(() =>
-      openapiApikeyMint({
-        body: {
-          lifetime_seconds: secs && secs > 0 ? secs : null,
-          roles: keyRoles.length > 0 ? keyRoles : null,
-          label: label.trim() || null,
-        },
-      }),
-    )
+    const body: ApikeyMintRequest = {
+      lifetime_seconds: secs && secs > 0 ? secs : null,
+      roles: keyRoles.length > 0 ? keyRoles : null,
+      label: label.trim() || null,
+    }
+    const { ok, data } = await run(() => apikeySurface(admin, target ?? '').mint(body))
     if (!ok) return
     const payload = envelope<{
       id: string
@@ -117,7 +156,7 @@ export function ApiKeySection() {
     if (!window.confirm(`Revoke API key "${keyLabel}"? It stops working at once and cannot be undone.`))
       return
     setNotice(null)
-    const { ok } = await run(() => openapiApikeyRevoke({ body: { id: key.id } }))
+    const { ok } = await run(() => apikeySurface(admin, target ?? '').revoke(key.id))
     if (!ok) return
     setNotice(`Revoked API key "${keyLabel}".`)
     void load()
@@ -132,8 +171,17 @@ export function ApiKeySection() {
         </Alert>
       )}
 
-      <Title order={4}>API keys</Title>
+      {!embedded && (
+        <Group align="flex-end" wrap="wrap">
+          <UserSelect value={selected} onChange={setSelected} busy={busy} />
+        </Group>
+      )}
+
+      <Title order={4}>API keys{!isSelfTarget && target ? ` for ${target}` : ''}</Title>
       <Text size="sm" c="dimmed">
+        {admin && !isSelfTarget
+          ? 'You are managing this user\u2019s API keys as an admin. '
+          : ''}
         Mint a long-lived <Code>api_key+jwt</Code> for automation. The token is shown once; store it
         securely. Keys cannot refresh or mint further keys.
       </Text>
@@ -156,21 +204,22 @@ export function ApiKeySection() {
         />
         <MultiSelect
           label="Roles (optional subset)"
-          placeholder="All session roles"
+          placeholder={isSelfTarget ? 'All session roles' : 'All of the user\u2019s roles'}
           data={keyRoleOptions}
           value={keyRoles}
           onChange={setKeyRoles}
-          disabled={busy}
+          disabled={busy || (admin && !isSelfTarget && targetRoles.length === 0)}
           clearable
           className="field-grow-200"
         />
-        <Button onClick={mintApiKey} loading={busy} disabled={!me}>
+        <Button onClick={mintApiKey} loading={busy} disabled={!target}>
           Mint API key
         </Button>
       </Group>
       <Text size="xs" c="dimmed">
-        Leaving roles empty copies your full session role set. Requested roles must be a subset —
-        escalation is rejected.
+        {isSelfTarget
+          ? 'Leaving roles empty copies your full session role set. Requested roles must be a subset — escalation is rejected.'
+          : 'Leaving roles empty copies the target\u2019s full role set. Requested roles must be a subset of the target\u2019s roles — escalation is rejected.'}
       </Text>
 
       <Title order={4} mt="lg">

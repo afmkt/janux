@@ -502,6 +502,32 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::totp::remove_totp),
                 )
+                // api-key (admin) — per-user management: an `admin` may
+                // list/mint/revoke any user's keys. Self-scoped when `name`
+                // is omitted, mirroring the `email/list`/`totp/list` target
+                // gate. `reject_if_apikey` refuses a key on the whole subtree,
+                // so a leaked key can never mint or retire a sibling.
+                .push(
+                    Router::with_path("api-key/list")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::apikey::reject_if_apikey)
+                        .hoop(crate::audit::audit)
+                        .post(crate::apikey::admin_list),
+                )
+                .push(
+                    Router::with_path("api-key/mint")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::apikey::reject_if_apikey)
+                        .hoop(crate::audit::audit)
+                        .post(crate::apikey::admin_mint),
+                )
+                .push(
+                    Router::with_path("api-key/revoke")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::apikey::reject_if_apikey)
+                        .hoop(crate::audit::audit)
+                        .post(crate::apikey::admin_revoke),
+                )
                 // oauth2 client (G8 follow-up)
                 .push(
                     Router::with_path("oauth2client/list")

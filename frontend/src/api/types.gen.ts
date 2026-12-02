@@ -48,6 +48,46 @@ export type OpenapiAdminNewTenant = {
     name: string;
 };
 
+export type OpenapiApikeyAdminApiKeyListRequest = {
+    /**
+     * The target user's login name. Omitted → the caller's own user.
+     */
+    name?: string | null;
+};
+
+export type OpenapiApikeyAdminApiKeyMintRequest = {
+    /**
+     * An optional human-readable label, as the self mint.
+     */
+    label?: string | null;
+    /**
+     * Requested lifetime in seconds; clamped like the self mint. Omitted →
+     * the minimum.
+     */
+    lifetime_seconds?: number | null;
+    /**
+     * The target user's login name. Omitted → the caller's own user.
+     */
+    name?: string | null;
+    /**
+     * Roles the key should carry. Omitted / empty → the target's full role
+     * set; non-empty → must be a subset of the target's roles (no escalation).
+     */
+    roles?: Array<string> | null;
+};
+
+export type OpenapiApikeyAdminApiKeyRevokeRequest = {
+    /**
+     * The registry id returned by `list`/`mint` — the token is never the
+     * handle, since it is shown only once.
+     */
+    id: string;
+    /**
+     * The target user's login name. Omitted → the caller's own user.
+     */
+    name?: string | null;
+};
+
 /**
  * `data` of the mint response.
  */
@@ -758,6 +798,138 @@ export type OpenapiVerifySessionInfo = {
     user: string;
     username: string;
 };
+
+export type OpenapiApikeyAdminListData = {
+    body: OpenapiApikeyAdminApiKeyListRequest;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/admin/api-key/list';
+};
+
+export type OpenapiApikeyAdminListErrors = {
+    /**
+     * No target named
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not manage this user's keys
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Unknown user
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Lookup failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiApikeyAdminListError = OpenapiApikeyAdminListErrors[keyof OpenapiApikeyAdminListErrors];
+
+export type OpenapiApikeyAdminListResponses = {
+    /**
+     * The target user's API keys
+     */
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__;
+};
+
+export type OpenapiApikeyAdminListResponse = OpenapiApikeyAdminListResponses[keyof OpenapiApikeyAdminListResponses];
+
+export type OpenapiApikeyAdminMintData = {
+    body: OpenapiApikeyAdminApiKeyMintRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/api-key/mint';
+};
+
+export type OpenapiApikeyAdminMintErrors = {
+    /**
+     * Bad request / role escalation
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not mint for this user
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Unknown user
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Signing failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiApikeyAdminMintError = OpenapiApikeyAdminMintErrors[keyof OpenapiApikeyAdminMintErrors];
+
+export type OpenapiApikeyAdminMintResponses = {
+    /**
+     * API key minted
+     */
+    200: OpenapiUtilsApiResponse_openapiApikeyApiKeyData_;
+};
+
+export type OpenapiApikeyAdminMintResponse = OpenapiApikeyAdminMintResponses[keyof OpenapiApikeyAdminMintResponses];
+
+export type OpenapiApikeyAdminRevokeData = {
+    body: OpenapiApikeyAdminApiKeyRevokeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/api-key/revoke';
+};
+
+export type OpenapiApikeyAdminRevokeErrors = {
+    /**
+     * Invalid request body
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not manage this user's keys
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Unknown API key
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Revocation failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiApikeyAdminRevokeError = OpenapiApikeyAdminRevokeErrors[keyof OpenapiApikeyAdminRevokeErrors];
+
+export type OpenapiApikeyAdminRevokeResponses = {
+    /**
+     * API key revoked
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiApikeyAdminRevokeResponse = OpenapiApikeyAdminRevokeResponses[keyof OpenapiApikeyAdminRevokeResponses];
 
 export type OpenapiAdminAddDomainData = {
     body: OpenapiAdminAddDomain;

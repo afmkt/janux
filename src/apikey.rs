@@ -578,6 +578,386 @@ pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     }
 }
 
+// ─── Admin per-user API-key management ───────────────────────────────────────
+//
+// The self-service `list`/`mint`/`revoke` above are session-scoped: a caller
+// reaches only its own keys. These admin routes let an `admin`-role caller act
+// on a *named* target user, mirroring the `email/list`/`totp/list` precedent —
+// each is `protect_admin`-gated on the route and re-checks the target through
+// `require_self_or_admin` (self at any level, or any user an admin may reach).
+// `reject_if_apikey` rides the subtree so a leaked key can never drive this
+// surface (a key could not otherwise mint or retire a sibling).
+//
+// `name` omitted → the caller's own user, so an admin's own keys stay reachable
+// the same way. The minted key carries a role subset of the *target* user's
+// roles (never the caller's), so it acts no wider than the target itself.
+
+/// Resolve and gate the target user for an admin API-key operation.
+///
+/// `body_name` omitted → the caller's own user (the self-scoped default, like
+/// `list_emails`); a present name names the target. Renders the failure and
+/// returns `None` on a missing session (401), an unresolvable name (404), or a
+/// gate refusal (403 via `require_self_or_admin`); `Some(user)` to proceed.
+async fn gate_target_user(
+    tenant: &mut Tenant,
+    depot: &Depot,
+    res: &mut Response,
+    body_name: Option<String>,
+) -> Option<crate::user::User> {
+    let caller = match caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return None;
+        }
+    };
+    // A named target must be non-blank; absent that, fall back to the caller's
+    // own user. `Bootstrap` (the seed path, never an HTTP caller) has no self,
+    // so it requires an explicit name.
+    let target_name = match (&caller, &body_name) {
+        (_, Some(n)) if !n.trim().is_empty() => n.trim().to_string(),
+        (Caller::Jwt(d), _) => d.username.clone(),
+        _ => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request("no target user named")));
+            return None;
+        }
+    };
+    let target = match tenant.user(&target_name).await {
+        Ok(u) => u,
+        Err(_) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("unknown user")));
+            return None;
+        }
+    };
+    if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+        crate::utils::render_admin_error(res, e);
+        return None;
+    }
+    Some(target)
+}
+
+#[derive(Deserialize, Debug, ToSchema)]
+pub struct AdminApiKeyListRequest {
+    /// The target user's login name. Omitted → the caller's own user.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[endpoint(
+    summary = "List a target user's API keys (self for any session, any user for admin)",
+    request_body = AdminApiKeyListRequest,
+    parameters(
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip"),
+    ),
+    responses(
+        (status_code = 200, description = "The target user's API keys", body = ApiResponse<Page<ApiKeyEntry>>),
+        (status_code = 400, description = "No target named", body = ApiProblem),
+        (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not manage this user's keys", body = ApiProblem),
+        (status_code = 404, description = "Unknown user", body = ApiProblem),
+        (status_code = 500, description = "Lookup failure", body = ApiProblem),
+    )
+)]
+pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = match depot.get_typed::<ServerState>() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let domain = match get_domain(req, state) {
+        Some(d) => d.to_string(),
+        None => return,
+    };
+    let (limit, offset) = page_params(req);
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_str()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("no tenant for domain")));
+            return;
+        }
+    };
+    let body = match extract::<AdminApiKeyListRequest>(req, None).await {
+        Some(b) => b,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request("invalid request body")));
+            return;
+        }
+    };
+    let target = match gate_target_user(&mut tenant, depot, res, body.name).await {
+        Some(t) => t,
+        None => return,
+    };
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        "list",
+        &format!("user={}", target.name),
+    );
+    match tenant.api_keys_page(target.id, &domain, limit, offset).await {
+        Ok(page) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(page.map(ApiKeyEntry::from_row))));
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to list target API keys"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to list API keys")));
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, ToSchema)]
+pub struct AdminApiKeyMintRequest {
+    /// The target user's login name. Omitted → the caller's own user.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Requested lifetime in seconds; clamped like the self mint. Omitted →
+    /// the minimum.
+    #[serde(default)]
+    pub lifetime_seconds: Option<i64>,
+    /// Roles the key should carry. Omitted / empty → the target's full role
+    /// set; non-empty → must be a subset of the target's roles (no escalation).
+    #[serde(default)]
+    pub roles: Option<Vec<String>>,
+    /// An optional human-readable label, as the self mint.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[endpoint(
+    summary = "Mint a long-lived API key for a target user (admin; self by default)",
+    request_body = AdminApiKeyMintRequest,
+    responses(
+        (status_code = 200, description = "API key minted", body = ApiResponse<ApiKeyData>),
+        (status_code = 400, description = "Bad request / role escalation", body = ApiProblem),
+        (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not mint for this user", body = ApiProblem),
+        (status_code = 404, description = "Unknown user", body = ApiProblem),
+        (status_code = 500, description = "Signing failure", body = ApiProblem),
+    )
+)]
+pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = match depot.get_typed::<ServerState>() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let domain = match get_domain(req, state) {
+        Some(d) => d.to_string(),
+        None => return,
+    };
+    let issuer = match get_issuer(req, state) {
+        Some(i) => i,
+        None => return,
+    };
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_str()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("no tenant for domain")));
+            return;
+        }
+    };
+    let body = match extract::<AdminApiKeyMintRequest>(req, None).await {
+        Some(b) => b,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request("invalid request body")));
+            return;
+        }
+    };
+    let target = match gate_target_user(&mut tenant, depot, res, body.name.clone()).await {
+        Some(t) => t,
+        None => return,
+    };
+    // The key acts AS the target user, so it may carry only a subset of the
+    // TARGET's roles — never the caller's. This is what keeps an admin from
+    // widening a lower user's privilege through a minted key.
+    let target_roles = match tenant.user_roles(target.id).await {
+        Ok(rows) => rows.into_iter().map(|r| r.id).collect(),
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to load target user roles"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to load user roles")));
+            return;
+        }
+    };
+    let roles = match resolve_api_key_roles(body.roles, &target_roles) {
+        Some(r) => r,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request(
+                "requested roles must be a subset of the target user's roles",
+            )));
+            return;
+        }
+    };
+    let identity = JwtData {
+        user: target.id.to_string(),
+        username: target.name.clone(),
+        domain: domain.clone(),
+        mfa: HashSet::new(),
+        roles: roles.clone(),
+        typ: None,
+    };
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        "mint",
+        &format!("user={}", target.name),
+    );
+    // 5. Mint + persist (mirrors the self `mint` epilogue): a registry failure
+    //    fails the mint, since a token with no durable handle could never be
+    //    retired and the key is shown only once.
+    let (jwt, secs) = match tenant
+        .mint_api_key(&issuer, &domain, &identity, body.lifetime_seconds, roles.clone())
+        .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to mint API key"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to mint API key")));
+            return;
+        }
+    };
+    // Match the token's own `exp` so the stored `expires_at` and the
+    // revocation window agree with what actually verifies.
+    let now = jiff::Timestamp::now();
+    let expires_at =
+        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+    let key = match tenant
+        .record_api_key(target.id, &domain, &jwt, &roles, body.label.as_deref(), expires_at)
+        .await
+    {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to record API key"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to record API key")));
+            return;
+        }
+    };
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(ApiKeyData {
+        id: key.id.to_string(),
+        access_token: jwt,
+        token_type: "Bearer".to_string(),
+        expires_in: secs,
+        typ: API_KEY_TYP.to_string(),
+    })));
+}
+
+#[derive(Deserialize, Debug, ToSchema)]
+pub struct AdminApiKeyRevokeRequest {
+    /// The target user's login name. Omitted → the caller's own user.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The registry id returned by `list`/`mint` — the token is never the
+    /// handle, since it is shown only once.
+    pub id: String,
+}
+
+#[endpoint(
+    summary = "Revoke one of a target user's API keys (admin; self by default)",
+    request_body = AdminApiKeyRevokeRequest,
+    responses(
+        (status_code = 200, description = "API key revoked", body = ApiResponse<()>),
+        (status_code = 400, description = "Invalid request body", body = ApiProblem),
+        (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not manage this user's keys", body = ApiProblem),
+        (status_code = 404, description = "Unknown API key", body = ApiProblem),
+        (status_code = 500, description = "Revocation failure", body = ApiProblem),
+    )
+)]
+pub async fn admin_revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = match depot.get_typed::<ServerState>() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let domain = match get_domain(req, state) {
+        Some(d) => d.to_string(),
+        None => return,
+    };
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_str()) {
+        Some(t) => t,
+        None => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("no tenant for domain")));
+            return;
+        }
+    };
+    let body = match extract::<AdminApiKeyRevokeRequest>(req, None).await {
+        Some(b) => b,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request("invalid request body")));
+            return;
+        }
+    };
+    let key_id = match uuid::Uuid::try_parse(&body.id) {
+        Ok(id) => id,
+        Err(_) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("unknown API key")));
+            return;
+        }
+    };
+    let target = match gate_target_user(&mut tenant, depot, res, body.name).await {
+        Some(t) => t,
+        None => return,
+    };
+    // Record which key was retired in the audit trail (the `audit` hoop on the
+    // parent router captures the route; this names the target).
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("api-key:{}", key_id),
+        "revoke",
+    );
+    match tenant.revoke_api_key(target.id, key_id).await {
+        Ok(true) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Ok(false) => {
+            // Not found or not this target's: a 404 that leaks nothing about
+            // other owners' keys.
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("unknown API key")));
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "auth::apikey",
+                error = %e,
+                "failed to revoke API key"
+            );
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("failed to revoke API key")));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
