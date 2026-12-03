@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Group,
+  SimpleGrid,
   Stack,
   Text,
   TextInput,
@@ -193,19 +194,23 @@ function AccountTab() {
         </Alert>
       )}
 
-      {/* Picker: an admin scopes this page to any user; a non-admin stays on
-          its own account (the control is disabled). */}
-      <Group align="flex-end" wrap="wrap">
-        <UserSelect value={selected} onChange={setSelected} busy={busy} />
-      </Group>
-
-      {/* Overview: who's signed in, with what. */}
+      {/* Overview + target picker: an admin scopes this page to any user in the
+          tenant; a non-admin is locked to its own account (the control stays
+          disabled and offers only its own row). The picker lives in the overview
+          so the section reads as one unit: whose account, and who is signed in. */}
       {me && (
         <Card withBorder>
           <Title order={5} mb="xs">
             Overview
           </Title>
-          <Text size="sm" c="dimmed">
+          <Text size="sm" c="dimmed" mb="md">
+            Scopes this page to one user — an admin may view anyone in the tenant,
+            while a signed-in user stays on their own account.
+          </Text>
+          <Group align="flex-end" wrap="wrap">
+            <UserSelect value={selected} onChange={setSelected} busy={busy} />
+          </Group>
+          <Text size="sm" c="dimmed" mt="md">
             Signed in as <b>{me.username}</b> — roles: {me.roles.join(', ') || '(none)'} — factors
             proven this session: {me.mfa.length > 0 ? me.mfa.join(', ') : '(single factor)'}
           </Text>
@@ -216,6 +221,7 @@ function AccountTab() {
           another user instead sees a pointer to that user's detail page. */}
       {isSelf ? (
       <>
+      <SimpleGrid cols={2} spacing="md">
       {/* Email */}
       <Card withBorder>
         <Title order={5} mb="xs">
@@ -273,7 +279,9 @@ function AccountTab() {
           </Group>
         )}
       </Card>
+      </SimpleGrid>
 
+      <SimpleGrid cols={2} spacing="md">
       {/* Passkey */}
       <Card withBorder>
         <Title order={5} mb="xs">
@@ -341,6 +349,7 @@ function AccountTab() {
           </Stack>
         )}
       </Card>
+      </SimpleGrid>
       </>
       ) : (
         <Card withBorder>
