@@ -117,3 +117,23 @@ body {
   padding: 0.75rem;
   border-radius: 4px;
 }
+
+/* ─── Two-up credential rows ──────────────────────────────────────────────────
+   The Credentials tab pairs its self-service cards two-per-row (Email|Phone,
+   Passkeys|2FA) so the whole page fits one screen. Mantine's <SimpleGrid>
+   would express this but sets its column count via an inline `--sg-cols`
+   style, which the server's `style-src 'self'` CSP blocks — leaving the grid
+   with no column template, so its cards stack. This static class does the same
+   two-up layout from the hashed bundle instead, and collapses to one column
+   below the `sm` breakpoint, like SimpleGrid's responsive default. */
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+@media (max-width: 767px) {
+  .two-col {
+    grid-template-columns: 1fr;
+  }
+}

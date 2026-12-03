@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   Group,
-  SimpleGrid,
   Stack,
   Text,
   TextInput,
@@ -221,7 +220,7 @@ function AccountTab() {
           another user instead sees a pointer to that user's detail page. */}
       {isSelf ? (
       <>
-      <SimpleGrid cols={2} spacing="md">
+      <div className="two-col">
       {/* Email */}
       <Card withBorder>
         <Title order={5} mb="xs">
@@ -279,9 +278,9 @@ function AccountTab() {
           </Group>
         )}
       </Card>
-      </SimpleGrid>
+      </div>
 
-      <SimpleGrid cols={2} spacing="md">
+      <div className="two-col">
       {/* Passkey */}
       <Card withBorder>
         <Title order={5} mb="xs">
@@ -349,7 +348,7 @@ function AccountTab() {
           </Stack>
         )}
       </Card>
-      </SimpleGrid>
+      </div>
       </>
       ) : (
         <Card withBorder>
