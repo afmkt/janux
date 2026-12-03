@@ -17,6 +17,7 @@ import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession } from '../shared/session'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
 import { useWhoami, type SessionMe } from './common'
+import { WhoamiProvider } from './whoami'
 import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
 import RolesTab from './tabs/RolesTab'
@@ -402,7 +403,13 @@ function RedirectToLogin() {
 function App() {
   return (
     <ThemeProvider>
-      {authed ? <Console /> : <RedirectToLogin />}
+      {authed ? (
+        <WhoamiProvider>
+          <Console />
+        </WhoamiProvider>
+      ) : (
+        <RedirectToLogin />
+      )}
     </ThemeProvider>
   )
 }

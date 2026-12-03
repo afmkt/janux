@@ -286,15 +286,15 @@ function AccountTab() {
         <Title order={5} mb="xs">
           Passkeys
         </Title>
-        <Group>
+        <Text size="xs" c="dimmed" mb="md">
+          Adding credentials requires a recently authenticated session (sudo mode) — if you get a
+          403, sign in again first.
+        </Text>
+        <Group align="flex-end">
           <Button onClick={addPasskey} loading={busy} disabled={!me}>
             Register a passkey
           </Button>
         </Group>
-        <Text size="xs" c="dimmed">
-          Adding credentials requires a recently authenticated session (sudo mode) — if you get a
-          403, sign in again first.
-        </Text>
       </Card>
 
       {/* 2FA / TOTP */}

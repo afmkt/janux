@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { openapiVerifySessionInfo } from '../api'
 import {
   envelope,
@@ -20,7 +20,14 @@ export interface RunResult {
 
 // ─── Session identity ─────────────────────────────────────────────────────────
 // G-155/G-162: whoami is the one call that reports the actor's roles + proven
-// factors. Self-service tabs call it on mount (and after a credential change).
+// factors. Every authenticated console panel needs it, but it is a single read
+// on the per-IP 6/min auth limiter (router.rs `auth` subtree). Fetching it once
+// and sharing the result through a context keeps the console from tripping that
+// limiter: each panel used to call `useWhoami` on its own mount, so opening a
+// section fired 3–5 concurrent `auth/session` reads and the page 429'd itself
+// within seconds. `WhoamiProvider` fetches on mount; `refresh` re-fetches after a
+// credential change (e.g. TOTP enrollment re-mints the session) and every
+// consumer updates from the shared value.
 export interface SessionMe {
   username: string
   roles: string[]
@@ -34,15 +41,23 @@ export async function whoami(): Promise<SessionMe | null> {
   return info?.username ? info : null
 }
 
-export function useWhoami() {
-  const [me, setMe] = useState<SessionMe | null>(null)
-  const refresh = useCallback(() => {
-    void whoami().then(setMe)
-   }, [])
-  useEffect(() => {
-    refresh()
-   }, [refresh])
-  return { me, refresh }
+export interface WhoamiContextValue {
+  me: SessionMe | null
+  refresh: () => void
+}
+
+// One `auth/session` fetch for the whole authenticated tree. The provider
+// (`./whoami.tsx`) mounts at the top of the console and writes this value; every
+// `useWhoami` below it shares it instead of issuing its own read.
+export const WhoamiContext = createContext<WhoamiContextValue | null>(null)
+
+// Reads the shared session. The console mounts one `WhoamiProvider`, so this is
+// always supplied in-tree; a bare call surfaces a wiring bug loudly rather than
+// firing a private `auth/session` read that would re-trip the per-IP limiter.
+export function useWhoami(): WhoamiContextValue {
+  const shared = useContext(WhoamiContext)
+  if (!shared) throw new Error('useWhoami must be used inside a <WhoamiProvider>')
+  return shared
 }
 
 /**

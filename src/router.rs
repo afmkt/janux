@@ -94,11 +94,25 @@ pub(crate) fn quota(disable_rate_limits: bool, per_minute: usize) -> usize {
 }
 
 pub fn api(disable_rate_limits: bool) -> Router {
+    // The unauthenticated login ceremony (magic-link / OTP / passkey / social
+    // request + code-guessing verify) rides the tight 6/min per-IP brake — the
+    // enumeration and brute-force surface.
     let limiter = RateLimiter::new(
         FixedGuard::new(),
         MokaStore::new(),
         crate::utils::JanuxIssuer,
         BasicQuota::per_minute(quota(disable_rate_limits, 6)),
+    );
+    // The session-gated console reads (whoami + the API-key surface) ride a
+    // generous per-IP brake instead. The session IS the barrier; this only slows
+    // a leaked-session flood. Console navigation re-fetches whoami (deduped to
+    // one) and the key list (per panel), so the tight 6/min would 429 a
+    // legitimate operator within seconds.
+    let read_limiter = RateLimiter::new(
+        FixedGuard::new(),
+        MokaStore::new(),
+        crate::utils::JanuxIssuer,
+        BasicQuota::per_minute(quota(disable_rate_limits, 120)),
     );
 
     Router::with_path("api/v1")
@@ -132,111 +146,129 @@ pub fn api(disable_rate_limits: bool) -> Router {
         )
         .push(
             Router::with_path("auth")
-                .hoop(limiter)
+                // Session enrichment for the whole subtree: inject a valid
+                // session when present so the self-service handlers act on it.
+                // Lives on the outer `auth` router so both rate tiers below
+                // share it.
                 .hoop(crate::verify::session)
-                .push(Router::with_path("session").get(crate::verify::session_info))
-                .push(Router::with_path("email/request").post(crate::email::request))
+                // ── session-gated console reads ──────────────────────────────
+                // whoami + the API-key surface are reached on every console
+                // navigation, so they ride the generous per-IP `read_limiter`.
+                // whoami dedups to one fetch; the key list re-fetches per panel
+                // — the tight ceremony brake would 429 a legitimate operator
+                // within seconds.
                 .push(
-                    Router::with_path("email/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::email::verify),
-                )
-                .push(
-                    // session-gated credential add — the parent
-                    // `session` hoop injects a valid session and the
-                    // handlers act only on the session's own user.
-                    Router::with_path("email/add")
-                        .hoop(crate::audit::audit)
-                        .post(crate::email::add),
-                )
-                .push(
-                    Router::with_path("email/add/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::email::add_verify),
-                )
-                .push(Router::with_path("otp/request").post(crate::otp::request))
-                .push(
-                    Router::with_path("otp/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::otp::verify),
-                )
-                .push(
-                    // session-gated credential add (same pattern as
-                    // email/add).
-                    Router::with_path("otp/add")
-                        .hoop(crate::audit::audit)
-                        .post(crate::otp::add),
-                )
-                .push(
-                    Router::with_path("otp/add/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::otp::add_verify),
-                )
-                .push(Router::with_path("passkey/request").post(crate::passkey::request))
-                .push(
-                    Router::with_path("passkey/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::passkey::verify),
-                )
-                .push(
-                    Router::with_path("passkey/remove")
-                        // Session-gated by the parent `auth` hoop;
-                        // the handler acts only on the session's own user.
-                        .hoop(crate::audit::audit)
-                        .post(crate::passkey::remove),
-                )
-                .push(
-                    Router::with_path("social/{id}/request")
-                        .post(crate::social::request)
-                        .get(crate::social::request),
-                )
-                .push(
-                    // session-gated identity link — starts the same
-                    // OAuth dance flagged for the callback to attach the
-                    // IdP binding to the session's own account.
-                    Router::with_path("social/{id}/link")
-                        .hoop(crate::audit::audit)
-                        .post(crate::social::link)
-                        .get(crate::social::link),
-                )
-                .push(
-                    Router::with_path("social/{id}/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::social::verify)
-                        .get(crate::social::verify),
-                )
-                .push(
-                    Router::with_path("social/redeem")
-                        .hoop(crate::audit::audit)
-                        .post(crate::social::redeem),
-                )
-                .push(
-                    Router::with_path("totp/enroll")
-                        // Session-gated by the parent `auth` hoop:
-                        // enrollment must work with any valid single-factor
-                        // session, otherwise MFA step-up is circular.
-                        .hoop(crate::audit::audit)
-                        .post(crate::totp::enroll),
-                )
-                .push(
-                    Router::with_path("totp/verify")
-                        .hoop(crate::audit::audit)
-                        .post(crate::totp::verify),
-                )
-                .push(
-                    // Long-lived API key: session-gated, but an API key may
-                    // NOT mint/list/revoke one — `reject_if_apikey` refuses
-                    // it on the whole `api-key` subtree, so a leaked key
-                    // cannot grow a delegation chain or retire its siblings.
-                    // Rate-limited and audited like the other auth writes.
-                    Router::with_path("api-key")
-                        .hoop(crate::apikey::reject_if_apikey)
-                        .hoop(crate::audit::audit)
-                        .get(crate::apikey::list)
-                        .post(crate::apikey::mint)
+                    Router::new()
+                        .hoop(read_limiter)
+                        .push(Router::with_path("session").get(crate::verify::session_info))
                         .push(
-                            Router::with_path("revoke")
-                                .post(crate::apikey::revoke),
+                            // Long-lived API key: session-gated, but an API key
+                            // may NOT mint/list/revoke one — `reject_if_apikey`
+                            // refuses it on the whole `api-key` subtree, so a
+                            // leaked key cannot grow a delegation chain or
+                            // retire its siblings.
+                            Router::with_path("api-key")
+                                .hoop(crate::apikey::reject_if_apikey)
+                                .hoop(crate::audit::audit)
+                                .get(crate::apikey::list)
+                                .post(crate::apikey::mint)
+                                .push(Router::with_path("revoke").post(crate::apikey::revoke)),
+                        ),
+                )
+                // ── unauthenticated login ceremony ────────────────────────────
+                // The enumeration / code-guessing brake: 6 requests/minute per
+                // IP. Every route below is a login entry point or a verify that
+                // guesses a one-time code.
+                .push(
+                    Router::new()
+                        .hoop(limiter)
+                        .push(Router::with_path("email/request").post(crate::email::request))
+                        .push(
+                            Router::with_path("email/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::email::verify),
+                        )
+                        .push(
+                            // session-gated credential add — the parent
+                            // `session` hoop injects a valid session and the
+                            // handlers act only on the session's own user.
+                            Router::with_path("email/add")
+                                .hoop(crate::audit::audit)
+                                .post(crate::email::add),
+                        )
+                        .push(
+                            Router::with_path("email/add/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::email::add_verify),
+                        )
+                        .push(Router::with_path("otp/request").post(crate::otp::request))
+                        .push(
+                            Router::with_path("otp/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::otp::verify),
+                        )
+                        .push(
+                            // session-gated credential add (same pattern as
+                            // email/add).
+                            Router::with_path("otp/add")
+                                .hoop(crate::audit::audit)
+                                .post(crate::otp::add),
+                        )
+                        .push(
+                            Router::with_path("otp/add/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::otp::add_verify),
+                        )
+                        .push(Router::with_path("passkey/request").post(crate::passkey::request))
+                        .push(
+                            Router::with_path("passkey/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::passkey::verify),
+                        )
+                        .push(
+                            Router::with_path("passkey/remove")
+                                // Session-gated by the parent `auth` hoop;
+                                // the handler acts only on the session's own user.
+                                .hoop(crate::audit::audit)
+                                .post(crate::passkey::remove),
+                        )
+                        .push(
+                            Router::with_path("social/{id}/request")
+                                .post(crate::social::request)
+                                .get(crate::social::request),
+                        )
+                        .push(
+                            // session-gated identity link — starts the same
+                            // OAuth dance flagged for the callback to attach the
+                            // IdP binding to the session's own account.
+                            Router::with_path("social/{id}/link")
+                                .hoop(crate::audit::audit)
+                                .post(crate::social::link)
+                                .get(crate::social::link),
+                        )
+                        .push(
+                            Router::with_path("social/{id}/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::social::verify)
+                                .get(crate::social::verify),
+                        )
+                        .push(
+                            Router::with_path("social/redeem")
+                                .hoop(crate::audit::audit)
+                                .post(crate::social::redeem),
+                        )
+                        .push(
+                            Router::with_path("totp/enroll")
+                                // Session-gated by the parent `auth` hoop:
+                                // enrollment must work with any valid single-factor
+                                // session, otherwise MFA step-up is circular.
+                                .hoop(crate::audit::audit)
+                                .post(crate::totp::enroll),
+                        )
+                        .push(
+                            Router::with_path("totp/verify")
+                                .hoop(crate::audit::audit)
+                                .post(crate::totp::verify),
                         ),
                 ),
         )

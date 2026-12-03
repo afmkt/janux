@@ -312,7 +312,7 @@ function App() {
               )}
 
               {passkeyFactor && (
-                <Button variant="default" fullWidth disabled={busy} onClick={submitPasskey}>
+                <Button fullWidth disabled={busy} onClick={submitPasskey}>
                   Use a passkey
                 </Button>
               )}
