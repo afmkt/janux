@@ -4,6 +4,7 @@ use crate::domain::Domain;
 use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse};
+use crate::verify::OnboardVerifyRequest;
 use anyhow::Result;
 use base64::Engine as _;
 use salvo::http::cookie::{Cookie, SameSite};
@@ -504,6 +505,176 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         let err = ApiProblem::validation_error("Bad request: Missing request body");
         res.render(Json(err))
     }
+}
+
+// ─── Onboard: provision a NEW user with a passkey (rule 1) ──────────────────
+//
+// Symmetric with email/OTP onboarding, but a passkey cannot prove ownership of
+// an out-of-band identity, so onboarding is a create-or-refuse on the username:
+// the START (`onboard`) refuses a username that already exists, and the SHARED
+// `onboard/verify` (`finish_onboard`, reused across factors) provisions the new
+// user, persists the credential, and mints the first session. The existing
+// `request`/`verify` stay sign-in + session-gated registration (rule 2).
+
+/// Body for `passkey/onboard`: the new user's login name.
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+pub struct OnboardPasskeyRequest {
+    pub username: String,
+}
+
+#[endpoint(
+    summary = "Onboard a new user with a passkey",
+    description = "Create-or-refuse: starts a WebAuthn registration for a user \
+        that does not yet exist. The username must not already exist (an \
+        existing user registers via the session-gated `passkey/request` instead). \
+        The client runs the browser ceremony and completes via the shared \
+        `onboard/verify` with `factor: \"passkey\"`.",
+    request_body = OnboardPasskeyRequest,
+    responses(
+        (status_code = 200, description = "Registration started", body = PasskeyResponse),
+        (status_code = 400, description = "Empty username or bad request", body = ApiProblem),
+        (status_code = 401, description = "No tenant found", body = ApiProblem),
+        (status_code = 409, description = "User already exists; sign in to register a passkey", body = ApiProblem),
+    )
+)]
+pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if let Some(body) = crate::utils::extract::<OnboardPasskeyRequest>(req, None).await {
+        if !body.username.is_empty() {
+            let state = depot.get_typed_mut::<ServerState>().unwrap();
+            let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+            let origin = crate::utils::get_issuer(req, state).unwrap_or_default();
+            crate::audit::record_target_detail(res, "auth", &body.username, "factor=passkey");
+            // create-or-refuse: onboarding is for new users only.
+            match state.storage.tenant_by_domain(domain.as_ref()) {
+                Some(mut tenant) => {
+                    if tenant.user(&body.username).await.is_ok() {
+                        res.status_code(StatusCode::CONFLICT);
+                        res.render(Json(ApiProblem::conflict(
+                            "User already exists; sign in to register a passkey",
+                        )));
+                        return;
+                    }
+                    // A brand-new user has no stored credentials, so the
+                    // exclude set is empty. The ceremony state lands in
+                    // PASSKEY_CACHE for `finish_onboard` to consume.
+                    register(&domain, &origin, &PasskeyRequest(body.username.clone()), &[], res).await;
+                    return;
+                }
+                None => {
+                    res.status_code(StatusCode::UNAUTHORIZED);
+                    res.render(Json(ApiProblem::unauthorized()));
+                }
+            }
+        } else {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Bad request: Empty user name")));
+        }
+    } else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Bad request: Missing request body")));
+    }
+}
+
+/// Finish a passkey onboarding started by `passkey/onboard`. Reused by the
+/// shared `onboard/verify` router. Create-or-refuse: provisions the new user
+/// (fails under the write guard if the username was taken between `onboard` and
+/// this finish), persists the credential, and mints the first session carrying
+/// the passkey factor.
+pub async fn finish_onboard(
+    body: &OnboardVerifyRequest,
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+
+    let Some(credential) = &body.credential else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Missing passkey credential")));
+        return;
+    };
+    let token = match uuid::Uuid::parse_str(&body.token) {
+        Ok(t) => t,
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Invalid onboarding token")));
+            return;
+        }
+    };
+    let x = match serde_json::from_value::<pk::RegisterPublicKeyCredential>(credential.clone()) {
+        Ok(x) => x,
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Invalid passkey credential")));
+            return;
+        }
+    };
+
+    if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
+        crate::audit::record_target_detail(res, "auth", &body.username, "factor=passkey");
+        // Finish the WebAuthn ceremony started by `passkey/onboard`.
+        let passkey = match finish_passkey_registration(&domain, &issuer, token, &x).await {
+            Ok(p) => p,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        };
+        // create-or-refuse: provision the new user. The unique `name`
+        // constraint makes this all-or-nothing even under a race.
+        if tenant.signup_provision(&body.username).await.is_err() {
+            res.status_code(StatusCode::CONFLICT);
+            res.render(Json(ApiProblem::conflict(
+                "User already exists; sign in to register a passkey",
+            )));
+            return;
+        }
+        let credential_bytes = match serde_json::to_vec(&passkey) {
+            Ok(b) => b,
+            Err(_e) => {
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("error")));
+                return;
+            }
+        };
+        let public_key_str = match serde_json::to_string(passkey.get_public_key()) {
+            Ok(s) => s,
+            Err(_e) => {
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("error")));
+                return;
+            }
+        };
+        if tenant
+            .passkey_create(&body.username, &domain, credential_bytes, public_key_str)
+            .await
+            .is_err()
+        {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("Failed to persist passkey")));
+            return;
+        }
+        // A new user has no prior factors; the minted session carries passkey.
+        let mut fa = HashSet::new();
+        fa.insert(AuthType::PassKey.as_str().to_string());
+        render_passkey_auth_success(
+            res,
+            &mut tenant,
+            &issuer,
+            &domain,
+            &body.username,
+            &fa,
+            body.cookie.clone(),
+            crate::utils::clamped_token_lifetime_minutes(body.lifetime, 15),
+        )
+        .await;
+        return;
+    }
+    res.status_code(StatusCode::UNAUTHORIZED);
+    res.render(Json(ApiProblem::unauthorized()));
 }
 
 // ─── Login Verify Endpoint ──────────────────────────────────────────────────
@@ -1135,6 +1306,49 @@ mod tests {
             },
             "type": "public-key"
         })
+    }
+
+    fn passkey_onboard_service(state: crate::server::ServerState) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("passkey/onboard").post(onboard)),
+        )
+    }
+
+    async fn post_onboard(
+        service: &Service,
+        body: &serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut res = salvo::test::TestClient::post(format!("http://{DOMAIN}/passkey/onboard"))
+            .add_header("Host", DOMAIN, true)
+            .json(body)
+            .send(service)
+            .await;
+        let status = res.status_code.expect("status code");
+        let body = res.take_string().await.unwrap_or_default();
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    // ── onboarding: create-or-refuse a NEW user (rule 1, no session) ───
+
+    #[tokio::test]
+    async fn onboard_refuses_existing_user_and_allows_new() {
+        let (state, _tmp) = passkey_test_env().await;
+        let service = passkey_onboard_service(state);
+        // "alice" is the fixture user — onboarding that name must refuse.
+        let (status, _body) =
+            post_onboard(&service, &serde_json::json!({ "username": "alice" })).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        // A brand-new user starts the WebAuthn ceremony (200 + challenge),
+        // exactly like a session-gated `request` but without a session.
+        let (status, body) =
+            post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["publicKey"].is_object());
     }
 
     // ── regression: registration is session-gated ──────────────────────

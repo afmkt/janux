@@ -20,6 +20,7 @@ import {
   routeAfterAuth,
   sessionJwt,
   type Discovery,
+  type FactorInfo,
 } from './api'
 import { passkeyCeremony } from './webauthn'
 
@@ -68,6 +69,7 @@ function App() {
   const [otpIdentifier, setOtpIdentifier] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [otpToken, setOtpToken] = useState<string | null>(null)
+  const [totpCode, setTotpCode] = useState('')
   // State copy of `landing.code` so a failed redeem can clear it and fall
   // back to the normal login form instead of a dead page.
   const [socialCode, setSocialCode] = useState<string | null>(landing.code)
@@ -162,7 +164,21 @@ function App() {
   const emailFactor = factors.email
   const otpFactor = factors.otp
   const passkeyFactor = factors.passkey
-  const socialProviders = factors.social?.providers ?? []
+  const totpFactor = factors.totp
+  const socialFactor = factors.social
+  const socialProviders = socialFactor?.providers ?? []
+  // The login page splits factors by the discovery `can_signup` flag: those that
+  // can create a new account ("sign up or in") vs those that only sign an
+  // existing account in ("sign in only"). email/otp/social are true; passkey and
+  // totp are false — they are session-gated step-ups, not onboarding factors.
+  const isSignUp = (f: FactorInfo | undefined) => f?.can_signup === true
+  const showSignUp =
+    isSignUp(emailFactor) ||
+    isSignUp(otpFactor) ||
+    (isSignUp(socialFactor) && socialProviders.length > 0)
+  const showSignInOnly =
+    (passkeyFactor != null && !isSignUp(passkeyFactor)) ||
+    (totpFactor != null && !isSignUp(totpFactor))
 
   const requireUsername = (): boolean => {
     if (!username.trim()) {
@@ -173,7 +189,7 @@ function App() {
   }
 
   const submitEmail = async () => {
-    if (!emailFactor || !requireUsername() || !emailIdentifier.trim()) return
+    if (!emailFactor?.request || !requireUsername() || !emailIdentifier.trim()) return
     setBusy(true)
     setError(null)
     try {
@@ -199,7 +215,7 @@ function App() {
   }
 
   const submitOtpRequest = async () => {
-    if (!otpFactor || !requireUsername() || !otpIdentifier.trim()) return
+    if (!otpFactor?.request || !requireUsername() || !otpIdentifier.trim()) return
     setBusy(true)
     setError(null)
     try {
@@ -238,12 +254,35 @@ function App() {
   }
 
   const submitPasskey = async () => {
-    if (!passkeyFactor?.verify || !requireUsername()) return
+    if (!passkeyFactor?.request || !passkeyFactor?.verify || !requireUsername()) return
     setBusy(true)
     setError(null)
     try {
       const jwt = await passkeyCeremony(passkeyFactor.request, passkeyFactor.verify, username.trim())
       await finish(jwt)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // TOTP is a sign-in-only factor: it never creates an account, and its 6-digit
+  // code is generated client-side, so there is no request step — the user enters
+  // the code and we verify it directly. The username anchors the code to the
+  // account (VerifyTotpRequest `user`).
+  const submitTotp = async () => {
+    if (!totpFactor?.verify) return
+    if (!requireUsername() || !totpCode.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await postJson(totpFactor.verify, {
+        user: username.trim(),
+        code: totpCode.trim(),
+        cookie: SESSION_COOKIE,
+      })
+      await finish(sessionJwt(data))
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -277,69 +316,104 @@ function App() {
                 disabled={busy}
               />
 
-              {emailFactor && (
+              {/* Factors that can create a new account. */}
+              {showSignUp && (
                 <>
-                  <TextInput
-                    label="Email address"
-                    placeholder="you@example.com"
-                    value={emailIdentifier}
-                    onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
-                    disabled={busy}
-                  />
-                  <Button fullWidth onClick={submitEmail} loading={busy}>
-                    Send link
-                  </Button>
+                  <Text fw={700} tt="uppercase" fz="xs" c="dimmed" mb="xs">
+                    Sign up or in
+                  </Text>
+
+                  {emailFactor && (
+                    <>
+                      <TextInput
+                        label="Email address"
+                        placeholder="you@example.com"
+                        value={emailIdentifier}
+                        onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
+                        disabled={busy}
+                      />
+                      <Button fullWidth onClick={submitEmail} loading={busy}>
+                        Send link
+                      </Button>
+                    </>
+                  )}
+
+                  {otpFactor && (
+                    <>
+                      <TextInput
+                        label="Mobile number"
+                        placeholder="+86…"
+                        value={otpIdentifier}
+                        onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
+                        disabled={busy}
+                      />
+                      <Button fullWidth onClick={submitOtpRequest} loading={busy}>
+                        Send code
+                      </Button>
+                    </>
+                  )}
+
+                  {socialProviders.map((p) => (
+                    <Button
+                      key={p.id}
+                      variant="default"
+                      fullWidth
+                      disabled={busy}
+                      onClick={() => {
+                        // Carry the return context through the IdP hop (G-60):
+                        // parked OIDC client_id/state, or a plain redirect_uri.
+                        const ctx = new URLSearchParams()
+                        const clientId = params.get('client_id')
+                        const state = params.get('state')
+                        const redirectUri = params.get('redirect_uri')
+                        if (clientId) ctx.set('client_id', clientId)
+                        if (state) ctx.set('state', state)
+                        if (redirectUri) ctx.set('redirect_uri', redirectUri)
+                        const qs = ctx.toString()
+                        window.location.href = qs ? `${p.request}?${qs}` : p.request
+                      }}
+                    >
+                      Continue with {p.id}
+                    </Button>
+                  ))}
                 </>
               )}
 
-              {otpFactor && (
-                <>
-                  <TextInput
-                    label="Mobile number"
-                    placeholder="+86…"
-                    value={otpIdentifier}
-                    onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
-                    disabled={busy}
-                  />
-                  <Button fullWidth onClick={submitOtpRequest} loading={busy}>
-                    Send code
-                  </Button>
-                </>
-              )}
-
-              {(emailFactor || otpFactor) && (passkeyFactor || socialProviders.length > 0) && (
+              {showSignUp && showSignInOnly && (
                 <Divider label="or" labelPosition="center" />
               )}
 
-              {passkeyFactor && (
-                <Button fullWidth disabled={busy} onClick={submitPasskey}>
-                  Use a passkey
-                </Button>
-              )}
+              {/* Factors that only sign an existing account in. */}
+              {showSignInOnly && (
+                <>
+                  <Text fw={700} tt="uppercase" fz="xs" c="dimmed" mb="xs">
+                    Sign in only
+                  </Text>
 
-              {socialProviders.map((p) => (
-                <Button
-                  key={p.id}
-                  variant="default"
-                  fullWidth
-                  disabled={busy}
-                  onClick={() => {
-                    // Carry the return context through the IdP hop (G-60):
-                    // parked OIDC client_id/state, or a plain redirect_uri.
-                    const ctx = new URLSearchParams()
-                    const clientId = params.get('client_id')
-                    const state = params.get('state')
-                    const redirectUri = params.get('redirect_uri')
-                    if (clientId) ctx.set('client_id', clientId)
-                    if (state) ctx.set('state', state)
-                    if (redirectUri) ctx.set('redirect_uri', redirectUri)
-                    const qs = ctx.toString()
-                    window.location.href = qs ? `${p.request}?${qs}` : p.request
-                  }}
-                >
-                  Continue with {p.id}
-                </Button>
-              ))}
+                  {passkeyFactor && (
+                    <Button fullWidth disabled={busy} onClick={submitPasskey}>
+                      Use a passkey
+                    </Button>
+                  )}
+
+                  {totpFactor && (
+                    <>
+                      <TextInput
+                        label="Authenticator code"
+                        placeholder="123456"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.currentTarget.value)}
+                        disabled={busy}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                      />
+                      <Button fullWidth onClick={submitTotp} loading={busy}>
+                        Verify code
+                      </Button>
+                    </>
+                  )}
+                </>
+              )}
 
               {!discovery && !loadError && <Text c="dimmed">Loading…</Text>}
             </>

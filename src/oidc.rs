@@ -749,12 +749,17 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     // this tenant has configured, and where their request/verify endpoints
     // live. Origin-relative URLs; presence means enabled. The `identifier`
     // field tells a login page which extra input the factor needs (null =
-    // username-only). `acr_values_supported` carries the same factor-name
-    // vocabulary tokens emit in `acr` (G-94): a token's `acr` is the
-    // strongest factor achieved (see `db::acr_value`), so the list must
-    // cover every value a token can carry — including `totp`, which is
-    // always available as a session-gated step-up on a provisioned tenant
-    // even though it has no login-ceremony entry in `janux_factors`.
+    // username-only); `can_signup` tells it whether the factor can create a
+    // new account. Every factor can: email/otp/social onboard through their own
+    // request/verify, and passkey/totp onboard through a per-factor `onboard`
+    // start plus the shared `onboard/verify` (create-or-refuse, no session — a
+    // brand-new user has none yet). `request`/`onboard`/`verify` are origin-
+    // relative; `onboard` is present only for factors that onboard.
+    // `acr_values_supported` carries the same factor-name vocabulary tokens
+    // emit in `acr` (G-94): a token's `acr` is the strongest factor achieved
+    // (see `db::acr_value`), so the list must cover every value a token can
+    // carry — including `totp`, always available as a session-gated step-up
+    // on a provisioned tenant.
     let mut acr_values: Vec<String> = Vec::new();
     let mut factors = serde_json::Map::new();
     let mut dcr_enabled = false;
@@ -773,6 +778,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                         "request": "/api/v1/auth/email/request",
                         "verify": "/api/v1/auth/email/verify",
                         "identifier": "email",
+                        "can_signup": true,
                     }),
                 );
             }
@@ -785,6 +791,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                         "request": "/api/v1/auth/otp/request",
                         "verify": "/api/v1/auth/otp/verify",
                         "identifier": "mobile",
+                        "can_signup": true,
                     }),
                 );
             }
@@ -803,7 +810,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                 acr_values.push("social".into());
                 factors.insert(
                     "social".into(),
-                    serde_json::json!({ "enabled": true, "providers": providers }),
+                    serde_json::json!({ "enabled": true, "can_signup": true, "providers": providers }),
                 );
             }
         }
@@ -814,8 +821,25 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
             serde_json::json!({
                 "enabled": true,
                 "request": "/api/v1/auth/passkey/request",
+                "onboard": "/api/v1/auth/passkey/onboard",
                 "verify": "/api/v1/auth/passkey/verify",
                 "identifier": null,
+                "can_signup": true,
+            }),
+        );
+        // TOTP is advertised on every provisioned tenant: any user who enrolled
+        // a TOTP can sign in with it (the 6-digit code is generated client-side,
+        // so there is no request step — the login page needs only `verify`). It
+        // now onboards too: a new user runs `totp/onboard` (create-or-refuse) then
+        // the shared `onboard/verify`, so `can_signup` is true.
+        factors.insert(
+            "totp".into(),
+            serde_json::json!({
+                "enabled": true,
+                "onboard": "/api/v1/auth/totp/onboard",
+                "verify": "/api/v1/auth/totp/verify",
+                "identifier": null,
+                "can_signup": true,
             }),
         );
     }

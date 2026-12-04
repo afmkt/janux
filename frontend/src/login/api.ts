@@ -5,10 +5,16 @@ export interface SocialProvider {
 
 export interface FactorInfo {
   enabled: boolean
-  request: string
+  request?: string
   verify?: string
   identifier?: string | null
   providers?: SocialProvider[]
+  /**
+   * Whether this factor can create a new account (sign up) or only sign an
+   * existing account in. Drives the login page's two-section split: "sign up
+   * or in" (true: email, otp, social) vs "sign in only" (false: passkey, totp).
+   */
+  can_signup?: boolean
 }
 
 export interface Discovery {

@@ -5,6 +5,7 @@ use crate::domain::Domain;
 use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page, extract};
+use crate::verify::OnboardVerifyRequest;
 use anyhow::Result;
 use salvo::http::cookie::{Cookie, SameSite};
 
@@ -22,6 +23,13 @@ use totp_rs::{Algorithm, Secret, TOTP};
 /// validity.
 pub static TOTP_ENROLL_CACHE: LazyLock<crate::cache::EphemCache<String, String>> =
     LazyLock::new(|| crate::cache::EphemCache::new("totp_enroll_tokens", Some(900)));
+
+/// Onboarding secrets for users that do not exist yet, keyed `domain:token`.
+/// A brand-new user has no row to persist the secret into, so `onboard` caches
+/// it one-shot and `finish_onboard` consumes it (verifying the code) before
+/// provisioning the user. TTL matches the enrollment token's 15-minute window.
+pub static TOTP_ONBOARD_CACHE: LazyLock<crate::cache::EphemCache<String, String>> =
+    LazyLock::new(|| crate::cache::EphemCache::new("totp_onboard_tokens", Some(900)));
 
 /// The start of the current TOTP time step. The 30 s period MUST match the
 /// one passed to `TOTP::new` in `Totp::totp`.
@@ -498,6 +506,205 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
     res.status_code(StatusCode::UNAUTHORIZED);
     res.render(Json(ApiProblem::unauthorized()))
+}
+
+// ─── Onboard: provision a NEW user with TOTP (rule 1) ───────────────────────
+//
+// Symmetric with email/OTP onboarding, but a TOTP secret is minted server-side
+// (the user cannot prove ownership of it before it exists), so onboarding is a
+// create-or-refuse on the username: the START (`onboard`) refuses a username
+// that already exists and caches the freshly generated secret one-shot; the
+// SHARED `onboard/verify` (`finish_onboard`, reused across factors) confirms the
+// code, provisions the new user, and activates the TOTP. The existing
+// `enroll`/`verify` stay session-gated (rule 2).
+
+/// Body for `totp/onboard`: the new user's login name.
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+pub struct OnboardTotpRequest {
+    pub username: String,
+}
+
+#[endpoint(
+    summary = "Onboard a new user with TOTP",
+    description = "Create-or-refuse: provisions a new user's TOTP enrollment. \
+        The username must not already exist (an existing user enrolls via the \
+        session-gated `totp/enroll` instead). The client scans the returned QR \
+        and completes via the shared `onboard/verify` with `factor: \"totp\"`.",
+    request_body = OnboardTotpRequest,
+    responses(
+        (status_code = 200, description = "Enrollment started", body = EnrollTotpResponse),
+        (status_code = 401, description = "Failed", body = ApiProblem),
+        (status_code = 409, description = "User already exists; sign in to enroll a TOTP", body = ApiProblem),
+    )
+)]
+pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    if let Some(body) = extract::<OnboardTotpRequest>(req, None).await {
+        crate::audit::record_target_detail(res, "auth", &body.username, "factor=totp");
+        if !body.username.is_empty()
+            && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
+        {
+            // create-or-refuse: onboarding is for new users only.
+            if tenant.user(&body.username).await.is_ok() {
+                res.status_code(StatusCode::CONFLICT);
+                res.render(Json(ApiProblem::conflict(
+                    "User already exists; sign in to enroll a TOTP",
+                )));
+                return;
+            }
+            // The user does not exist yet, so the secret is cached one-shot
+            // (not persisted) until `finish_onboard` provisions the user.
+            let secret = Secret::generate_secret().to_string();
+            let token = uuid::Uuid::new_v4().to_string();
+            match TOTP::new(
+                Algorithm::SHA1,
+                6,
+                1,
+                30,
+                Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
+                Some(domain.clone()),
+                body.username.clone(),
+            ) {
+                Ok(totp_obj) => {
+                    if let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url()) {
+                        TOTP_ONBOARD_CACHE
+                            .insert(format!("{}:{}", domain, token), secret)
+                            .await
+                            .ok();
+                        let data = EnrollTotpResponse {
+                            user: body.username.clone(),
+                            name: body.username.clone(),
+                            qr,
+                            uri,
+                            domain,
+                            token,
+                        };
+                        res.status_code(StatusCode::OK);
+                        res.render(Json(ApiResponse::ok(data)));
+                        return;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    res.status_code(StatusCode::UNAUTHORIZED);
+    res.render(Json(ApiProblem::unauthorized()))
+}
+
+/// Finish a TOTP onboarding started by `totp/onboard`. Reused by the shared
+/// `onboard/verify` router. Confirms the code against the cached secret, then
+/// create-or-refuse: provisions the new user, persists + activates the TOTP,
+/// and mints the first session carrying the TOTP factor.
+pub async fn finish_onboard(
+    body: &OnboardVerifyRequest,
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+
+    let Some(code) = &body.code else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Missing TOTP code")));
+        return;
+    };
+    if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
+        crate::audit::record_target_detail(res, "auth", &body.username, "factor=totp");
+        // Consume the one-shot secret cached by `totp/onboard`.
+        let Some(secret) =
+            TOTP_ONBOARD_CACHE.get_one_shot(&format!("{}:{}", domain, body.token)).await
+        else {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        };
+        // Confirm the code against the cached secret BEFORE provisioning.
+        let totp_obj = match TOTP::new(
+            Algorithm::SHA1,
+            6,
+            1,
+            30,
+            Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
+            Some(domain.clone()),
+            body.username.clone(),
+        ) {
+            Ok(t) => t,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        };
+        if totp_obj.generate_current().unwrap_or_default() != *code {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+        // create-or-refuse: provision the new user. The unique `name`
+        // constraint makes this all-or-nothing even under a race.
+        if tenant.signup_provision(&body.username).await.is_err() {
+            res.status_code(StatusCode::CONFLICT);
+            res.render(Json(ApiProblem::conflict(
+                "User already exists; sign in to enroll a TOTP",
+            )));
+            return;
+        }
+        // Persist the now-verified secret as the user's TOTP (named after the
+        // username — their first and only TOTP at onboarding) and activate it.
+        if tenant
+            .add_totp(&body.username, &body.username, &domain, &secret)
+            .await
+            .is_err()
+        {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("Failed to persist TOTP")));
+            return;
+        }
+        if tenant
+            .active_totp(&body.username, &body.username, &domain)
+            .await
+            .is_err()
+        {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error("Failed to activate TOTP")));
+            return;
+        }
+        // A new user has no prior factors; the minted session carries TOTP.
+        let mut fa = HashSet::new();
+        fa.insert(AuthType::TOTP.as_str().to_string());
+        if let Ok(jwt) = tenant
+            .authenticate_jwt(
+                &fa,
+                &issuer,
+                &domain,
+                &body.username,
+                crate::utils::clamped_token_lifetime_minutes(body.lifetime, 15),
+            )
+            .await
+        {
+            if let Some(cookie_name) = body.cookie.clone() {
+                let cookie = Cookie::build((cookie_name, jwt.clone()))
+                    .path("/")
+                    .http_only(true)
+                    .secure(true)
+                    .same_site(SameSite::Strict)
+                    .build();
+                res.add_cookie(cookie);
+            }
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(jwt)));
+            return;
+        }
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(ApiProblem::unauthorized()));
+        return;
+    }
+    res.status_code(StatusCode::UNAUTHORIZED);
+    res.render(Json(ApiProblem::unauthorized()));
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
@@ -1116,6 +1323,115 @@ mod tests {
             .await
             .expect("session jwt verifies");
         assert!(data.mfa.contains(crate::db::AuthType::TOTP.as_str()));
+    }
+
+    // ── onboarding: create-or-refuse a NEW user (rule 1, no session) ─────
+
+    fn onboard_service(state: crate::server::ServerState) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("onboard").post(onboard))
+                .push(Router::with_path("onboard/verify").post(crate::verify::onboard_verify)),
+        )
+    }
+
+    async fn post_onboard(
+        service: &Service,
+        body: &serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut res = salvo::test::TestClient::post("http://localhost/onboard")
+            .add_header("Host", DOMAIN, true)
+            .json(body)
+            .send(service)
+            .await;
+        let status = res.status_code.expect("status code");
+        let body = res.take_string().await.unwrap_or_default();
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn post_onboard_verify(
+        service: &Service,
+        body: &serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut res = salvo::test::TestClient::post("http://localhost/onboard/verify")
+            .add_header("Host", DOMAIN, true)
+            .json(body)
+            .send(service)
+            .await;
+        let status = res.status_code.expect("status code");
+        let body = res.take_string().await.unwrap_or_default();
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// Rule 1 create-or-refuse: onboarding a name that already exists is a
+    /// 409 — never a duplicate row or a second credential.
+    #[tokio::test]
+    async fn onboard_refuses_existing_user() {
+        let (state, _tmp) = totp_test_env().await;
+        let service = onboard_service(state);
+        // "alice" is the fixture user — onboarding that name must refuse.
+        let (status, _body) =
+            post_onboard(&service, &serde_json::json!({ "username": "alice" })).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    /// Rule 1 happy path: a brand-new user is provisioned by `onboard` and
+    /// finished by the SHARED `onboard/verify` with a valid TOTP code, ending
+    /// in an active TOTP + a session — the symmetric analog of
+    /// `verify_with_token_and_code_activates_and_issues_session`.
+    #[tokio::test]
+    async fn onboard_new_user_with_totp_and_finish() {
+        let (state, _tmp) = totp_test_env().await;
+        let service = onboard_service(state.clone());
+
+        // START: provision the user + mint its TOTP, cache the secret one-shot.
+        let (status, body) =
+            post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = body["data"]["token"].as_str().expect("token").to_string();
+
+        // Peek (do not consume) the cached secret so the finish still finds it;
+        // confirm the current step the same way the handler does.
+        let secret = TOTP_ONBOARD_CACHE
+            .get(&format!("{DOMAIN}:{token}"))
+            .await
+            .expect("cached secret");
+        let totp = TOTP::new(
+            Algorithm::SHA1,
+            6,
+            1,
+            30,
+            Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
+            Some(DOMAIN.to_string()),
+            "newbie".to_string(),
+        )
+        .expect("build totp");
+        let code = totp.generate_current().unwrap_or_default();
+
+        // SHARED FINISH: confirm the code, activate the TOTP, issue the session.
+        let (status, body) = post_onboard_verify(
+            &service,
+            &serde_json::json!({ "factor": "totp", "username": "newbie", "token": token, "code": code }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let jwt = body["data"].as_str().expect("session jwt");
+        assert!(!jwt.is_empty());
+
+        // The user was provisioned with an active TOTP.
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        assert!(tenant.user("newbie").await.is_ok());
+        assert!(
+            tenant.active_totp("newbie", "newbie", DOMAIN).await.is_ok(),
+            "finish_onboard activates the new user's TOTP"
+        );
     }
 
     #[tokio::test]
