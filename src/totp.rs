@@ -557,7 +557,7 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // (not persisted) until `finish_onboard` provisions the user.
             let secret = Secret::generate_secret().to_string();
             let token = uuid::Uuid::new_v4().to_string();
-            match TOTP::new(
+            if let Ok(totp_obj) = TOTP::new(
                 Algorithm::SHA1,
                 6,
                 1,
@@ -565,27 +565,24 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
                 Some(domain.clone()),
                 body.username.clone(),
-            ) {
-                Ok(totp_obj) => {
-                    if let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url()) {
-                        TOTP_ONBOARD_CACHE
-                            .insert(format!("{}:{}", domain, token), secret)
-                            .await
-                            .ok();
-                        let data = EnrollTotpResponse {
-                            user: body.username.clone(),
-                            name: body.username.clone(),
-                            qr,
-                            uri,
-                            domain,
-                            token,
-                        };
-                        res.status_code(StatusCode::OK);
-                        res.render(Json(ApiResponse::ok(data)));
-                        return;
-                    }
-                }
-                Err(_) => {}
+            )
+            && let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url())
+            {
+                TOTP_ONBOARD_CACHE
+                    .insert(format!("{}:{}", domain, token), secret)
+                    .await
+                    .ok();
+                let data = EnrollTotpResponse {
+                    user: body.username.clone(),
+                    name: body.username.clone(),
+                    qr,
+                    uri,
+                    domain,
+                    token,
+                };
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(data)));
+                return;
             }
         }
     }
