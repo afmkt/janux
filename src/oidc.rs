@@ -749,12 +749,13 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     // this tenant has configured, and where their request/verify endpoints
     // live. Origin-relative URLs; presence means enabled. The `identifier`
     // field tells a login page which extra input the factor needs (null =
-    // username-only); `can_signup` tells it whether the factor can create a
-    // new account. Every factor can: email/otp/social onboard through their own
-    // request/verify, and passkey/totp onboard through a per-factor `onboard`
-    // start plus the shared `onboard/verify` (create-or-refuse, no session — a
-    // brand-new user has none yet). `request`/`onboard`/`verify` are origin-
-    // relative; `onboard` is present only for factors that onboard.
+    // username-only). `request`/`onboard`/`verify` are origin-relative;
+    // `onboard` is present only for factors that can also create an account —
+    // a new user runs `passkey/onboard` or `totp/onboard` (create-or-refuse,
+    // no session) then the shared `onboard/verify`. The login page's "sign up
+    // or in" vs "sign in only" split is a frontend concern: it decides the
+    // section from the factors it knows (email/otp/social create accounts;
+    // passkey/totp are per-account step-ups), not from a backend flag.
     // `acr_values_supported` carries the same factor-name vocabulary tokens
     // emit in `acr` (G-94): a token's `acr` is the strongest factor achieved
     // (see `db::acr_value`), so the list must cover every value a token can
@@ -778,7 +779,6 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                         "request": "/api/v1/auth/email/request",
                         "verify": "/api/v1/auth/email/verify",
                         "identifier": "email",
-                        "can_signup": true,
                     }),
                 );
             }
@@ -791,7 +791,6 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                         "request": "/api/v1/auth/otp/request",
                         "verify": "/api/v1/auth/otp/verify",
                         "identifier": "mobile",
-                        "can_signup": true,
                     }),
                 );
             }
@@ -810,7 +809,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                 acr_values.push("social".into());
                 factors.insert(
                     "social".into(),
-                    serde_json::json!({ "enabled": true, "can_signup": true, "providers": providers }),
+                    serde_json::json!({ "enabled": true, "providers": providers }),
                 );
             }
         }
@@ -824,14 +823,14 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                 "onboard": "/api/v1/auth/passkey/onboard",
                 "verify": "/api/v1/auth/passkey/verify",
                 "identifier": null,
-                "can_signup": true,
             }),
         );
         // TOTP is advertised on every provisioned tenant: any user who enrolled
         // a TOTP can sign in with it (the 6-digit code is generated client-side,
         // so there is no request step — the login page needs only `verify`). It
-        // now onboards too: a new user runs `totp/onboard` (create-or-refuse) then
-        // the shared `onboard/verify`, so `can_signup` is true.
+        // can also create an account (a new user runs `totp/onboard`,
+        // create-or-refuse, then the shared `onboard/verify`); the login page
+        // offers it for sign-in, decided frontend-side.
         factors.insert(
             "totp".into(),
             serde_json::json!({
@@ -839,7 +838,6 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                 "onboard": "/api/v1/auth/totp/onboard",
                 "verify": "/api/v1/auth/totp/verify",
                 "identifier": null,
-                "can_signup": true,
             }),
         );
     }

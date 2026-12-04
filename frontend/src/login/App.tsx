@@ -20,7 +20,6 @@ import {
   routeAfterAuth,
   sessionJwt,
   type Discovery,
-  type FactorInfo,
 } from './api'
 import { passkeyCeremony } from './webauthn'
 
@@ -167,18 +166,15 @@ function App() {
   const totpFactor = factors.totp
   const socialFactor = factors.social
   const socialProviders = socialFactor?.providers ?? []
-  // The login page splits factors by the discovery `can_signup` flag: those that
-  // can create a new account ("sign up or in") vs those that only sign an
-  // existing account in ("sign in only"). email/otp/social are true; passkey and
-  // totp are false — they are session-gated step-ups, not onboarding factors.
-  const isSignUp = (f: FactorInfo | undefined) => f?.can_signup === true
+  // The login page splits factors into two sections, decided here (a frontend
+  // concern, not a backend flag): "sign up or in" for factors that can create a
+  // new account (email/otp/social) and "sign in only" for per-account,
+  // session-gated step-ups (passkey/totp).
   const showSignUp =
-    isSignUp(emailFactor) ||
-    isSignUp(otpFactor) ||
-    (isSignUp(socialFactor) && socialProviders.length > 0)
-  const showSignInOnly =
-    (passkeyFactor != null && !isSignUp(passkeyFactor)) ||
-    (totpFactor != null && !isSignUp(totpFactor))
+    Boolean(emailFactor) ||
+    Boolean(otpFactor) ||
+    Boolean(socialFactor && socialProviders.length > 0)
+  const showSignInOnly = Boolean(passkeyFactor) || Boolean(totpFactor)
 
   const requireUsername = (): boolean => {
     if (!username.trim()) {
