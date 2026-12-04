@@ -364,6 +364,13 @@ export type OpenapiOtpReqRequest = {
     name: string;
 };
 
+/**
+ * Body for `passkey/onboard`: the new user's login name.
+ */
+export type OpenapiPasskeyOnboardPasskeyRequest = {
+    username: string;
+};
+
 export type OpenapiPasskeyPasskeyRequest = string;
 
 /**
@@ -518,6 +525,13 @@ export type OpenapiTotpEnrollTotpResponse = {
     token: string;
     uri: string;
     user: string;
+};
+
+/**
+ * Body for `totp/onboard`: the new user's login name.
+ */
+export type OpenapiTotpOnboardTotpRequest = {
+    username: string;
 };
 
 export type OpenapiTotpRemoveTotpRequest = {
@@ -778,6 +792,37 @@ export type OpenapiUtilsPage_openapiTotpTotpEntry_ = {
     limit: number;
     next_offset?: number | null;
     offset: number;
+};
+
+export type OpenapiVerifyOnboardVerifyRequest = {
+    /**
+     * TOTP only: the 6-digit code the user entered from the scanned QR.
+     */
+    code?: string | null;
+    /**
+     * Optional cookie name to drop the minted session into.
+     */
+    cookie?: string | null;
+    /**
+     * Passkey only: the WebAuthn credential JSON from the browser ceremony.
+     */
+    credential?: unknown;
+    /**
+     * Which factor this ceremony is: `"passkey"` or `"totp"`.
+     */
+    factor: string;
+    /**
+     * Requested session lifetime in seconds (G-90), clamped to 15 minutes.
+     */
+    lifetime?: number | null;
+    /**
+     * Per-flow handle returned by the factor's `.../onboard` start.
+     */
+    token: string;
+    /**
+     * The new user's login name.
+     */
+    username: string;
 };
 
 /**
@@ -2644,6 +2689,39 @@ export type OpenapiVerifyLogoutResponses = {
 
 export type OpenapiVerifyLogoutResponse = OpenapiVerifyLogoutResponses[keyof OpenapiVerifyLogoutResponses];
 
+export type OpenapiVerifyOnboardVerifyData = {
+    body: OpenapiVerifyOnboardVerifyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/onboard/verify';
+};
+
+export type OpenapiVerifyOnboardVerifyErrors = {
+    /**
+     * Unknown factor or bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Verification failed or expired
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * User already exists
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiVerifyOnboardVerifyError = OpenapiVerifyOnboardVerifyErrors[keyof OpenapiVerifyOnboardVerifyErrors];
+
+export type OpenapiVerifyOnboardVerifyResponses = {
+    /**
+     * Onboarded, session minted
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiVerifyOnboardVerifyResponse = OpenapiVerifyOnboardVerifyResponses[keyof OpenapiVerifyOnboardVerifyResponses];
+
 export type OpenapiOtpAddData = {
     body: OpenapiOtpMobileAddRequest;
     path?: never;
@@ -2772,6 +2850,39 @@ export type OpenapiOtpVerifyResponses = {
 };
 
 export type OpenapiOtpVerifyResponse = OpenapiOtpVerifyResponses[keyof OpenapiOtpVerifyResponses];
+
+export type OpenapiPasskeyOnboardData = {
+    body: OpenapiPasskeyOnboardPasskeyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkey/onboard';
+};
+
+export type OpenapiPasskeyOnboardErrors = {
+    /**
+     * Empty username or bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No tenant found
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * User already exists; sign in to register a passkey
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiPasskeyOnboardError = OpenapiPasskeyOnboardErrors[keyof OpenapiPasskeyOnboardErrors];
+
+export type OpenapiPasskeyOnboardResponses = {
+    /**
+     * Registration started
+     */
+    200: OpenapiPasskeyPasskeyResponse;
+};
+
+export type OpenapiPasskeyOnboardResponse = OpenapiPasskeyOnboardResponses[keyof OpenapiPasskeyOnboardResponses];
 
 export type OpenapiPasskeyRemoveData = {
     body?: never;
@@ -3047,6 +3158,35 @@ export type OpenapiTotpEnrollResponses = {
 };
 
 export type OpenapiTotpEnrollResponse = OpenapiTotpEnrollResponses[keyof OpenapiTotpEnrollResponses];
+
+export type OpenapiTotpOnboardData = {
+    body: OpenapiTotpOnboardTotpRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/totp/onboard';
+};
+
+export type OpenapiTotpOnboardErrors = {
+    /**
+     * Failed
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * User already exists; sign in to enroll a TOTP
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiTotpOnboardError = OpenapiTotpOnboardErrors[keyof OpenapiTotpOnboardErrors];
+
+export type OpenapiTotpOnboardResponses = {
+    /**
+     * Enrollment started
+     */
+    200: OpenapiTotpEnrollTotpResponse;
+};
+
+export type OpenapiTotpOnboardResponse = OpenapiTotpOnboardResponses[keyof OpenapiTotpOnboardResponses];
 
 export type OpenapiTotpVerifyData = {
     body: OpenapiTotpVerifyTotpRequest;
