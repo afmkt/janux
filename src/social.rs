@@ -1670,7 +1670,7 @@ mod tests {
         let query = req.uri().query().unwrap_or("");
         let has_redirect_uri = query
             .split('&')
-            .any(|pair| pair.split_once('=').map_or(false, |(k, _)| k == "redirect_uri"));
+            .any(|pair| pair.split_once('=').is_some_and(|(k, _)| k == "redirect_uri"));
         if !has_redirect_uri {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(serde_json::json!({ "error": "redirect_uri required" })));
