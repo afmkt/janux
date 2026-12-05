@@ -3,10 +3,12 @@ import {
   Badge,
   Button,
   Group,
+  MultiSelect,
   PasswordInput,
   Select,
   Stack,
   Table,
+  TagsInput,
   Text,
   TextInput,
   Title,
@@ -19,6 +21,16 @@ import {
 } from '../../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useCrud } from '../common'
+
+// Grant types the token endpoint implements at all (mirrors discovery
+// `grant_types_supported`). The chosen set is space-joined on submit to match
+// the whitespace-split convention the store expects.
+const GRANT_TYPE_OPTIONS = [
+  { value: 'authorization_code', label: 'authorization_code' },
+  { value: 'refresh_token', label: 'refresh_token' },
+  { value: 'client_credentials', label: 'client_credentials' },
+  { value: 'urn:ietf:params:oauth:grant-type:device_code', label: 'device_code' },
+]
 
 interface ClientRow {
   id: string
@@ -38,10 +50,9 @@ function ClientsTab() {
   const [clientId, setClientId] = useState('')
   const [secret, setSecret] = useState('')
   const [redirectUris, setRedirectUris] = useState('')
-  const [grantTypes, setGrantTypes] = useState('authorization_code refresh_token')
-  const [responseTypes, setResponseTypes] = useState('code')
+  const [grantTypes, setGrantTypes] = useState<string[]>(['authorization_code', 'refresh_token'])
   const [authMethod, setAuthMethod] = useState('client_secret_post')
-  const [scopes, setScopes] = useState('openid email profile')
+  const [scopes, setScopes] = useState<string[]>(['openid', 'email', 'profile'])
      // G-163: extended OIDC metadata (client_name / back-channel logout /
      // post-logout redirect URIs) had no UI; the oauth2client/meta endpoint
      // was admin-API-only. The client list does not carry these back, so the
@@ -51,6 +62,14 @@ function ClientsTab() {
   const [metaLogoutUri, setMetaLogoutUri] = useState('')
   const [metaPostLogoutUris, setMetaPostLogoutUris] = useState('')
 
+  // Existing scopes already registered on the loaded clients — offered as
+  // dropdown suggestions; the operator may also type a new scope (TagsInput
+  // accepts the typed value on submit/blur). The stored value is space-joined
+  // to match the whitespace-split convention the store expects.
+  const scopeOptions = Array.from(
+    new Set(clients.flatMap((c) => c.scope.split(/\s+/).filter(Boolean))),
+  )
+
   const create = async () => {
     if (!clientId.trim() || !secret.trim()) return
     const { ok } = await run(() =>
@@ -59,10 +78,12 @@ function ClientsTab() {
           client_id: clientId.trim(),
           secret: secret.trim(),
           redirect_uris: redirectUris.trim(),
-          grant_types: grantTypes.trim(),
-          response_types: responseTypes.trim(),
+          grant_types: grantTypes.join(' '),
+          // Only the `code` response type is implemented server-side, so it is
+          // pinned here rather than surfaced as a one-option picker.
+          response_types: 'code',
           token_endpoint_auth_method: authMethod,
-          default_scopes: scopes.trim(),
+          default_scopes: scopes.join(' '),
           },
            }),
           )
@@ -115,30 +136,33 @@ function ClientsTab() {
           label="Client ID"
           value={clientId}
           onChange={(e) => setClientId(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
              />
            <PasswordInput
           label="Secret"
           value={secret}
           onChange={(e) => setSecret(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
              />
            <TextInput
           label="Redirect URIs (space-separated)"
           value={redirectUris}
           onChange={(e) => setRedirectUris(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
              />
-           <TextInput
+          </Group>
+          <Group align="flex-end">
+           <MultiSelect
           label="Grant types"
+          data={GRANT_TYPE_OPTIONS}
           value={grantTypes}
-          onChange={(e) => setGrantTypes(e.currentTarget.value)}
-          disabled={busy}
-             />
-           <TextInput
-          label="Response types"
-          value={responseTypes}
-          onChange={(e) => setResponseTypes(e.currentTarget.value)}
+          onChange={(v) => setGrantTypes(v ?? [])}
+          clearable
+          placeholder="Select grant types"
+          className="field-grow-180"
           disabled={busy}
              />
            <Select
@@ -146,12 +170,17 @@ function ClientsTab() {
           data={['client_secret_post', 'client_secret_basic', 'none']}
           value={authMethod}
           onChange={(v) => setAuthMethod(v ?? 'client_secret_post')}
+          className="field-grow-180"
           disabled={busy}
              />
-           <TextInput
+           <TagsInput
           label="Default scopes"
           value={scopes}
-          onChange={(e) => setScopes(e.currentTarget.value)}
+          onChange={setScopes}
+          data={scopeOptions}
+          clearable
+          placeholder="Add a scope"
+          className="field-grow-180"
           disabled={busy}
              />
            <Button onClick={create} loading={busy}>

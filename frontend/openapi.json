@@ -268,6 +268,29 @@
         ],
         "type": "object"
       },
+      "openapi.config.ProviderPreset": {
+        "description": "One preset IdP surfaced in the admin \"Social providers\" tab's Issuer-URL\npicker: a friendly `name` plus its OIDC discovery URL. The operator adds\ntenant-specific IdPs (Auth0 / Okta / Keycloak) here in `janux.toml`; only\ntenant-independent issuers (e.g. Google, Microsoft) are pre-seeded.",
+        "properties": {
+          "docs": {
+            "description": "Optional link to the IdP's app-creation docs, shown alongside the preset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "issuer_url"
+        ],
+        "type": "object"
+      },
       "openapi.db.HttpMethod": {
         "enum": [
           "GET",
@@ -1433,6 +1456,24 @@
           "data": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.config.ProviderPreset>>": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.config.ProviderPreset"
             },
             "type": "array"
           },
@@ -3770,6 +3811,34 @@
           }
         },
         "summary": "List all external IdPs"
+      }
+    },
+    "/api/v1/admin/provider/presets": {
+      "get": {
+        "operationId": "openapi.social.social_presets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.config.ProviderPreset>>"
+                }
+              }
+            },
+            "description": "Preset IdPs"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "List social provider presets (issuer-URL picker data)"
       }
     },
     "/api/v1/admin/role/create": {

@@ -1491,6 +1491,26 @@ pub async fn all_providers(req: &mut Request, depot: &mut Depot, res: &mut Respo
     res.render(Json(err))
 }
 
+#[endpoint(
+    summary = "List social provider presets (issuer-URL picker data)",
+    responses(
+        (status_code = 200, description = "Preset IdPs", body = ApiResponse<Vec<crate::config::ProviderPreset>>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+    )
+)]
+pub async fn social_presets(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("");
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    let presets = crate::config::SocialDTO::load(&mut tenant).await;
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(presets)));
+}
+
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemoveProvider {
     pub name: String,

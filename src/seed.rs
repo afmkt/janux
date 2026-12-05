@@ -1,6 +1,7 @@
 use crate::config::OTPDTO;
 use crate::config::ResendDTO;
 use crate::config::SmtpRelayDTO;
+use crate::config::SocialDTO;
 use crate::config::ZonemailDTO;
 use crate::db::Storage;
 use crate::domain::DomainDTO;
@@ -34,6 +35,9 @@ pub struct TenantDTO {
     #[serde(default)]
     mail_backend: Option<String>,
     alisms: OTPDTO,
+    /// Preset IdPs for the admin "Social providers" Issuer-URL picker.
+    #[serde(default)]
+    social: Option<SocialDTO>,
 }
 
 impl TenantDTO {
@@ -103,6 +107,9 @@ impl TenantDTO {
                 .await?;
         }
         self.alisms.save(&mut tenant).await?;
+        if let Some(social) = &self.social {
+            social.save(&mut tenant).await?;
+        }
         Ok(())
     }
 }

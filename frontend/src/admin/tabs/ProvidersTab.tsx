@@ -1,12 +1,15 @@
-import { useState } from 'react'
-import { Button, Group, PasswordInput, Stack, Table, TextInput } from '@mantine/core'
+import { useCallback, useState } from 'react'
+import { Autocomplete, Button, Code, Group, PasswordInput, Stack, Table, Text, TextInput } from '@mantine/core'
 import {
   openapiSocialAddProvider,
   openapiSocialAllProviders,
   openapiSocialRemoveProvider,
+  openapiSocialSocialPresets,
+  type OpenapiConfigProviderPreset,
 } from '../../api'
+import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useCrud } from '../common'
+import { useApi, useCrud, useMount } from '../common'
 
 interface ProviderRow {
   id: string
@@ -19,12 +22,53 @@ interface ProviderRow {
 function ProvidersTab() {
   const { items: providers, error, busy, run, load } = useCrud<ProviderRow>((query) =>
     openapiSocialAllProviders({ query }),
-      )
+  )
   const [name, setName] = useState('')
   const [issuerUrl, setIssuerUrl] = useState('')
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
   const [redirectUri, setRedirectUri] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  // Preset issuers the operator can pick from, seeded via janux.toml
+  // `[seed.social]`; a tenant with none shows free text only.
+  const { run: runPresets, error: presetError } = useApi()
+  const [presets, setPresets] = useState<OpenapiConfigProviderPreset[]>([])
+  const loadPresets = useCallback(async () => {
+    const { ok, data } = await runPresets(() => openapiSocialSocialPresets())
+    if (!ok) return
+    setPresets(envelope<OpenapiConfigProviderPreset[]>(data).data ?? [])
+  }, [runPresets])
+  useMount(loadPresets)
+
+  // Dedupe by issuer_url: Mantine requires unique option values, and a repeated
+  // issuer in the operator's config would otherwise throw at render.
+  const presetOptions = presets
+    .filter((p, i) => i === presets.findIndex((q) => q.issuer_url === p.issuer_url))
+    .map((p) => ({ value: p.issuer_url, label: p.name }))
+
+  // The social callback path embeds the provider id (`social/{id}/verify`), so
+  // the URL is per-provider: it is concrete only once a name is entered, then it
+  // tracks the typed name live. The host is this admin page's origin — one of
+  // the tenant's domains — because the upstream IdP validates redirect_uri
+  // against the value registered there. No name yet means no URL to show.
+  const suggestedRedirect = name.trim()
+    ? `${window.location.origin}/api/v1/auth/social/${name.trim()}/verify`
+    : null
+
+  // The operator pastes this into the upstream IdP's dashboard, so it's a
+  // copyable chip. The async clipboard API needs a secure context (https or
+  // localhost); on failure the value stays visible in the chip for manual copy.
+  const copySuggested = async () => {
+    if (!suggestedRedirect) return
+    try {
+      await navigator.clipboard.writeText(suggestedRedirect)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // non-secure context: the chip still shows the URL for manual selection
+    }
+  }
 
   const create = async () => {
     if (!name.trim() || !issuerUrl.trim() || !clientId.trim() || !clientSecret.trim() || !redirectUri.trim()) return
@@ -36,9 +80,9 @@ function ProvidersTab() {
           client_id: clientId.trim(),
           client_secret: clientSecret.trim(),
           redirect_uri: redirectUri.trim(),
-           },
-            }),
-            )
+        },
+      }),
+    )
     if (!ok) return
     setName('')
     setIssuerUrl('')
@@ -46,89 +90,120 @@ function ProvidersTab() {
     setClientSecret('')
     setRedirectUri('')
     void load()
-          }
+  }
 
   const remove = async (n: string) => {
     if (!window.confirm(`Remove social provider "${n}"?`)) return
     const { ok } = await run(() => openapiSocialRemoveProvider({ body: { name: n } }))
     if (!ok) return
     void load()
-           }
+  }
 
   return (
-          <Stack gap="md">
-           <ErrorAlert error={error} />
-           <Group align="flex-end">
-              <TextInput
+    <Stack gap="md">
+      <ErrorAlert error={error || presetError} />
+      <Group align="flex-end">
+        <TextInput
           label="Name"
-          placeholder="github"
+          placeholder="Provider name"
           value={name}
           onChange={(e) => setName(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
-               />
-              <TextInput
+        />
+        <Autocomplete
           label="Issuer URL"
-          placeholder="https://..."
+          placeholder="Pick a preset or type an OIDC discovery URL"
+          description="Pick a known issuer, or type any that publishes /.well-known/openid-configuration"
+          data={presetOptions}
           value={issuerUrl}
-          onChange={(e) => setIssuerUrl(e.currentTarget.value)}
+          onChange={(v) => setIssuerUrl(v)}
+          clearable
+          onClear={() => setIssuerUrl('')}
+          className="field-grow-180"
           disabled={busy}
-               />
-              <TextInput
+        />
+      </Group>
+      <Group align="flex-end">
+        <TextInput
           label="Client ID"
           value={clientId}
           onChange={(e) => setClientId(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
-               />
-              <PasswordInput
+        />
+        <PasswordInput
           label="Client secret"
           value={clientSecret}
           onChange={(e) => setClientSecret(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
-               />
-              <TextInput
+        />
+        <TextInput
           label="Redirect URI"
           placeholder="https://auth.example.com/api/v1/auth/social/github/verify"
           description="janux's callback the IdP must redirect to; host must be one of this tenant's domains"
           value={redirectUri}
           onChange={(e) => setRedirectUri(e.currentTarget.value)}
+          className="field-grow-180"
           disabled={busy}
-               />
-              <Button onClick={create} loading={busy}>
+        />
+        <Button onClick={create} loading={busy}>
           Create
-           </Button>
-            </Group>
-            <Table>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Provider</Table.Th>
-                  <Table.Th>Issuer</Table.Th>
-                  <Table.Th>Redirect</Table.Th>
-                  <Table.Th>Actions</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {providers.map((p) => (
-                  <Table.Tr key={p.id}>
-                    <Table.Td>{p.id}</Table.Td>
-                    <Table.Td>{p.issuer_url}</Table.Td>
-                    <Table.Td>{p.redirect_uri}</Table.Td>
-                    <Table.Td>
-                      <Button
-              size="xs"
-              color="red"
-              variant="default"
-              disabled={busy}
-              onClick={() => remove(p.id)}
-               >
-                    Delete
-                    </Button>
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Stack>
-          )
+        </Button>
+      </Group>
+      {suggestedRedirect ? (
+        <Group align="center" gap="xs" wrap="wrap">
+          <Code block className="url-suggest">
+            {suggestedRedirect}
+          </Code>
+          <Button
+            size="xs"
+            variant="subtle"
+            onClick={copySuggested}
+            disabled={busy}
+          >
+            {copied ? 'Copied' : 'Copy URL'}
+          </Button>
+        </Group>
+      ) : (
+        <Text size="xs" c="dimmed">
+          Enter a name to generate the redirect URI — it embeds the provider
+          name in the callback path, so it can't be shown until one is entered.
+        </Text>
+      )}
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Provider</Table.Th>
+            <Table.Th>Issuer</Table.Th>
+            <Table.Th>Redirect</Table.Th>
+            <Table.Th>Actions</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {providers.map((p) => (
+            <Table.Tr key={p.id}>
+              <Table.Td>{p.id}</Table.Td>
+              <Table.Td>{p.issuer_url}</Table.Td>
+              <Table.Td>{p.redirect_uri}</Table.Td>
+              <Table.Td>
+                <Button
+                  size="xs"
+                  color="red"
+                  variant="default"
+                  disabled={busy}
+                  onClick={() => remove(p.id)}
+                >
+                  Delete
+                </Button>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Stack>
+  )
 }
 
 export default ProvidersTab

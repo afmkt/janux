@@ -219,3 +219,21 @@ template_code = "unused"
 sign_name = "Example"
 region_id = "cn-shanghai"
 endpoint = "dysmsapi.aliyuncs.com"
+
+# ── Social login presets ──────────────────────────────────────────────────────
+# Preset IdPs the admin "Social providers" tab offers in its Issuer-URL picker,
+# so an operator picks a known issuer instead of typing it. Only tenant-
+# independent issuers are pre-seeded; tenant-specific IdPs (Auth0 / Okta /
+# Keycloak) are added below with their own issuer URL (or typed at runtime in
+# the picker). The issuer must publish /.well-known/openid-configuration —
+# janux discovers the authorize/token/JWKS endpoints from it, so OAuth-only
+# providers (e.g. GitHub) are not valid here.
+[seed.social]
+presets = [
+  { name = "Google", issuer_url = "https://accounts.google.com" },
+  { name = "Microsoft", issuer_url = "https://login.microsoftonline.com/common/v2.0" },
+  # Tenant-specific IdPs — uncomment and set your own issuer URL:
+  # { name = "Auth0", issuer_url = "https://my-tenant.auth0.com", docs = "https://auth0.com/docs" },
+  # { name = "Okta", issuer_url = "https://my-org.okta.com", docs = "https://developer.okta.com/docs" },
+  # { name = "Keycloak", issuer_url = "https://keycloak.example.com/realms/my-realm" },
+]

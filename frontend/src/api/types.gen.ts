@@ -165,6 +165,21 @@ export type OpenapiApikeyRevokeApiKeyRequest = {
     id: string;
 };
 
+/**
+ * One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
+ * picker: a friendly `name` plus its OIDC discovery URL. The operator adds
+ * tenant-specific IdPs (Auth0 / Okta / Keycloak) here in `janux.toml`; only
+ * tenant-independent issuers (e.g. Google, Microsoft) are pre-seeded.
+ */
+export type OpenapiConfigProviderPreset = {
+    /**
+     * Optional link to the IdP's app-creation docs, shown alongside the preset.
+     */
+    docs?: string | null;
+    issuer_url: string;
+    name: string;
+};
+
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';
 
 export type OpenapiEmailAllEmailRequest = {
@@ -629,6 +644,11 @@ export type OpenapiUtilsApiResponse_String_ = {
 
 export type OpenapiUtilsApiResponse_allocVecVec_String__ = {
     data: Array<string>;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__ = {
+    data: Array<OpenapiConfigProviderPreset>;
     ok: boolean;
 };
 
@@ -1898,6 +1918,31 @@ export type OpenapiSocialAllProvidersResponses = {
 };
 
 export type OpenapiSocialAllProvidersResponse = OpenapiSocialAllProvidersResponses[keyof OpenapiSocialAllProvidersResponses];
+
+export type OpenapiSocialSocialPresetsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provider/presets';
+};
+
+export type OpenapiSocialSocialPresetsErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialSocialPresetsError = OpenapiSocialSocialPresetsErrors[keyof OpenapiSocialSocialPresetsErrors];
+
+export type OpenapiSocialSocialPresetsResponses = {
+    /**
+     * Preset IdPs
+     */
+    200: OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__;
+};
+
+export type OpenapiSocialSocialPresetsResponse = OpenapiSocialSocialPresetsResponses[keyof OpenapiSocialSocialPresetsResponses];
 
 export type OpenapiRoleAddRoleData = {
     body: OpenapiRoleAddRole;

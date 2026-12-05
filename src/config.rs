@@ -1,8 +1,9 @@
 use crate::db::Tenant;
 use crate::utils::{ApiProblem, ApiResponse};
 use anyhow::Result;
+use salvo::oapi::ToSchema;
 use salvo::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Config {
     #[key]
@@ -543,6 +544,51 @@ impl SmtpRelayDTO {
                 .config_set(SMTP_INSECURE, serde_json::json!(&self.insecure))
                 .await?;
         }
+        Ok(())
+    }
+}
+
+/// One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
+/// picker: a friendly `name` plus its OIDC discovery URL. The operator adds
+/// tenant-specific IdPs (Auth0 / Okta / Keycloak) here in `janux.toml`; only
+/// tenant-independent issuers (e.g. Google, Microsoft) are pre-seeded.
+#[derive(Debug, Deserialize, Serialize, Clone, ToSchema)]
+pub struct ProviderPreset {
+    pub name: String,
+    pub issuer_url: String,
+    /// Optional link to the IdP's app-creation docs, shown alongside the preset.
+    #[serde(default)]
+    pub docs: Option<String>,
+}
+
+/// The `social` seed section: the preset IdPs the admin "Social providers"
+/// Issuer-URL picker offers, so an operator picks a known issuer instead of
+/// typing it. Stored as one JSON array under `social.presets`; read-only from
+/// the UI (edited via `janux.toml`). Empty = no presets, the picker shows free
+/// text only.
+#[derive(Debug, Deserialize, Clone)]
+pub struct SocialDTO {
+    #[serde(default)]
+    pub presets: Vec<ProviderPreset>,
+}
+
+const SOCIAL_PRESETS: &str = "social.presets";
+
+impl SocialDTO {
+    /// Load the preset list; a missing or malformed key reads as an empty list
+    /// (the pre-feature default — the picker falls back to free text).
+    pub async fn load(tenant: &mut Tenant) -> Vec<ProviderPreset> {
+        tenant
+            .config_get(SOCIAL_PRESETS)
+            .await
+            .and_then(|v| serde_json::from_value::<Vec<ProviderPreset>>(v).ok())
+            .unwrap_or_default()
+    }
+
+    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
+        tenant
+            .config_set(SOCIAL_PRESETS, serde_json::json!(&self.presets))
+            .await?;
         Ok(())
     }
 }

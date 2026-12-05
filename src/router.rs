@@ -503,6 +503,13 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::social::remove_provider),
                 )
+                // social provider issuer presets (admin-gated read; edited via janux.toml)
+                .push(
+                    Router::with_path("provider/presets")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::social::social_presets),
+                )
                 // policy
                 .push(
                     Router::with_path("policy/list")
