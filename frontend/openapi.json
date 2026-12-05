@@ -1071,13 +1071,18 @@
           },
           "name": {
             "type": "string"
+          },
+          "redirect_uri": {
+            "description": "The callback the upstream IdP must redirect back to (janux's own\n`social/{name}/verify`). Must be an absolute http(s) URL whose host is\none of this tenant's domains; the upstream IdP validates it, so it is\nregistered once and stored — never derived per request.",
+            "type": "string"
           }
         },
         "required": [
           "name",
           "issuer_url",
           "client_id",
-          "client_secret"
+          "client_secret",
+          "redirect_uri"
         ],
         "type": "object"
       },
@@ -1093,6 +1098,10 @@
           "issuer_url": {
             "type": "string"
           },
+          "redirect_uri": {
+            "description": "Exposed so the admin can see / re-pin the registered callback; unlike\n`client_secret`, it is NOT write-only (it is public knowledge at the\nIdP) but must never be request-derived.",
+            "type": "string"
+          },
           "scopes": {
             "items": {
               "type": "string"
@@ -1104,6 +1113,7 @@
           "id",
           "client_id",
           "issuer_url",
+          "redirect_uri",
           "scopes"
         ],
         "type": "object"

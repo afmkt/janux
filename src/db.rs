@@ -656,6 +656,40 @@ async fn migrate_key_retired(path: &Path) {
     }
 }
 
+/// Add the `redirect_uri` column to `social_providers` for tenant DBs that
+/// predate it. `toasty::push_schema` never emits `ALTER TABLE`, so a provider
+/// row created before this field existed (and a legacy `social_providers` table)
+/// has no callback stored — the social-login authorize request would omit
+/// `redirect_uri` and every real IdP would reject it. Backfill with `''`
+/// (fail-closed: an empty callback makes the provider "misconfigured" until an
+/// admin re-pins it via `provider/create`). Tolerate the idempotent cases so a
+/// fresh DB (column already created by the model) and a re-migration are no-ops.
+async fn migrate_social_redirect_uri(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            "ALTER TABLE social_providers ADD COLUMN redirect_uri TEXT NOT NULL DEFAULT ''",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("duplicate column")
+            || msg.contains("already exists")
+            || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "social_providers `redirect_uri` column migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// API-key registry table creation for legacy tenant DBs.
 ///
 /// toasty's `push_schema` emits every `CREATE TABLE` in one atomic batch with
@@ -700,6 +734,7 @@ async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
     let path = PathBuf::from(dir).join("janux.db");
     migrate_email_verified(&path).await;
     migrate_key_retired(&path).await;
+    migrate_social_redirect_uri(&path).await;
     info!("create tenant {}", dir.display());
     // Retry on transient file-lock contention (a prior toasty/turbo
     // connection to the same file hasn't released its OS-level lock yet).
@@ -3229,7 +3264,13 @@ mod tests {
             let mut tenant = storage.tenant_by_id("rk").expect("tenant");
             tenant.key_create("rk.local", "key1").await.expect("key");
             tenant
-                .provider_create("prov", "cid", "provider-secret", "https://issuer.example")
+                .provider_create(
+                    "prov",
+                    "cid",
+                    "provider-secret",
+                    "https://issuer.example",
+                    "http://rk.local/api/v1/auth/social/prov/verify",
+                )
                 .await
                 .expect("provider");
             crate::config::ResendDTO {

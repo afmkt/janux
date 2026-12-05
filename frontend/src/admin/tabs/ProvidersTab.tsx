@@ -12,6 +12,7 @@ interface ProviderRow {
   id: string
   client_id: string
   issuer_url: string
+  redirect_uri: string
   scopes: string[]
 }
 
@@ -23,9 +24,10 @@ function ProvidersTab() {
   const [issuerUrl, setIssuerUrl] = useState('')
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
+  const [redirectUri, setRedirectUri] = useState('')
 
   const create = async () => {
-    if (!name.trim() || !issuerUrl.trim() || !clientId.trim() || !clientSecret.trim()) return
+    if (!name.trim() || !issuerUrl.trim() || !clientId.trim() || !clientSecret.trim() || !redirectUri.trim()) return
     const { ok } = await run(() =>
       openapiSocialAddProvider({
         body: {
@@ -33,6 +35,7 @@ function ProvidersTab() {
           issuer_url: issuerUrl.trim(),
           client_id: clientId.trim(),
           client_secret: clientSecret.trim(),
+          redirect_uri: redirectUri.trim(),
            },
             }),
             )
@@ -41,6 +44,7 @@ function ProvidersTab() {
     setIssuerUrl('')
     setClientId('')
     setClientSecret('')
+    setRedirectUri('')
     void load()
           }
 
@@ -81,6 +85,14 @@ function ProvidersTab() {
           onChange={(e) => setClientSecret(e.currentTarget.value)}
           disabled={busy}
                />
+              <TextInput
+          label="Redirect URI"
+          placeholder="https://auth.example.com/api/v1/auth/social/github/verify"
+          description="janux's callback the IdP must redirect to; host must be one of this tenant's domains"
+          value={redirectUri}
+          onChange={(e) => setRedirectUri(e.currentTarget.value)}
+          disabled={busy}
+               />
               <Button onClick={create} loading={busy}>
           Create
            </Button>
@@ -90,6 +102,7 @@ function ProvidersTab() {
                 <Table.Tr>
                   <Table.Th>Provider</Table.Th>
                   <Table.Th>Issuer</Table.Th>
+                  <Table.Th>Redirect</Table.Th>
                   <Table.Th>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -98,6 +111,7 @@ function ProvidersTab() {
                   <Table.Tr key={p.id}>
                     <Table.Td>{p.id}</Table.Td>
                     <Table.Td>{p.issuer_url}</Table.Td>
+                    <Table.Td>{p.redirect_uri}</Table.Td>
                     <Table.Td>
                       <Button
               size="xs"

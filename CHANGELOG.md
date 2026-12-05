@@ -107,3 +107,19 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
   content-hashed bundle — the trap that made a freshly built frontend appear
   unchanged. Hashed static assets get no `Cache-Control`, so the browser keeps
   caching them by their content-hash name.
+
+### Security
+- **Social login `redirect_uri` is now stored and pinned** (`src/social.rs`,
+  `src/db.rs`): the provider's callback was previously **omitted** from the
+  upstream authorize request — every real IdP (GitHub/Google/…) rejects an
+  authorize request without `redirect_uri`, so social login could not complete.
+  The callback is now a required, operator-pinned field on the provider row
+  (`SocialProvider.redirect_uri`, surfaced on the secret-redacted
+  `ProviderEntry` and required by `POST /api/v1/admin/provider/create`).
+  `request`/`link` send that stored value instead of deriving one per request
+  — a request-derived value would be exfiltrable through a trusted
+  `X-Forwarded-Host` and could not match the URI registered upstream.
+  `provider_create` fails closed: the callback must be an absolute http(s) URL
+  whose host is one of the tenant's own domains. A legacy row without the column
+  is backfilled to empty and fails closed ("misconfigured") until re-pinned;
+  `migrate_social_redirect_uri` adds the column on every tenant boot.

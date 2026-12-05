@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use crate::cache::EphemCache;
 
 use oauth2::reqwest::Client as HttpClient;
-use oauth2::{AuthorizationCode, CsrfToken};
+use oauth2::{AuthorizationCode, CsrfToken, RedirectUrl};
 
 /// H6: bounded-timeout client for IdP discovery/token/userinfo calls — a
 /// hung peer must not pin the caller (and the tenant write guard the
@@ -137,6 +137,17 @@ pub struct SocialProvider {
     pub client_id: String,
     pub client_secret: String,
     pub issuer_url: String,
+    /// The callback the upstream IdP must redirect the browser back to —
+    /// janux's own `social/{id}/verify` endpoint. A FIXED, operator-pinned
+    /// value (NOT derived from each request's Host/X-Forwarded-Host): the
+    /// upstream IdP validates the incoming `redirect_uri` against exactly the
+    /// URI registered in its dashboard, so a per-request value would either
+    /// be rejected by every real IdP or be exfiltrable through a forwarded
+    /// header. `#[serde(default)]` gives empty for legacy rows that predate
+    /// the column; such a provider is fail-closed ("misconfigured") until an
+    /// admin re-pins it.
+    #[serde(default)]
+    pub redirect_uri: String,
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
 }
@@ -158,6 +169,10 @@ pub struct ProviderEntry {
     pub id: String,
     pub client_id: String,
     pub issuer_url: String,
+    /// Exposed so the admin can see / re-pin the registered callback; unlike
+    /// `client_secret`, it is NOT write-only (it is public knowledge at the
+    /// IdP) but must never be request-derived.
+    pub redirect_uri: String,
     pub scopes: Vec<String>,
 }
 
@@ -167,6 +182,7 @@ impl From<&SocialProvider> for ProviderEntry {
             id: p.id.clone(),
             client_id: p.client_id.clone(),
             issuer_url: p.issuer_url.clone(),
+            redirect_uri: p.redirect_uri.clone(),
             scopes: p.scopes.clone(),
         }
     }
@@ -175,6 +191,9 @@ impl From<&SocialProvider> for ProviderEntry {
 pub struct SocialLoginEntry {
     pub scopes: Vec<String>,
     pub client: DiscoveredClient,
+    /// The provider's registered callback, threaded from the row so the
+    /// authorize request carries the SAME URI the IdP was registered with.
+    pub redirect_uri: String,
 }
 
 impl SocialProvider {
@@ -255,18 +274,65 @@ impl Tenant {
         client_id: &str,
         client_secret: &str,
         issuer_url: &str,
+        redirect_uri: &str,
     ) -> Result<SocialProvider> {
+        // The upstream IdP pins the callback URI, so it must be a fixed,
+        // operator-controlled value — never a request-derived one. Fail closed
+        // on a blank/relative/malformed value, and require its host to be one of
+        // the tenant's own domains so a callback can't point the IdP at a foreign
+        // host that would steal the auth code.
+        let redirect_uri = self.validate_provider_redirect_uri(redirect_uri).await?;
         let encrypted = encrypt_secret(client_secret)?;
         toasty::create!(SocialProvider {
             id,
             client_id,
             client_secret: encrypted,
             issuer_url,
+            redirect_uri,
             scopes: default_scopes(),
         })
         .exec(&mut self.database)
         .await
         .map_err(Into::into)
+    }
+
+    /// Fail-closed validation for a provider's callback URI: it must be an
+    /// absolute http(s) URL and its host must be one of the tenant's registered
+    /// domains. A foreign host would let the IdP hand the auth code to someone
+    /// else; an empty value means the provider predates the column and is not
+    /// usable yet.
+    async fn validate_provider_redirect_uri(
+        &mut self,
+        redirect_uri: &str,
+    ) -> Result<String> {
+        let trimmed = redirect_uri.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("redirect_uri is required for social login"));
+        }
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|e| anyhow!("redirect_uri is not a valid absolute URL: {e}"))?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(anyhow!(
+                "redirect_uri must use http or https (got '{scheme}')"
+            ));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| anyhow!("redirect_uri has no host"))?;
+        let domains = self.all_domains().await;
+        if !domains.iter().any(|d| d.id.eq_ignore_ascii_case(host)) {
+            let list: Vec<&str> = domains.iter().map(|d| d.id.as_str()).collect();
+            let names = if list.is_empty() {
+                "none registered".to_string()
+            } else {
+                list.join(", ")
+            };
+            return Err(anyhow!(
+                "redirect_uri host '{host}' is not one of this tenant's domains ({names})"
+            ));
+        }
+        Ok(trimmed.to_string())
     }
 
     pub async fn provider_delete(&mut self, id: &str) -> Result<()> {
@@ -469,6 +535,7 @@ pub async fn registry_from_providers(providers: &[SocialProvider]) -> SocialLogi
                 SocialLoginEntry {
                     scopes: p.scopes.clone(),
                     client,
+                    redirect_uri: p.redirect_uri.clone(),
                 },
             );
         }
@@ -485,9 +552,16 @@ impl SocialLoginRegistry {
     pub fn authorization_url(
         &self,
         provider_id: &str,
-        _app_base_url: &str,
     ) -> Option<(String, PkceCodeVerifier, CsrfToken, Nonce)> {
         let entry = self.entries.get(provider_id)?;
+
+        // The upstream IdP validates the incoming `redirect_uri` against exactly
+        // the URI registered in its dashboard, so we must pin the SAME value the
+        // admin registered — stored on the provider row — NOT a per-request
+        // derivation. An empty/malformed value (a legacy row that predates the
+        // column) means every real IdP would reject the request, so fail closed:
+        // return None and let the caller report "not found or misconfigured".
+        let redirect = RedirectUrl::new(entry.redirect_uri.clone()).ok()?;
 
         // Generate a fresh PKCE challenge/verifier pair.
         let (pkce_challenge, pkce_verifier_string) = PkceCodeChallenge::new_random_sha256();
@@ -499,7 +573,8 @@ impl SocialLoginRegistry {
             AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
             move || csrf.clone(),
             move || nonce.clone(),
-        );
+        )
+        .set_redirect_uri(std::borrow::Cow::Owned(redirect));
 
         // Add each scope individually — passing them comma-joined creates a single
         // composite scope that the IdP won't understand.
@@ -678,7 +753,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let registry = registry_from_providers(&providers).await;
 
     // 3. Generate auth URL + fresh PKCE challenge + nonce.
-    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id, "")
+    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id)
     {
         Some(tuple) => tuple,
         None => {
@@ -797,7 +872,7 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     drop(tenant);
     let registry = registry_from_providers(&providers).await;
 
-    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id, "")
+    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id)
     {
         Some(tuple) => tuple,
         None => {
@@ -1326,6 +1401,11 @@ pub struct AddProvider {
     pub issuer_url: String,
     pub client_id: String,
     pub client_secret: String,
+    /// The callback the upstream IdP must redirect back to (janux's own
+    /// `social/{name}/verify`). Must be an absolute http(s) URL whose host is
+    /// one of this tenant's domains; the upstream IdP validates it, so it is
+    /// registered once and stored — never derived per request.
+    pub redirect_uri: String,
 }
 
 #[endpoint(
@@ -1350,6 +1430,7 @@ pub async fn add_provider(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 &req_request.client_id,
                 &req_request.client_secret,
                 &req_request.issuer_url,
+                &req_request.redirect_uri,
             )
             .await
             .is_ok()
@@ -1514,7 +1595,13 @@ mod tests {
         {
             let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
             tenant
-                .provider_create("mockp", "client-1", "secret-1", issuer_url)
+                .provider_create(
+                    "mockp",
+                    "client-1",
+                    "secret-1",
+                    issuer_url,
+                    &format!("http://{domain}/api/v1/auth/social/mockp/verify"),
+                )
                 .await
                 .expect("provider");
         }
@@ -1552,12 +1639,33 @@ mod tests {
         res.render(Json(serde_json::json!({ "keys": [] })));
     }
 
+    /// STRICT mock IdP authorize endpoint: a real upstream (GitHub/Google/…)
+    /// validates the incoming `redirect_uri` against the value registered in its
+    /// dashboard, so an authorize request that OMITS `redirect_uri` is rejected
+    /// with 400. This is the in-test stand-in for "the gap can't regress": if
+    /// janux ever stopped pinning the provider's registered callback, the
+    /// round-trip below would 400 here.
+    #[handler]
+    async fn mock_authorize(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        let query = req.uri().query().unwrap_or("");
+        let has_redirect_uri = query
+            .split('&')
+            .any(|pair| pair.split_once('=').map_or(false, |(k, _)| k == "redirect_uri"));
+        if !has_redirect_uri {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(serde_json::json!({ "error": "redirect_uri required" })));
+            return;
+        }
+        res.render(Json(serde_json::json!({ "ok": true })));
+    }
+
     /// Spawn a real HTTP server serving the mock discovery document and
     /// return its issuer URL.
     async fn spawn_mock_issuer() -> String {
         let router = Router::new()
             .push(Router::with_path(".well-known/openid-configuration").get(mock_discovery))
-            .push(Router::with_path("jwks").get(mock_jwks));
+            .push(Router::with_path("jwks").get(mock_jwks))
+            .push(Router::with_path("authorize").get(mock_authorize));
         // Bind port 0 and read back the address actually assigned. The old
         // bind → drop → rebind sequence raced other tests for the freed
         // port, leaving this issuer dead on arrival.
@@ -1751,6 +1859,12 @@ mod tests {
             .to_string();
         // The browser is sent to the external IdP's authorization endpoint…
         assert!(location.starts_with(&format!("{}/authorize", issuer)));
+        // …and must carry the provider's REGISTERED callback (the value
+        // upstream validates), NOT a request-derived one.
+        assert!(
+            location.contains("redirect_uri="),
+            "authorize URL must carry the provider's redirect_uri: {location}"
+        );
         // …carrying only our opaque CSRF state.
         let csrf = url::Url::parse(&location)
             .expect("parse location")
@@ -1767,6 +1881,101 @@ mod tests {
         assert_eq!(session.oidc_client_id.as_deref(), Some("rp-1"));
         assert_eq!(session.oidc_state.as_deref(), Some("parked-1"));
         assert_eq!(session.redirect_uri.as_deref(), Some("https://app/after"));
+    }
+
+    /// `provider_create` fails closed on a callback that is empty, relative, or
+    /// points at a host that is not one of the tenant's own domains — a foreign
+    /// host would let the upstream IdP hand the auth code to a stranger.
+    #[tokio::test]
+    async fn provider_create_rejects_empty_and_foreign_redirect_uri() {
+        let issuer = spawn_mock_issuer().await;
+        let (state, _tmp) = social_test_env_for(&issuer, "reject.test").await;
+
+        let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+        assert!(
+            tenant
+                .provider_create("p_empty", "c1", "s1", &issuer, "")
+                .await
+                .is_err(),
+            "empty redirect_uri must be rejected"
+        );
+        assert!(
+            tenant
+                .provider_create("p_rel", "c2", "s2", &issuer, "/relative/callback")
+                .await
+                .is_err(),
+            "a relative redirect_uri must be rejected"
+        );
+        assert!(
+            tenant
+                .provider_create(
+                    "p_foreign",
+                    "c3",
+                    "s3",
+                    &issuer,
+                    "https://evil.example/cb",
+                )
+                .await
+                .is_err(),
+            "a foreign-host redirect_uri must be rejected"
+        );
+        assert!(
+            tenant
+                .provider_create(
+                    "p_ok",
+                    "c4",
+                    "s4",
+                    &issuer,
+                    "https://reject.test/api/v1/auth/social/p_ok/verify",
+                )
+                .await
+                .is_ok(),
+            "a tenant-domain redirect_uri must be accepted"
+        );
+    }
+
+    /// End-to-end: the `request` handler must hand the provider's REGISTERED
+    /// callback to the upstream authorize endpoint, and the (STRICT) mock IdP
+    /// must accept it. The negative half (an authorize request that omits
+    /// `redirect_uri` is 400'd by the same mock) is the regression guard — a
+    /// future change that stops pinning the callback would trip it here.
+    #[tokio::test]
+    async fn upstream_authorize_receives_provider_redirect_uri() {
+        let issuer = spawn_mock_issuer().await;
+        // Unique domain: the provider-row cache is process-wide and keyed by
+        // domain (10 min TTL), so a shared domain would serve another test's
+        // providers (a stale registry built against a different issuer).
+        let (state, _tmp) = social_test_env_for(&issuer, "upstream.cb.test").await;
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("social/{id}/request").get(request)),
+        );
+
+        let res = salvo::test::TestClient::get(
+            "http://upstream.cb.test/social/mockp/request?client_id=rp-1&state=parked-1&redirect_uri=https%3A%2F%2Fapp%2Fafter",
+        )
+        .add_header("Host", "upstream.cb.test", true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::SEE_OTHER));
+        let location = res
+            .headers()
+            .get(salvo::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("Location header")
+            .to_string();
+
+        // Positive: the mock IdP accepts the authorize request because janux
+        // pinned the provider's registered callback on the row.
+        let upstream = reqwest::get(&location).await.expect("upstream authorize");
+        assert_eq!(upstream.status(), reqwest::StatusCode::OK);
+
+        // Regression guard: the same mock rejects an authorize request that
+        // omits redirect_uri — exactly what a future un-pinning would send.
+        let no_cb = format!("{}/authorize?client_id=rp-1&state=s&response_type=code", issuer);
+        let bad = reqwest::get(&no_cb).await.expect("upstream authorize");
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
     }
 
     // ── regression test ──────────────────────────────────────────────
@@ -1945,7 +2154,13 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant
-            .provider_create("otherp", "client-2", "secret-2", &issuer)
+            .provider_create(
+                "otherp",
+                "client-2",
+                "secret-2",
+                &issuer,
+                "http://social.test/api/v1/auth/social/otherp/verify",
+            )
             .await
             .expect("second provider");
 
@@ -2156,7 +2371,13 @@ mod tests {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
             // Unique id: the env already seeds the "mockp" provider.
             tenant
-                .provider_create("listp", "client-123", "s3cret-value", &issuer)
+                .provider_create(
+                    "listp",
+                    "client-123",
+                    "s3cret-value",
+                    &issuer,
+                    "http://social.test/api/v1/auth/social/listp/verify",
+                )
                 .await
                 .expect("provider");
         }

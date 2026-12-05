@@ -343,7 +343,8 @@ async fn admin_create_provider_and_delete() {
             "name": "google-oauth2-test",
             "client_id": "test-client-id",
             "client_secret": "test-client-secret",
-            "issuer_url": "https://accounts.google.com"
+            "issuer_url": "https://accounts.google.com",
+            "redirect_uri": "http://localhost/api/v1/auth/social/google-oauth2-test/verify"
         }))
         .send()
         .await

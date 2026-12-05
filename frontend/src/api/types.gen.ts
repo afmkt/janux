@@ -474,6 +474,13 @@ export type OpenapiSocialAddProvider = {
     client_secret: string;
     issuer_url: string;
     name: string;
+    /**
+     * The callback the upstream IdP must redirect back to (janux's own
+     * `social/{name}/verify`). Must be an absolute http(s) URL whose host is
+     * one of this tenant's domains; the upstream IdP validates it, so it is
+     * registered once and stored — never derived per request.
+     */
+    redirect_uri: string;
 };
 
 /**
@@ -486,6 +493,12 @@ export type OpenapiSocialProviderEntry = {
     client_id: string;
     id: string;
     issuer_url: string;
+    /**
+     * Exposed so the admin can see / re-pin the registered callback; unlike
+     * `client_secret`, it is NOT write-only (it is public knowledge at the
+     * IdP) but must never be request-derived.
+     */
+    redirect_uri: string;
     scopes: Array<string>;
 };
 
