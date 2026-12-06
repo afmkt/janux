@@ -237,3 +237,18 @@ presets = [
   # { name = "Okta", issuer_url = "https://my-org.okta.com", docs = "https://developer.okta.com/docs" },
   # { name = "Keycloak", issuer_url = "https://keycloak.example.com/realms/my-realm" },
 ]
+
+# Real social providers seeded as login options on boot: each becomes a
+# SocialProvider row, so the login page lists a "Continue with {id}" button.
+# `id` is the button label. `client_secret` is encrypted at rest with the
+# platform encryption_key; `redirect_uri` must be an absolute http(s) URL whose
+# host is one of this tenant's own domains (the upstream IdP validates it, so it
+# is registered once and pinned here — never derived per request). Seeding is
+# idempotent: rebooting against this file leaves an existing id untouched.
+#
+# Uncomment an entry and fill in real credentials to enable it. A provider with
+# placeholder credentials would list a button that fails at login, so none are
+# active by default.
+providers = [
+  # { id = "google", client_id = "your-google-client-id", client_secret = "your-google-client-secret", issuer_url = "https://accounts.google.com", redirect_uri = "https://localhost/api/v1/auth/social/google/verify" },
+]

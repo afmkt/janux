@@ -296,6 +296,27 @@ impl Tenant {
         .map_err(Into::into)
     }
 
+    /// Seed one social provider on boot, idempotently: a row with the same
+    /// `id` already present is left untouched, so rebooting against the same
+    /// `janux.toml` is a no-op (mirrors the other seed steps). Delegates to
+    /// [`provider_create`], so the same fail-closed `redirect_uri` validation
+    /// and at-rest secret encryption apply.
+    pub async fn provider_seed(
+        &mut self,
+        id: &str,
+        client_id: &str,
+        client_secret: &str,
+        issuer_url: &str,
+        redirect_uri: &str,
+    ) -> Result<()> {
+        if SocialProvider::get_by_id(&mut self.database, id).await.is_ok() {
+            return Ok(());
+        }
+        self.provider_create(id, client_id, client_secret, issuer_url, redirect_uri)
+            .await?;
+        Ok(())
+    }
+
     /// Fail-closed validation for a provider's callback URI: it must be an
     /// absolute http(s) URL and its host must be one of the tenant's registered
     /// domains. A foreign host would let the IdP hand the auth code to someone
@@ -1952,6 +1973,36 @@ mod tests {
                 .is_ok(),
             "a tenant-domain redirect_uri must be accepted"
         );
+    }
+
+    /// `provider_seed` is idempotent: seeding the same `id` twice (a reboot
+    /// against the same `janux.toml`) leaves exactly one row and no
+    /// duplicate-key error — the guard is what makes first-boot bootstrap safe
+    /// to repeat.
+    #[tokio::test]
+    async fn provider_seed_is_idempotent() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("seed-p").await.expect("tenant");
+        storage.add_domain("seed-p.test", "seed-p").await.expect("domain");
+        let mut tenant = storage.tenant_by_id("seed-p").expect("tenant");
+        let cb = "https://seed-p.test/api/v1/auth/social/google/verify";
+        tenant
+            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb)
+            .await
+            .expect("seed");
+        // A reboot re-seeds the same id: a no-op, not a duplicate.
+        tenant
+            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb)
+            .await
+            .expect("re-seed");
+        let providers = tenant.all_providers().await;
+        assert_eq!(providers.len(), 1, "the re-seed must not duplicate the row");
+        assert_eq!(providers[0].id, "google");
     }
 
     /// End-to-end: the `request` handler must hand the provider's REGISTERED

@@ -561,15 +561,38 @@ pub struct ProviderPreset {
     pub docs: Option<String>,
 }
 
+/// One social provider to seed as a real `SocialProvider` row on boot, so the
+/// login page lists a `Continue with {id}` button for it. Mirrors the runtime
+/// `admin/provider/create` shape: `client_secret` is encrypted at rest like
+/// every other stored secret, and `redirect_uri` is validated fail-closed
+/// against the tenant's own domains at seed time.
+#[derive(Debug, Deserialize, Clone)]
+pub struct SocialProviderDTO {
+    /// The provider's id — the label on the login page's button.
+    pub id: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub issuer_url: String,
+    /// The callback the upstream IdP must redirect to (janux's
+    /// `social/{id}/verify`): a fixed, operator-pinned absolute URL whose host
+    /// is one of this tenant's domains.
+    pub redirect_uri: String,
+}
+
 /// The `social` seed section: the preset IdPs the admin "Social providers"
-/// Issuer-URL picker offers, so an operator picks a known issuer instead of
-/// typing it. Stored as one JSON array under `social.presets`; read-only from
-/// the UI (edited via `janux.toml`). Empty = no presets, the picker shows free
-/// text only.
+/// Issuer-URL picker offers, plus the real providers seeded as login options on
+/// boot. `presets` are stored as one JSON array under `social.presets`
+/// (read-only from the UI, edited via `janux.toml`); `providers` are created as
+/// `SocialProvider` rows. Each empty = no presets / no providers.
 #[derive(Debug, Deserialize, Clone)]
 pub struct SocialDTO {
     #[serde(default)]
     pub presets: Vec<ProviderPreset>,
+    /// Real providers seeded as login options on boot. Each becomes a
+    /// `SocialProvider` row (idempotent — a row with the same `id` is left
+    /// untouched), so the login page lists a `Continue with {id}` button.
+    #[serde(default)]
+    pub providers: Vec<SocialProviderDTO>,
 }
 
 const SOCIAL_PRESETS: &str = "social.presets";
@@ -589,6 +612,20 @@ impl SocialDTO {
         tenant
             .config_set(SOCIAL_PRESETS, serde_json::json!(&self.presets))
             .await?;
+        // Seed real providers as login options. Idempotent: a row with the same
+        // `id` is left untouched, so rebooting against the same `janux.toml` is
+        // a no-op — mirroring the other seed steps.
+        for p in &self.providers {
+            tenant
+                .provider_seed(
+                    &p.id,
+                    &p.client_id,
+                    &p.client_secret,
+                    &p.issuer_url,
+                    &p.redirect_uri,
+                )
+                .await?;
+        }
         Ok(())
     }
 }
