@@ -490,6 +490,7 @@ export type OpenapiSocialAddProvider = {
     client_secret: string;
     issuer_url: string;
     name: string;
+    oauth2?: (null | OpenapiSocialOAuth2Config) & unknown;
     /**
      * The callback the upstream IdP must redirect back to (janux's own
      * `social/{name}/verify`). Must be an absolute http(s) URL whose host is
@@ -497,6 +498,60 @@ export type OpenapiSocialAddProvider = {
      * registered once and stored — never derived per request.
      */
     redirect_uri: string;
+    /**
+     * Optional scope list; defaults to the OIDC `openid email profile` set.
+     * OAuth2-only providers should set their own (e.g. `read:user`,
+     * `user:email`).
+     */
+    scopes?: Array<string> | null;
+};
+
+/**
+ * The OAuth2-only endpoint + identity config, stored as JSON in the
+ * `SocialProvider.oauth2_config` column. When a provider's `oauth2_config` is
+ * NON-empty it is OAuth2-only — it publishes no `/.well-known/openid-configuration`
+ * discovery document (GitHub, for example) — so the authorize/token/user
+ * endpoints come from here instead of discovery, and the user identity is
+ * resolved by `GET`-ing `user_uri` with the access token and reading `subject`
+ * (and optionally `email`) from the JSON response, in place of an ID token.
+ *
+ * This is what lets an operator add an OAuth2-only IdP via `[seed.social]` in
+ * `janux.toml` with no code change.
+ */
+export type OpenapiSocialOAuth2Config = {
+    /**
+     * The authorization endpoint the browser is redirected to.
+     */
+    auth_uri: string;
+    /**
+     * Optional dotted JSON field path into the `user_uri` response holding the
+     * email. Prefer `email_uri` when the email lives in a separate endpoint,
+     * as GitHub's does.
+     */
+    email?: string | null;
+    /**
+     * Optional endpoint returning a JSON array of email objects
+     * (`{email, primary, verified}`); the primary+verified address is chosen,
+     * else the first verified, else the first.
+     */
+    email_uri?: string | null;
+    /**
+     * Dotted JSON field path into the `user_uri` response holding the stable
+     * subject — GitHub's numeric `id`, for example. The binding is
+     * `(provider_id, subject)`, so this MUST be a stable id, not a mutable
+     * handle (not GitHub `login`, which a user can rename).
+     */
+    subject?: string;
+    /**
+     * The token endpoint the authorization code is exchanged at.
+     */
+    token_uri: string;
+    /**
+     * The user-identity endpoint, `GET` with the access token as a bearer.
+     * Required for OAuth2 providers — there is no ID token to read the
+     * subject from.
+     */
+    user_uri?: string;
 };
 
 /**
