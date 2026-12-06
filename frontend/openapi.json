@@ -269,7 +269,7 @@
         "type": "object"
       },
       "openapi.config.ProviderPreset": {
-        "description": "One preset IdP surfaced in the admin \"Social providers\" tab's Issuer-URL\npicker: a friendly `name` plus its OIDC discovery URL. The operator adds\ntenant-specific IdPs (Auth0 / Okta / Keycloak) here in `janux.toml`; only\ntenant-independent issuers (e.g. Google, Microsoft) are pre-seeded.",
+        "description": "One preset IdP surfaced in the admin \"Social providers\" tab's Issuer-URL\npicker: a friendly `name` plus its OIDC discovery URL. The built-in\ntenant-independent issuers (Google, Microsoft, Apple) ship with janux; the\noperator adds tenant-specific IdPs (Auth0 / Okta / Keycloak) here in\n`janux.toml`.",
         "properties": {
           "docs": {
             "description": "Optional link to the IdP's app-creation docs, shown alongside the preset.",
