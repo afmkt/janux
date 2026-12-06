@@ -235,21 +235,30 @@ fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
 /// The per-provider client the registry holds, built by
 /// [`SocialProvider::build`]. OIDC providers go through discovery; OAuth2-only
 /// providers are built from their `oauth2_config` with no discovery hop.
+///
+/// Both variants are boxed: the OIDC client carries a large discovery-derived
+/// type-state payload, so the enum stays pointer-sized for its small variant
+/// instead of reserving the largest variant's space in every entry.
 pub enum ProviderClient {
     /// OIDC provider: a client whose endpoints came from `issuer_url`
     /// discovery.
-    Oidc(DiscoveredClient),
+    Oidc(Box<DiscoveredClient>),
     /// OAuth2-only provider: the raw material to build a client on demand
     /// (`auth_uri`/`token_uri`/`user_uri` from config; the decrypted secret and
     /// the row's `issuer_url` — used as the client's stored issuer — held for
     /// the token exchange).
-    Oauth2 {
-        issuer_url: String,
-        client_id: String,
-        /// Decrypted client secret, held for the token exchange.
-        client_secret: String,
-        config: OAuth2Config,
-    },
+    Oauth2(Box<Oauth2ClientData>),
+}
+
+/// The raw material to build an OAuth2-only client on demand, boxed so
+/// [`ProviderClient`] stays pointer-sized. The row's `issuer_url` doubles as the
+/// client's stored issuer; `client_secret` is decrypted, held for the exchange.
+pub struct Oauth2ClientData {
+    issuer_url: String,
+    client_id: String,
+    /// Decrypted client secret, held for the token exchange.
+    client_secret: String,
+    config: OAuth2Config,
 }
 
 /// The wire shape of `admin/provider/list` (G-147): `client_secret` is
@@ -311,7 +320,7 @@ impl SocialProvider {
                 Some(ClientSecret::new(plaintext_secret)),
             )
             .set_token_uri(token_uri);
-            return Ok(ProviderClient::Oidc(client));
+            return Ok(ProviderClient::Oidc(Box::new(client)));
         }
 
         // OAuth2-only: no discovery — parse and validate the operator config,
@@ -319,12 +328,12 @@ impl SocialProvider {
         let config: OAuth2Config = serde_json::from_str(&self.oauth2_config)
             .map_err(|e| anyhow!("invalid oauth2_config: {e}"))?;
         validate_oauth2_config(&config)?;
-        Ok(ProviderClient::Oauth2 {
+        Ok(ProviderClient::Oauth2(Box::new(Oauth2ClientData {
             issuer_url: self.issuer_url.clone(),
             client_id: self.client_id.clone(),
             client_secret: plaintext_secret,
             config,
-        })
+        })))
     }
 }
 
@@ -375,6 +384,7 @@ impl Tenant {
     pub async fn invalidate_social_cache(&self, domain: &str) {
         SOCIAL_PROVIDERS_CACHE.invalidate(domain).await;
     }
+    #[allow(clippy::too_many_arguments)]
     pub async fn provider_create(
         &mut self,
         id: &str,
@@ -413,6 +423,7 @@ impl Tenant {
     /// and at-rest secret encryption apply. `oauth2_config` empty ⇒ an OIDC
     /// provider (discovery via `issuer_url`); non-empty ⇒ an OAuth2-only
     /// provider whose endpoints come from that config.
+    #[allow(clippy::too_many_arguments)]
     pub async fn provider_seed(
         &mut self,
         id: &str,
@@ -789,13 +800,13 @@ impl SocialLoginRegistry {
                 }
                 auth_req.set_pkce_challenge(pkce_challenge).url()
             }
-            ProviderClient::Oauth2 {
-                issuer_url,
-                client_id,
-                client_secret,
-                config,
-            } => {
-                let client = match build_oauth2_client(issuer_url, client_id, client_secret, config) {
+            ProviderClient::Oauth2(data) => {
+                let client = match build_oauth2_client(
+                    &data.issuer_url,
+                    &data.client_id,
+                    &data.client_secret,
+                    &data.config,
+                ) {
                     Ok(c) => c,
                     // A typo in the operator's config surfaces as a 400 ("not
                     // found or misconfigured") rather than a redirect to a
@@ -889,13 +900,13 @@ impl SocialLoginRegistry {
             // OAuth2-only: there is no ID token, so the identity is resolved
             // from the provider's user endpoint (keyed by the configured
             // `subject` field) instead of an ID-token claim.
-            ProviderClient::Oauth2 {
-                issuer_url,
-                client_id,
-                client_secret,
-                config,
-            } => {
-                let client = build_oauth2_client(issuer_url, client_id, client_secret, config)?;
+            ProviderClient::Oauth2(data) => {
+                let client = build_oauth2_client(
+                    &data.issuer_url,
+                    &data.client_id,
+                    &data.client_secret,
+                    &data.config,
+                )?;
                 let token_response = client
                     .exchange_code(auth_code)
                     .set_pkce_verifier(pkce_verifier)
@@ -906,7 +917,7 @@ impl SocialLoginRegistry {
                 let access_token = token_response.access_token().secret().to_string();
                 let token_type = token_response.token_type().as_ref().to_string();
                 let (subject, email) =
-                    resolve_oauth2_identity(config, &access_token, &http_client).await?;
+                    resolve_oauth2_identity(&data.config, &access_token, &http_client).await?;
 
                 Ok(ExchangeResult {
                     access_token: openidconnect::AccessToken::new(access_token),
@@ -986,7 +997,7 @@ async fn fetch_json(http: &HttpClient, url: &str, token: &str) -> Result<serde_j
 /// Dotted-path lookup into a JSON document: each `.`-separated segment descends
 /// into an object field or array index. An empty path returns the document
 /// itself; a missing segment returns `None`.
-fn extract_json<'a>(doc: &'a serde_json::Value, path: &str) -> Option<serde_json::Value> {
+fn extract_json(doc: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
     let mut cur = doc;
     for seg in path.split('.').filter(|s| !s.is_empty()) {
         cur = if let Ok(idx) = seg.parse::<usize>() {
@@ -3040,7 +3051,7 @@ mod tests {
         };
         let built = provider.build().await.expect("build from config");
         assert!(
-            matches!(built, ProviderClient::Oauth2 { .. }),
+            matches!(built, ProviderClient::Oauth2(_)),
             "an OAuth2-config provider must build without discovery"
         );
     }
