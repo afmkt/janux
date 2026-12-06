@@ -690,6 +690,39 @@ async fn migrate_social_redirect_uri(path: &Path) {
     }
 }
 
+/// Add the `oauth2_config` column to `social_providers` for tenant DBs that
+/// predate it. `toasty::push_schema` never emits `ALTER TABLE`, so a row
+/// created before this field existed has no OAuth2 config — an empty column
+/// means "OIDC discovery" (the `#[serde(default)]` on the model), so the
+/// backfill `''` is exactly that: every legacy row stays an OIDC provider.
+/// Tolerate the idempotent cases so a fresh DB (column already created by the
+/// model) and a re-migration are no-ops.
+async fn migrate_social_oauth2(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            "ALTER TABLE social_providers ADD COLUMN oauth2_config TEXT NOT NULL DEFAULT ''",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("duplicate column")
+            || msg.contains("already exists")
+            || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "social_providers `oauth2_config` column migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// API-key registry table creation for legacy tenant DBs.
 ///
 /// toasty's `push_schema` emits every `CREATE TABLE` in one atomic batch with
@@ -735,6 +768,7 @@ async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
     migrate_email_verified(&path).await;
     migrate_key_retired(&path).await;
     migrate_social_redirect_uri(&path).await;
+    migrate_social_oauth2(&path).await;
     info!("create tenant {}", dir.display());
     // Retry on transient file-lock contention (a prior toasty/turbo
     // connection to the same file hasn't released its OS-level lock yet).
@@ -3270,6 +3304,8 @@ mod tests {
                     "provider-secret",
                     "https://issuer.example",
                     "http://rk.local/api/v1/auth/social/prov/verify",
+                    crate::social::default_scopes(),
+                    "".to_string(),
                 )
                 .await
                 .expect("provider");

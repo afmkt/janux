@@ -232,9 +232,15 @@ endpoint = "dysmsapi.aliyuncs.com"
 [seed.social]
 # Tenant-specific IdPs — uncomment and set your own issuer URL:
 presets = [
+  # Managed SaaS:
   # { name = "Auth0", issuer_url = "https://my-tenant.auth0.com", docs = "https://auth0.com/docs" },
   # { name = "Okta", issuer_url = "https://my-org.okta.com", docs = "https://developer.okta.com/docs" },
-  # { name = "Keycloak", issuer_url = "https://keycloak.example.com/realms/my-realm" },
+  # Self-hosted:
+  # { name = "Keycloak", issuer_url = "https://keycloak.example.com/realms/my-realm", docs = "https://www.keycloak.org/documentation" },
+  # { name = "Authentik", issuer_url = "https://authentik.example.com/application/oidc", docs = "https://docs.goauthentik.io" },
+  # { name = "Zitadel", issuer_url = "https://zitadel.example.com/oidc", docs = "https://opendoc.zitadel.ch" },
+  # { name = "Authelia", issuer_url = "https://authelia.example.com/identity", docs = "https://www.authelia.com" },
+  # { name = "CAS", issuer_url = "https://cas.example.com/cas", docs = "https://apereo-cas.readthedocs.io" },
 ]
 
 # Real social providers seeded as login options on boot: each becomes a
@@ -250,4 +256,11 @@ presets = [
 # active by default.
 providers = [
   # { id = "google", client_id = "your-google-client-id", client_secret = "your-google-client-secret", issuer_url = "https://accounts.google.com", redirect_uri = "https://localhost/api/v1/auth/social/google/verify" },
+
+  # OAuth2-only IdP (no /.well-known/openid-configuration): add the `oauth2`
+  # block and janux builds the client straight from it — no discovery hop.
+  # `issuer_url` is a display / dedup key only; the endpoints come from `oauth2`.
+  # `subject` must be a STABLE id (GitHub's numeric `id`, not the renameable
+  # `login`); the binding is (provider, subject). Scopes are provider-specific.
+  # { id = "github", client_id = "your-github-client-id", client_secret = "your-github-client-secret", issuer_url = "https://github.com", redirect_uri = "https://localhost/api/v1/auth/social/github/verify", scopes = ["read:user", "user:email"], oauth2 = { auth_uri = "https://github.com/login/oauth/authorize", token_uri = "https://github.com/login/oauth/access_token", user_uri = "https://api.github.com/user", subject = "id", email_uri = "https://api.github.com/user/emails" } },
 ]

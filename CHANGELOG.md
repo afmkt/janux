@@ -10,6 +10,16 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
   well-known OIDC issuers (Google, Microsoft, Apple), so it offers choices out of
   the box instead of an empty free-text field. Operator `[seed.social] presets`
   merge on top, deduped by `issuer_url`.
+- **OAuth2-only social providers** (`src/social.rs`, `src/config.rs`): a
+  `[seed.social] providers` entry that sets the `oauth2` block
+  (`auth_uri` / `token_uri` / `user_uri` / `subject`, optional `email_uri` /
+  `email`) is built with **no** `/.well-known/openid-configuration` discovery
+  hop — its authorize/token/user endpoints come from the config and its
+  identity from the `user_uri` response (subject via a dotted JSON path, e.g.
+  GitHub's numeric `id`; email via `email_uri`'s primary+verified address).
+  An operator can now add an OAuth2-only IdP such as GitHub via `janux.toml`
+  with no code change. When `oauth2` is set, `issuer_url` is a display / dedup
+  key only.
 - **Mailer abstraction** (`src/mailer.rs`): email delivery is now behind a
   `Mailer` trait with three backends, so a self-hosted Janux no longer depends
   on the Resend SaaS.

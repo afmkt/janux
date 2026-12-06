@@ -1,5 +1,17 @@
 import { useCallback, useState } from 'react'
-import { Autocomplete, Button, Code, Group, PasswordInput, Stack, Table, Text, TextInput } from '@mantine/core'
+import {
+  Autocomplete,
+  Button,
+  Code,
+  Group,
+  PasswordInput,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+  type ComboboxItem,
+  type OptionsFilter,
+} from '@mantine/core'
 import {
   openapiSocialAddProvider,
   openapiSocialAllProviders,
@@ -43,9 +55,31 @@ function ProvidersTab() {
 
   // Dedupe by issuer_url: Mantine requires unique option values, and a repeated
   // issuer in the operator's config would otherwise throw at render.
+  //
+  // Mantine's v9 Autocomplete fills the input with the option *label* when an
+  // item is chosen (not its value), so the label carries the issuer URL — what
+  // the field must hold — while the friendly preset name is kept for the
+  // dropdown display and for name-based filtering.
   const presetOptions = presets
     .filter((p, i) => i === presets.findIndex((q) => q.issuer_url === p.issuer_url))
-    .map((p) => ({ value: p.issuer_url, label: p.name }))
+    .map((p) => ({ value: p.issuer_url, label: p.issuer_url }))
+  const presetNames = new Map(presets.map((p) => [p.issuer_url, p.name] as const))
+
+  // Match the operator's typing against the preset name (what they search by),
+  // falling back to the URL. Mantine feeds the field's current value back as the
+  // dropdown search, and a *selected* preset leaves its full URL there — so a URL
+  // must not hide the other options: when the search is a URL, show everything so
+  // the operator can switch to a different provider. Only a typed name narrows.
+  // Our options are always flat, so the group case can't occur.
+  const filterPresets: OptionsFilter = ({ options, search }) => {
+    const q = search.trim().toLowerCase()
+    if (!q || q.startsWith('http')) return options
+    const items = options as ComboboxItem[]
+    return items.filter((o) => {
+      const name = presetNames.get(o.value)?.toLowerCase()
+      return o.label.toLowerCase().includes(q) || (name ? name.includes(q) : false)
+    })
+  }
 
   // The social callback path embeds the provider id (`social/{id}/verify`), so
   // the URL is per-provider: it is concrete only once a name is entered, then it
@@ -118,6 +152,8 @@ function ProvidersTab() {
           data={presetOptions}
           value={issuerUrl}
           onChange={(v) => setIssuerUrl(v)}
+          renderOption={({ option }) => presetNames.get(option.value) ?? option.value}
+          filter={filterPresets}
           clearable
           onClear={() => setIssuerUrl('')}
           className="field-grow-180"

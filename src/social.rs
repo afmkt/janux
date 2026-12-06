@@ -35,10 +35,10 @@ use openidconnect::core::{
     CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenResponse,
 };
 use openidconnect::{
-    AccessToken, AccessTokenHash, AuthenticationFlow, Client, ClientId, ClientSecret,
-    EmptyAdditionalClaims, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce,
-    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, Scope,
-    StandardErrorResponse, TokenResponse,
+    AccessToken, AccessTokenHash, AuthenticationFlow, AuthUrl, Client, ClientId, ClientSecret,
+    EmptyAdditionalClaims, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, JsonWebKeySet,
+    Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, Scope,
+    StandardErrorResponse, TokenResponse, TokenUrl,
 };
 
 // use openidconnect::*;
@@ -148,16 +148,108 @@ pub struct SocialProvider {
     /// admin re-pins it.
     #[serde(default)]
     pub redirect_uri: String,
+    /// The OAuth2-only identity/endpoints config (JSON). When NON-empty the
+    /// provider is OAuth2-only — no `/.well-known/openid-configuration`
+    /// discovery — and its authorize/token/user endpoints come from this block
+    /// instead of `issuer_url`. Empty (the `#[serde(default)]`) ⇒ OIDC
+    /// discovery via `issuer_url`, exactly as before, so every existing row is
+    /// an OIDC provider unchanged.
+    #[serde(default)]
+    pub oauth2_config: String,
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
 }
 
-fn default_scopes() -> Vec<String> {
+pub(crate) fn default_scopes() -> Vec<String> {
     vec![
         "openid".to_string(),
         "email".to_string(),
         "profile".to_string(),
     ]
+}
+
+/// The OAuth2-only endpoint + identity config, stored as JSON in the
+/// `SocialProvider.oauth2_config` column. When a provider's `oauth2_config` is
+/// NON-empty it is OAuth2-only — it publishes no `/.well-known/openid-configuration`
+/// discovery document (GitHub, for example) — so the authorize/token/user
+/// endpoints come from here instead of discovery, and the user identity is
+/// resolved by `GET`-ing `user_uri` with the access token and reading `subject`
+/// (and optionally `email`) from the JSON response, in place of an ID token.
+///
+/// This is what lets an operator add an OAuth2-only IdP via `[seed.social]` in
+/// `janux.toml` with no code change.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct OAuth2Config {
+    /// The authorization endpoint the browser is redirected to.
+    pub auth_uri: String,
+    /// The token endpoint the authorization code is exchanged at.
+    pub token_uri: String,
+    /// The user-identity endpoint, `GET` with the access token as a bearer.
+    /// Required for OAuth2 providers — there is no ID token to read the
+    /// subject from.
+    #[serde(default)]
+    pub user_uri: String,
+    /// Dotted JSON field path into the `user_uri` response holding the stable
+    /// subject — GitHub's numeric `id`, for example. The binding is
+    /// `(provider_id, subject)`, so this MUST be a stable id, not a mutable
+    /// handle (not GitHub `login`, which a user can rename).
+    #[serde(default)]
+    pub subject: String,
+    /// Optional dotted JSON field path into the `user_uri` response holding the
+    /// email. Prefer `email_uri` when the email lives in a separate endpoint,
+    /// as GitHub's does.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Optional endpoint returning a JSON array of email objects
+    /// (`{email, primary, verified}`); the primary+verified address is chosen,
+    /// else the first verified, else the first.
+    #[serde(default)]
+    pub email_uri: Option<String>,
+}
+
+/// Fail-closed validation for an OAuth2-only provider's config: every endpoint
+/// it will call must be a non-empty, parseable http(s) URL. An operator-typed
+/// typo here would otherwise surface as an opaque runtime error mid-login.
+fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
+    for (name, url) in [
+        ("auth_uri", &cfg.auth_uri),
+        ("token_uri", &cfg.token_uri),
+        ("user_uri", &cfg.user_uri),
+        ("subject", &cfg.subject),
+    ] {
+        if url.trim().is_empty() {
+            return Err(anyhow!("oauth2 provider config is missing '{name}'"));
+        }
+        if name != "subject" {
+            url::Url::parse(url.trim())
+                .map_err(|e| anyhow!("oauth2 provider '{name}' is not a valid URL: {e}"))?;
+        }
+    }
+    if let Some(email_uri) = cfg.email_uri.as_deref() {
+        url::Url::parse(email_uri.trim())
+            .map_err(|e| anyhow!("oauth2 provider 'email_uri' is not a valid URL: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The per-provider client the registry holds, built by
+/// [`SocialProvider::build`]. OIDC providers go through discovery; OAuth2-only
+/// providers are built from their `oauth2_config` with no discovery hop.
+pub enum ProviderClient {
+    /// OIDC provider: a client whose endpoints came from `issuer_url`
+    /// discovery.
+    Oidc(DiscoveredClient),
+    /// OAuth2-only provider: the raw material to build a client on demand
+    /// (`auth_uri`/`token_uri`/`user_uri` from config; the decrypted secret and
+    /// the row's `issuer_url` — used as the client's stored issuer — held for
+    /// the token exchange).
+    Oauth2 {
+        issuer_url: String,
+        client_id: String,
+        /// Decrypted client secret, held for the token exchange.
+        client_secret: String,
+        config: OAuth2Config,
+    },
 }
 
 /// The wire shape of `admin/provider/list` (G-147): `client_secret` is
@@ -190,34 +282,49 @@ impl From<&SocialProvider> for ProviderEntry {
 
 pub struct SocialLoginEntry {
     pub scopes: Vec<String>,
-    pub client: DiscoveredClient,
+    pub client: ProviderClient,
     /// The provider's registered callback, threaded from the row so the
     /// authorize request carries the SAME URI the IdP was registered with.
     pub redirect_uri: String,
 }
 
 impl SocialProvider {
-    pub async fn build(&self) -> Result<DiscoveredClient> {
+    pub async fn build(&self) -> Result<ProviderClient> {
         // H6: bounded-timeout shared client (discovery/token/userinfo calls).
         let http_client = social_http_client();
-        let issuer = IssuerUrl::new(self.issuer_url.clone())?;
-
-        let provider_metadata: CoreProviderMetadata =
-            ProviderMetadata::discover_async(issuer, &http_client).await?;
-
-        let token_uri = provider_metadata
-            .token_endpoint()
-            .cloned()
-            .ok_or_else(|| anyhow!("provider metadata is missing a token endpoint"))?;
-
         let plaintext_secret = decrypt_secret(&self.client_secret)?;
 
-        Ok(Client::from_provider_metadata(
-            provider_metadata,
-            ClientId::new(self.client_id.clone()),
-            Some(ClientSecret::new(plaintext_secret)),
-        )
-        .set_token_uri(token_uri))
+        // Empty `oauth2_config` ⇒ OIDC provider: discover the endpoints from
+        // `issuer_url`, exactly as before. Non-empty ⇒ an OAuth2-only provider
+        // built straight from the config, with no discovery hop.
+        if self.oauth2_config.trim().is_empty() {
+            let issuer = IssuerUrl::new(self.issuer_url.clone())?;
+            let provider_metadata: CoreProviderMetadata =
+                ProviderMetadata::discover_async(issuer, &http_client).await?;
+            let token_uri = provider_metadata
+                .token_endpoint()
+                .cloned()
+                .ok_or_else(|| anyhow!("provider metadata is missing a token endpoint"))?;
+            let client = Client::from_provider_metadata(
+                provider_metadata,
+                ClientId::new(self.client_id.clone()),
+                Some(ClientSecret::new(plaintext_secret)),
+            )
+            .set_token_uri(token_uri);
+            return Ok(ProviderClient::Oidc(client));
+        }
+
+        // OAuth2-only: no discovery — parse and validate the operator config,
+        // then hold the raw material to build the client on demand.
+        let config: OAuth2Config = serde_json::from_str(&self.oauth2_config)
+            .map_err(|e| anyhow!("invalid oauth2_config: {e}"))?;
+        validate_oauth2_config(&config)?;
+        Ok(ProviderClient::Oauth2 {
+            issuer_url: self.issuer_url.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: plaintext_secret,
+            config,
+        })
     }
 }
 
@@ -275,12 +382,14 @@ impl Tenant {
         client_secret: &str,
         issuer_url: &str,
         redirect_uri: &str,
+        scopes: Vec<String>,
+        oauth2_config: String,
     ) -> Result<SocialProvider> {
         // The upstream IdP pins the callback URI, so it must be a fixed,
         // operator-controlled value — never a request-derived one. Fail closed
         // on a blank/relative/malformed value, and require its host to be one of
-        // the tenant's own domains so a callback can't point the IdP at a foreign
-        // host that would steal the auth code.
+        // the tenant's own domains so a callback can't point the IdP at a
+        // foreign host that would steal the auth code.
         let redirect_uri = self.validate_provider_redirect_uri(redirect_uri).await?;
         let encrypted = encrypt_secret(client_secret)?;
         toasty::create!(SocialProvider {
@@ -289,7 +398,8 @@ impl Tenant {
             client_secret: encrypted,
             issuer_url,
             redirect_uri,
-            scopes: default_scopes(),
+            oauth2_config,
+            scopes,
         })
         .exec(&mut self.database)
         .await
@@ -300,7 +410,9 @@ impl Tenant {
     /// `id` already present is left untouched, so rebooting against the same
     /// `janux.toml` is a no-op (mirrors the other seed steps). Delegates to
     /// [`provider_create`], so the same fail-closed `redirect_uri` validation
-    /// and at-rest secret encryption apply.
+    /// and at-rest secret encryption apply. `oauth2_config` empty ⇒ an OIDC
+    /// provider (discovery via `issuer_url`); non-empty ⇒ an OAuth2-only
+    /// provider whose endpoints come from that config.
     pub async fn provider_seed(
         &mut self,
         id: &str,
@@ -308,12 +420,22 @@ impl Tenant {
         client_secret: &str,
         issuer_url: &str,
         redirect_uri: &str,
+        scopes: Vec<String>,
+        oauth2_config: String,
     ) -> Result<()> {
         if SocialProvider::get_by_id(&mut self.database, id).await.is_ok() {
             return Ok(());
         }
-        self.provider_create(id, client_id, client_secret, issuer_url, redirect_uri)
-            .await?;
+        self.provider_create(
+            id,
+            client_id,
+            client_secret,
+            issuer_url,
+            redirect_uri,
+            scopes,
+            oauth2_config,
+        )
+        .await?;
         Ok(())
     }
 
@@ -564,6 +686,62 @@ pub async fn registry_from_providers(providers: &[SocialProvider]) -> SocialLogi
     SocialLoginRegistry { entries }
 }
 
+/// The concrete `Client` type-state produced by [`build_oauth2_client`]: the
+/// auth + token endpoints are set (from config), the rest are not — unlike
+/// [`DiscoveredClient`], whose jwks endpoint comes from the discovery document
+/// (an OAuth2-only provider publishes none).
+type Oauth2Client = Client<
+    EmptyAdditionalClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    CoreTokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointSet,
+    EndpointNotSet,
+>;
+
+/// Build an OAuth2-only client from operator config, with no discovery hop.
+/// The client is reconstructed per authorize/exchange call — cheap and
+/// stateless — so the registry need not pin its concrete type-state on the
+/// entry. `validate_oauth2_config` already checked the endpoints parse.
+fn build_oauth2_client(
+    issuer_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    config: &OAuth2Config,
+) -> Result<Oauth2Client> {
+    // No discovery for an OAuth2-only provider: build the client from the
+    // operator config. `Client::new` requires an issuer + a JWKS; the row's
+    // `issuer_url` is a display/dedup key here (not a discovery endpoint), so
+    // it doubles as the stored issuer, and the JWKS is empty — the OAuth2 path
+    // never verifies an ID token.
+    let client = Client::new(
+        ClientId::new(client_id.to_string()),
+        IssuerUrl::new(issuer_url.to_string())?,
+        JsonWebKeySet::default(),
+    )
+    .set_client_secret(ClientSecret::new(client_secret.to_string()))
+    .set_auth_uri(
+        AuthUrl::new(config.auth_uri.trim().to_string())
+            .map_err(|e| anyhow!("invalid auth_uri: {e}"))?,
+    )
+    .set_token_uri(
+        TokenUrl::new(config.token_uri.trim().to_string())
+            .map_err(|e| anyhow!("invalid token_uri: {e}"))?,
+    );
+    Ok(client)
+}
+
 impl SocialLoginRegistry {
     /// Build an authorization URL with a fresh PKCE challenge.
     ///
@@ -589,22 +767,54 @@ impl SocialLoginRegistry {
 
         let csrf = CsrfToken::new_random();
         let nonce = Nonce::new_random();
-        // Capture our own nonce so we can verify the ID token on callback.
-        let mut auth_req = entry.client.authorize_url(
-            AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
-            move || csrf.clone(),
-            move || nonce.clone(),
-        )
-        .set_redirect_uri(std::borrow::Cow::Owned(redirect));
-
-        // Add each scope individually — passing them comma-joined creates a single
-        // composite scope that the IdP won't understand.
-        for scope_str in &entry.scopes {
-            auth_req = auth_req.add_scope(Scope::new(scope_str.clone()));
-        }
-
-        let (auth_url, csrf_returned, idp_nonce) =
-            auth_req.set_pkce_challenge(pkce_challenge).url();
+        // Capture our own nonce so we can verify the ID token on callback (OIDC).
+        //
+        // The authorize request is built identically for both provider kinds;
+        // only the client differs — OIDC clients are held ready, OAuth2-only
+        // clients are reconstructed from config. GitHub ignores the `nonce`
+        // query param, so it is harmless for OAuth2 providers.
+        let (auth_url, csrf_returned, idp_nonce) = match &entry.client {
+            ProviderClient::Oidc(client) => {
+                let mut auth_req = client
+                    .authorize_url(
+                        AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
+                        move || csrf.clone(),
+                        move || nonce.clone(),
+                    )
+                    .set_redirect_uri(std::borrow::Cow::Owned(redirect));
+                // Add each scope individually — passing them comma-joined creates
+                // a single composite scope that the IdP won't understand.
+                for scope_str in &entry.scopes {
+                    auth_req = auth_req.add_scope(Scope::new(scope_str.clone()));
+                }
+                auth_req.set_pkce_challenge(pkce_challenge).url()
+            }
+            ProviderClient::Oauth2 {
+                issuer_url,
+                client_id,
+                client_secret,
+                config,
+            } => {
+                let client = match build_oauth2_client(issuer_url, client_id, client_secret, config) {
+                    Ok(c) => c,
+                    // A typo in the operator's config surfaces as a 400 ("not
+                    // found or misconfigured") rather than a redirect to a
+                    // malformed URL.
+                    Err(_) => return None,
+                };
+                let mut auth_req = client
+                    .authorize_url(
+                        AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
+                        move || csrf.clone(),
+                        move || nonce.clone(),
+                    )
+                    .set_redirect_uri(std::borrow::Cow::Owned(redirect));
+                for scope_str in &entry.scopes {
+                    auth_req = auth_req.add_scope(Scope::new(scope_str.clone()));
+                }
+                auth_req.set_pkce_challenge(pkce_challenge).url()
+            }
+        };
         Some((
             auth_url.to_string(),
             pkce_verifier_string,
@@ -630,48 +840,198 @@ impl SocialLoginRegistry {
         // H6: bounded-timeout shared client (discovery/token/userinfo calls).
         let http_client = social_http_client();
 
-        let token_response = entry
-            .client
-            .exchange_code(auth_code)
-            .set_pkce_verifier(pkce_verifier)
-            .request_async(&http_client)
-            .await
-            .map_err(|err| anyhow!("token exchange failed: {err}"))?;
+        match &entry.client {
+            // OIDC: the ID token carries the identity; verify it via the
+            // provider's JWKS, as before.
+            ProviderClient::Oidc(client) => {
+                let token_response = client
+                    .exchange_code(auth_code)
+                    .set_pkce_verifier(pkce_verifier)
+                    .request_async(&http_client)
+                    .await
+                    .map_err(|err| anyhow!("token exchange failed: {err}"))?;
 
-        let id_token = token_response
-            .id_token()
-            .ok_or_else(|| anyhow!("Server did not return an ID token"))?;
+                let id_token = token_response
+                    .id_token()
+                    .ok_or_else(|| anyhow!("Server did not return an ID token"))?;
 
-        let id_token_verifier = entry.client.id_token_verifier();
-        let claim = id_token.claims(&id_token_verifier, nonce)?;
+                let id_token_verifier = client.id_token_verifier();
+                let claim = id_token.claims(&id_token_verifier, nonce)?;
 
-        if let Some(hash) = claim.access_token_hash() {
-            let actual_hash = AccessTokenHash::from_token(
-                token_response.access_token(),
-                id_token.signing_alg()?,
-                id_token.signing_key(&id_token_verifier)?,
-            )?;
-            if actual_hash != *hash {
-                return Err(anyhow!("Invalid access token"));
+                if let Some(hash) = claim.access_token_hash() {
+                    let actual_hash = AccessTokenHash::from_token(
+                        token_response.access_token(),
+                        id_token.signing_alg()?,
+                        id_token.signing_key(&id_token_verifier)?,
+                    )?;
+                    if actual_hash != *hash {
+                        return Err(anyhow!("Invalid access token"));
+                    }
+                }
+
+                let access_token = token_response.access_token().secret().to_string();
+                let token_type = token_response.token_type().as_ref().to_string();
+                let subject = Some(claim.subject().to_string());
+                let email = match claim.email_verified() {
+                    Some(true) => claim.email().map(|e| e.to_string()),
+                    _ => None,
+                };
+
+                Ok(ExchangeResult {
+                    access_token: openidconnect::AccessToken::new(access_token),
+                    token_type,
+                    id_token: Some(id_token.clone()),
+                    subject,
+                    email,
+                })
+            }
+
+            // OAuth2-only: there is no ID token, so the identity is resolved
+            // from the provider's user endpoint (keyed by the configured
+            // `subject` field) instead of an ID-token claim.
+            ProviderClient::Oauth2 {
+                issuer_url,
+                client_id,
+                client_secret,
+                config,
+            } => {
+                let client = build_oauth2_client(issuer_url, client_id, client_secret, config)?;
+                let token_response = client
+                    .exchange_code(auth_code)
+                    .set_pkce_verifier(pkce_verifier)
+                    .request_async(&http_client)
+                    .await
+                    .map_err(|err| anyhow!("token exchange failed: {err}"))?;
+
+                let access_token = token_response.access_token().secret().to_string();
+                let token_type = token_response.token_type().as_ref().to_string();
+                let (subject, email) =
+                    resolve_oauth2_identity(config, &access_token, &http_client).await?;
+
+                Ok(ExchangeResult {
+                    access_token: openidconnect::AccessToken::new(access_token),
+                    token_type,
+                    id_token: None,
+                    subject: Some(subject),
+                    email,
+                })
             }
         }
-
-        let access_token = token_response.access_token().secret().to_string();
-        let token_type = token_response.token_type().as_ref().to_string();
-        let subject = Some(claim.subject().to_string());
-        let email = match claim.email_verified() {
-            Some(true) => claim.email().map(|e| e.to_string()),
-            _ => None,
-        };
-
-        Ok(ExchangeResult {
-            access_token: openidconnect::AccessToken::new(access_token),
-            token_type,
-            id_token: Some(id_token.clone()),
-            subject,
-            email,
-        })
     }
+}
+
+/// Resolve an OAuth2-only provider's user identity from its `user_uri` (and
+/// optional `email_uri`), replacing the ID token an OIDC provider would have
+/// supplied. The access token is the bearer for both calls. Fail-closed: a
+/// missing/empty `subject` is an error — it is the `(provider, subject)`
+/// binding key, so a blank one could collide.
+async fn resolve_oauth2_identity(
+    config: &OAuth2Config,
+    access_token: &str,
+    http: &HttpClient,
+) -> Result<(String, Option<String>)> {
+    let user = fetch_json(http, &config.user_uri, access_token)
+        .await
+        .map_err(|e| anyhow!("user fetch failed: {e}"))?;
+
+    let subject = extract_json(&user, &config.subject)
+        .and_then(|v| json_scalar(&v))
+        .ok_or_else(|| {
+            anyhow!(
+                "subject field '{}' not found or not a scalar in the user response",
+                config.subject
+            )
+        })?;
+    if subject.is_empty() {
+        return Err(anyhow!("subject field '{}' is empty", config.subject));
+    }
+
+    // The email, when present: a dedicated `email_uri` (GitHub's shape — an
+    // array of `{email, primary, verified}`) wins, else an `email` field on the
+    // user document, else no email (login still succeeds; the binding is on
+    // `subject`).
+    let email = if let Some(email_uri) = config.email_uri.as_deref() {
+        let emails = fetch_json(http, email_uri, access_token)
+            .await
+            .map_err(|e| anyhow!("email fetch failed: {e}"))?;
+        pick_primary_verified_email(&emails)
+    } else {
+        config
+            .email
+            .as_deref()
+            .and_then(|field| extract_json(&user, field))
+            .and_then(|v| v.as_str().map(str::to_string))
+    };
+
+    Ok((subject, email))
+}
+
+/// `GET` a URL with a bearer token and parse the body as JSON, on the shared
+/// bounded-timeout client (H6). Uses `.text()` + `serde_json` rather than
+/// reqwest's `.json()` because the `oauth2`-re-exported client is built without
+/// its `json` feature.
+async fn fetch_json(http: &HttpClient, url: &str, token: &str) -> Result<serde_json::Value> {
+    let body = http
+        .get(url.trim())
+        .header(oauth2::reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("http request failed: {e}"))?
+        .text()
+        .await
+        .map_err(|e| anyhow!("http body read failed: {e}"))?;
+    serde_json::from_str(&body).map_err(|e| anyhow!("response is not JSON: {e}"))
+}
+
+/// Dotted-path lookup into a JSON document: each `.`-separated segment descends
+/// into an object field or array index. An empty path returns the document
+/// itself; a missing segment returns `None`.
+fn extract_json<'a>(doc: &'a serde_json::Value, path: &str) -> Option<serde_json::Value> {
+    let mut cur = doc;
+    for seg in path.split('.').filter(|s| !s.is_empty()) {
+        cur = if let Ok(idx) = seg.parse::<usize>() {
+            cur.get(idx)?
+        } else {
+            cur.get(seg)?
+        };
+    }
+    Some(cur.clone())
+}
+
+/// Render a JSON scalar (string/number/bool) as the subject string; objects and
+/// arrays are not valid subjects and yield `None`.
+fn json_scalar(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Pick the email from a provider's emails array (GitHub's `/user/emails`
+/// shape): the primary+verified address, else the first verified, else the
+/// first. Non-array responses yield `None`.
+fn pick_primary_verified_email(emails: &serde_json::Value) -> Option<String> {
+    let arr = emails.as_array()?;
+    let mut first_verified = None;
+    let mut first = None;
+    for e in arr {
+        let Some(email) = e.get("email").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let email = email.to_string();
+        let primary = e.get("primary").and_then(|v| v.as_bool()).unwrap_or(false);
+        let verified = e.get("verified").and_then(|v| v.as_bool()).unwrap_or(false);
+        if primary && verified {
+            return Some(email);
+        }
+        if verified {
+            first_verified.get_or_insert(email.clone());
+        }
+        first.get_or_insert(email);
+    }
+    first_verified.or(first)
 }
 
 /// Session state persisted in `ServerState.cache` during the OAuth dance.
@@ -1427,6 +1787,16 @@ pub struct AddProvider {
     /// one of this tenant's domains; the upstream IdP validates it, so it is
     /// registered once and stored — never derived per request.
     pub redirect_uri: String,
+    /// Optional scope list; defaults to the OIDC `openid email profile` set.
+    /// OAuth2-only providers should set their own (e.g. `read:user`,
+    /// `user:email`).
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    /// OAuth2-only endpoint/identity config. When present the provider is
+    /// OAuth2-only (no `/.well-known` discovery) and `issuer_url` is a display
+    /// / dedup key only.
+    #[serde(default)]
+    pub oauth2: Option<OAuth2Config>,
 }
 
 #[endpoint(
@@ -1452,6 +1822,12 @@ pub async fn add_provider(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 &req_request.client_secret,
                 &req_request.issuer_url,
                 &req_request.redirect_uri,
+                req_request.scopes.clone().unwrap_or_else(default_scopes),
+                req_request
+                    .oauth2
+                    .clone()
+                    .map(|c| serde_json::to_string(&c).unwrap_or_default())
+                    .unwrap_or_default(),
             )
             .await
             .is_ok()
@@ -1644,6 +2020,8 @@ mod tests {
                     "secret-1",
                     issuer_url,
                     &format!("http://{domain}/api/v1/auth/social/mockp/verify"),
+                    default_scopes(),
+                    "".to_string(),
                 )
                 .await
                 .expect("provider");
@@ -1937,14 +2315,22 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         assert!(
             tenant
-                .provider_create("p_empty", "c1", "s1", &issuer, "")
+                .provider_create("p_empty", "c1", "s1", &issuer, "", default_scopes(), "".to_string())
                 .await
                 .is_err(),
             "empty redirect_uri must be rejected"
         );
         assert!(
             tenant
-                .provider_create("p_rel", "c2", "s2", &issuer, "/relative/callback")
+                .provider_create(
+                    "p_rel",
+                    "c2",
+                    "s2",
+                    &issuer,
+                    "/relative/callback",
+                    default_scopes(),
+                    "".to_string(),
+                )
                 .await
                 .is_err(),
             "a relative redirect_uri must be rejected"
@@ -1957,6 +2343,8 @@ mod tests {
                     "s3",
                     &issuer,
                     "https://evil.example/cb",
+                    default_scopes(),
+                    "".to_string(),
                 )
                 .await
                 .is_err(),
@@ -1970,6 +2358,8 @@ mod tests {
                     "s4",
                     &issuer,
                     "https://reject.test/api/v1/auth/social/p_ok/verify",
+                    default_scopes(),
+                    "".to_string(),
                 )
                 .await
                 .is_ok(),
@@ -1994,12 +2384,12 @@ mod tests {
         let mut tenant = storage.tenant_by_id("seed-p").expect("tenant");
         let cb = "https://seed-p.test/api/v1/auth/social/google/verify";
         tenant
-            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb)
+            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb, default_scopes(), "".to_string())
             .await
             .expect("seed");
         // A reboot re-seeds the same id: a no-op, not a duplicate.
         tenant
-            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb)
+            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb, default_scopes(), "".to_string())
             .await
             .expect("re-seed");
         let providers = tenant.all_providers().await;
@@ -2233,6 +2623,8 @@ mod tests {
                 "secret-2",
                 &issuer,
                 "http://social.test/api/v1/auth/social/otherp/verify",
+                default_scopes(),
+                "".to_string(),
             )
             .await
             .expect("second provider");
@@ -2450,6 +2842,8 @@ mod tests {
                     "s3cret-value",
                     &issuer,
                     "http://social.test/api/v1/auth/social/listp/verify",
+                    default_scopes(),
+                    "".to_string(),
                 )
                 .await
                 .expect("provider");
@@ -2538,6 +2932,208 @@ mod tests {
             res.status_code,
             Some(StatusCode::UNAUTHORIZED),
             "linking without a session must fail closed"
+        );
+    }
+
+    // ── OAuth2-only (non-OIDC) provider tests ──────────────────────────
+
+    /// The pure JSON helpers a non-OIDC provider's identity resolution
+    /// depends on.
+    #[test]
+    fn oauth2_json_helpers_walk_paths_and_pick_verified_email() {
+        // Dotted paths + array indexes.
+        let v = serde_json::json!({ "user": { "id": 12345 }, "items": [10, 20] });
+        assert_eq!(
+            json_scalar(&extract_json(&v, "user.id").unwrap()).as_deref(),
+            Some("12345"),
+            "a scalar nested under an object resolves via the dotted path"
+        );
+        assert_eq!(
+            json_scalar(&extract_json(&v, "items.1").unwrap()).as_deref(),
+            Some("20"),
+            "an array index resolves"
+        );
+        assert!(extract_json(&v, "user.missing").is_none());
+
+        // GitHub's `/user/emails` shape: prefer the primary+verified address.
+        let emails = serde_json::json!([
+            { "email": "unverified@x.com", "primary": true, "verified": false },
+            { "email": "primary@x.com", "primary": true, "verified": true },
+            { "email": "secondary@x.com", "primary": false, "verified": true },
+        ]);
+        assert_eq!(
+            pick_primary_verified_email(&emails).as_deref(),
+            Some("primary@x.com"),
+            "the primary AND verified address wins over verified-only"
+        );
+        // No primary+verified, no verified at all → the first address is the
+        // fallback (login is still keyed on `subject`).
+        let unverified = serde_json::json!([
+            { "email": "unverified@x.com", "primary": true, "verified": false },
+        ]);
+        assert_eq!(
+            pick_primary_verified_email(&unverified).as_deref(),
+            Some("unverified@x.com")
+        );
+        // A non-array response yields no email.
+        assert!(pick_primary_verified_email(&serde_json::json!({ "email": "x@y.com" })).is_none());
+    }
+
+    /// A misconfigured OAuth2 block fails closed before any network hop.
+    #[test]
+    fn validate_oauth2_config_requires_auth_token_and_subject() {
+        let missing_auth = OAuth2Config {
+            auth_uri: "".to_string(),
+            token_uri: "https://t".to_string(),
+            user_uri: "https://u".to_string(),
+            subject: "id".to_string(),
+            email: None,
+            email_uri: None,
+        };
+        assert!(
+            validate_oauth2_config(&missing_auth).is_err(),
+            "a missing auth_uri must fail"
+        );
+        let empty_subject = OAuth2Config {
+            auth_uri: "https://a".to_string(),
+            token_uri: "https://t".to_string(),
+            user_uri: "https://u".to_string(),
+            subject: "   ".to_string(),
+            email: None,
+            email_uri: None,
+        };
+        assert!(
+            validate_oauth2_config(&empty_subject).is_err(),
+            "a blank subject must fail"
+        );
+        let good = OAuth2Config {
+            auth_uri: "https://a".to_string(),
+            token_uri: "https://t".to_string(),
+            user_uri: "https://u".to_string(),
+            subject: "id".to_string(),
+            email: None,
+            email_uri: None,
+        };
+        assert!(validate_oauth2_config(&good).is_ok());
+    }
+
+    /// A provider with `oauth2_config` builds its client with NO discovery
+    /// network hop (the whole point of a non-OIDC provider).
+    #[tokio::test]
+    async fn oauth2_provider_builds_from_config_without_discovery() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let provider = SocialProvider {
+            id: "ghp".to_string(),
+            client_id: "gh-client".to_string(),
+            client_secret: crate::crypto::encrypt_secret("gh-secret").expect("encrypt"),
+            issuer_url: "https://github.com".to_string(),
+            redirect_uri: "http://gh.test/cb".to_string(),
+            oauth2_config: serde_json::json!({
+                "auth_uri": "https://github.com/login/oauth/authorize",
+                "token_uri": "https://github.com/login/oauth/access_token",
+                "user_uri": "https://api.github.com/user",
+                "subject": "id",
+                "email_uri": "https://api.github.com/user/emails",
+            })
+            .to_string(),
+            scopes: default_scopes(),
+        };
+        let built = provider.build().await.expect("build from config");
+        assert!(
+            matches!(built, ProviderClient::Oauth2 { .. }),
+            "an OAuth2-config provider must build without discovery"
+        );
+    }
+
+    /// Mock non-OIDC provider: a bare token (no id_token), a user document,
+    /// and an emails array.
+    #[handler]
+    async fn mock_oauth2_token(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        res.render(Json(serde_json::json!({
+            "access_token": "gh-token-123",
+            "token_type": "bearer",
+            "scope": "read:user user:email",
+        })));
+    }
+
+    #[handler]
+    async fn mock_oauth2_user(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        res.render(Json(serde_json::json!({ "id": 12345, "login": "octocat" })));
+    }
+
+    #[handler]
+    async fn mock_oauth2_emails(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        res.render(Json(serde_json::json!([
+            { "email": "octocat@github.com", "primary": true, "verified": true },
+            { "email": "other@x.com", "primary": false, "verified": true },
+        ])));
+    }
+
+    async fn spawn_mock_oauth2() -> String {
+        let router = Router::new()
+            .push(Router::with_path("token").post(mock_oauth2_token))
+            .push(Router::with_path("user").get(mock_oauth2_user))
+            .push(Router::with_path("user/emails").get(mock_oauth2_emails));
+        let acceptor = TcpListener::new("127.0.0.1:0").bind().await;
+        let addr = acceptor.local_addr().expect("bound addr");
+        tokio::spawn(async move {
+            Server::new(acceptor).serve(router).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    /// End-to-end OAuth2 login: the authorize URL targets the configured
+    /// endpoint, and the exchange resolves the identity from the user/email
+    /// endpoints (NOT from an id_token — there is none).
+    #[tokio::test]
+    async fn oauth2_exchange_resolves_identity_from_user_endpoint() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let base = spawn_mock_oauth2().await;
+        let provider = SocialProvider {
+            id: "ghp".to_string(),
+            client_id: "gh-client".to_string(),
+            client_secret: crate::crypto::encrypt_secret("gh-secret").expect("encrypt"),
+            issuer_url: "https://github.com".to_string(),
+            redirect_uri: format!("{}/cb", base),
+            oauth2_config: serde_json::json!({
+                "auth_uri": format!("{}/authorize", base),
+                "token_uri": format!("{}/token", base),
+                "user_uri": format!("{}/user", base),
+                "subject": "id",
+                "email_uri": format!("{}/user/emails", base),
+            })
+            .to_string(),
+            scopes: vec!["read:user".to_string(), "user:email".to_string()],
+        };
+
+        let registry = registry_from_providers(std::slice::from_ref(&provider)).await;
+        let (auth_url, pkce, _csrf, nonce) =
+            registry.authorization_url("ghp").expect("auth url for OAuth2 provider");
+        assert!(
+            auth_url.contains("/authorize") && auth_url.contains("code_challenge="),
+            "the OAuth2 authorize URL must carry the PKCE challenge: {auth_url}"
+        );
+
+        // A real IdP returns a code; the mock token endpoint ignores it and
+        // returns a bare access token.
+        let result = registry
+            .exchange_code(
+                "ghp",
+                oauth2::AuthorizationCode::new("auth-code".to_string()),
+                pkce,
+                &nonce,
+            )
+            .await
+            .expect("token exchange");
+        assert_eq!(
+            result.subject.as_deref(),
+            Some("12345"),
+            "subject comes from the user_uri's configured `subject` field"
+        );
+        assert_eq!(
+            result.email.as_deref(),
+            Some("octocat@github.com"),
+            "the primary+verified email wins from the email_uri array"
         );
     }
 }

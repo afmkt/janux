@@ -578,6 +578,16 @@ pub struct SocialProviderDTO {
     /// `social/{id}/verify`): a fixed, operator-pinned absolute URL whose host
     /// is one of this tenant's domains.
     pub redirect_uri: String,
+    /// Optional scope list; defaults to the OIDC `openid email profile` set.
+    /// OAuth2-only providers should set their own (e.g. `read:user`,
+    /// `user:email`).
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    /// OAuth2-only endpoint/identity config. When present the provider is
+    /// OAuth2-only (no `/.well-known` discovery) and `issuer_url` is a display
+    /// / dedup key only.
+    #[serde(default)]
+    pub oauth2: Option<crate::social::OAuth2Config>,
 }
 
 /// The `social` seed section: the preset IdPs the admin "Social providers"
@@ -665,6 +675,11 @@ impl SocialDTO {
                     &p.client_secret,
                     &p.issuer_url,
                     &p.redirect_uri,
+                    p.scopes.clone().unwrap_or_else(crate::social::default_scopes),
+                    p.oauth2
+                        .clone()
+                        .map(|c| serde_json::to_string(&c).unwrap_or_default())
+                        .unwrap_or_default(),
                 )
                 .await?;
         }
