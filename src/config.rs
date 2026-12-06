@@ -549,10 +549,11 @@ impl SmtpRelayDTO {
 }
 
 /// One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
-/// picker: a friendly `name` plus its OIDC discovery URL. The operator adds
-/// tenant-specific IdPs (Auth0 / Okta / Keycloak) here in `janux.toml`; only
-/// tenant-independent issuers (e.g. Google, Microsoft) are pre-seeded.
-#[derive(Debug, Deserialize, Serialize, Clone, ToSchema)]
+/// picker: a friendly `name` plus its OIDC discovery URL. The built-in
+/// tenant-independent issuers (Google, Microsoft, Apple) ship with janux; the
+/// operator adds tenant-specific IdPs (Auth0 / Okta / Keycloak) here in
+/// `janux.toml`.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, ToSchema)]
 pub struct ProviderPreset {
     pub name: String,
     pub issuer_url: String,
@@ -598,14 +599,55 @@ pub struct SocialDTO {
 const SOCIAL_PRESETS: &str = "social.presets";
 
 impl SocialDTO {
-    /// Load the preset list; a missing or malformed key reads as an empty list
-    /// (the pre-feature default — the picker falls back to free text).
+    /// Load the operator-configured preset list (`social.presets`); a missing or
+    /// malformed key reads as an empty list. The picker itself uses
+    /// [`load_with_defaults`], which layers the built-in issuers under these.
     pub async fn load(tenant: &mut Tenant) -> Vec<ProviderPreset> {
         tenant
             .config_get(SOCIAL_PRESETS)
             .await
             .and_then(|v| serde_json::from_value::<Vec<ProviderPreset>>(v).ok())
             .unwrap_or_default()
+    }
+
+    /// The tenant-independent, well-known OIDC IdPs the admin "Social providers"
+    /// Issuer-URL picker offers out of the box. Every one publishes
+    /// `/.well-known/openid-configuration`, so OAuth-only providers (e.g.
+    /// GitHub) are intentionally absent. An operator adds tenant-specific IdPs
+    /// (Auth0 / Okta / Keycloak) via `[seed.social] presets` in `janux.toml`.
+    pub fn default_presets() -> Vec<ProviderPreset> {
+        [
+            ("Google", "https://accounts.google.com"),
+            ("Microsoft", "https://login.microsoftonline.com/common/v2.0"),
+            ("Apple", "https://appleid.apple.com"),
+        ]
+        .into_iter()
+        .map(|(name, issuer_url)| ProviderPreset {
+            name: name.into(),
+            issuer_url: issuer_url.into(),
+            docs: None,
+        })
+        .collect()
+    }
+
+    /// Built-in presets plus operator-configured ones, deduped by `issuer_url`
+    /// (a config entry never duplicates a built-in). Pure so the dedup is
+    /// testable without a tenant.
+    pub fn merge_presets(configured: Vec<ProviderPreset>) -> Vec<ProviderPreset> {
+        let mut merged = Self::default_presets();
+        for p in configured {
+            if !merged.iter().any(|q| q.issuer_url == p.issuer_url) {
+                merged.push(p);
+            }
+        }
+        merged
+    }
+
+    /// Preset list for the picker: the built-in [`default_presets`] followed by
+    /// any operator-configured `[seed.social] presets`. A missing or malformed
+    /// config key just yields the built-ins — the picker is never empty.
+    pub async fn load_with_defaults(tenant: &mut Tenant) -> Vec<ProviderPreset> {
+        Self::merge_presets(Self::load(tenant).await)
     }
 
     pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
@@ -651,4 +693,67 @@ pub async fn all_configs(req: &mut Request, depot: &mut Depot, res: &mut Respons
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SocialDTO;
+
+    fn preset(name: &str, issuer_url: &str) -> super::ProviderPreset {
+        super::ProviderPreset {
+            name: name.into(),
+            issuer_url: issuer_url.into(),
+            docs: None,
+        }
+    }
+
+    #[test]
+    fn default_presets_are_the_well_known_issuers() {
+        let defaults = SocialDTO::default_presets();
+        assert!(!defaults.is_empty(), "the picker must never be empty");
+        for issuer in [
+            "https://accounts.google.com",
+            "https://login.microsoftonline.com/common/v2.0",
+            "https://appleid.apple.com",
+        ] {
+            assert!(
+                defaults.iter().any(|p| p.issuer_url == issuer),
+                "missing built-in issuer {issuer}"
+            );
+        }
+        // Deduped by issuer_url: Mantine requires unique option values.
+        let urls: std::collections::HashSet<_> =
+            defaults.iter().map(|p| p.issuer_url.as_str()).collect();
+        assert_eq!(urls.len(), defaults.len(), "duplicate issuer_url in defaults");
+    }
+
+    #[test]
+    fn merge_keeps_defaults_and_dedupes_configured() {
+        // No config -> just the built-ins (the pre-config default the picker
+        // used to show as an empty text box).
+        assert_eq!(SocialDTO::merge_presets(vec![]), SocialDTO::default_presets());
+
+        // A configured entry whose issuer_url matches a built-in must not
+        // duplicate it.
+        let dup = SocialDTO::merge_presets(vec![preset("Google", "https://accounts.google.com")]);
+        let google = dup
+            .iter()
+            .filter(|p| p.issuer_url == "https://accounts.google.com")
+            .count();
+        assert_eq!(google, 1, "a configured dup of a built-in must not repeat");
+        assert_eq!(dup.len(), SocialDTO::default_presets().len());
+
+        // New issuer_urls are appended, in order, alongside the built-ins.
+        let two = SocialDTO::merge_presets(vec![
+            preset("Auth0", "https://my-tenant.auth0.com"),
+            preset("Okta", "https://my-org.okta.com"),
+        ]);
+        assert_eq!(two.len(), SocialDTO::default_presets().len() + 2);
+        assert!(two.iter().any(|p| p.issuer_url == "https://my-tenant.auth0.com"));
+        assert!(two.iter().any(|p| p.issuer_url == "https://my-org.okta.com"));
+        assert!(
+            two.iter().any(|p| p.issuer_url == "https://accounts.google.com"),
+            "built-ins must survive a non-empty config"
+        );
+    }
 }

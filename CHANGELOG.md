@@ -5,6 +5,11 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- **Social providers** (`src/config.rs`, `src/social.rs`): the admin "Social
+  providers" Issuer-URL picker now ships a built-in set of tenant-independent
+  well-known OIDC issuers (Google, Microsoft, Apple), so it offers choices out of
+  the box instead of an empty free-text field. Operator `[seed.social] presets`
+  merge on top, deduped by `issuer_url`.
 - **Mailer abstraction** (`src/mailer.rs`): email delivery is now behind a
   `Mailer` trait with three backends, so a self-hosted Janux no longer depends
   on the Resend SaaS.

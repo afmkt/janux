@@ -1527,7 +1527,9 @@ pub async fn social_presets(req: &mut Request, depot: &mut Depot, res: &mut Resp
         res.render(Json(ApiProblem::not_found("Unknown domain")));
         return;
     };
-    let presets = crate::config::SocialDTO::load(&mut tenant).await;
+    // Built-in well-known issuers always present; operator `[seed.social]`
+    // presets merge on top, so the Issuer-URL picker is never empty.
+    let presets = crate::config::SocialDTO::load_with_defaults(&mut tenant).await;
     res.status_code(StatusCode::OK);
     res.render(Json(ApiResponse::ok(presets)));
 }
