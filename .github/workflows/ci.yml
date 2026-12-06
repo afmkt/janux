@@ -37,19 +37,48 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
 
-      # frontend/dist is embedded at compile time (rust-embed), so the
-      # frontend must be built before any cargo build/test.
+      # frontend/dist is embedded by rust-embed, which checks the folder's
+      # EXISTENCE at compile time — even in debug (verified: `cargo build
+      # --bin openapi` errors with "no method `get` for `Assets`" when dist is
+      # absent, because the openapi binary re-includes src/pages.rs). The spec
+      # generation never reads the embedded assets, so an empty placeholder is
+      # enough to satisfy the compile; the real dist is built from the freshly
+      # generated client, below.
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci
+
+      # H11: a complete rebuild is backend -> OpenAPI spec -> frontend.
+      # frontend/openapi.json and the generated client are committed artifacts,
+      # so regenerate BOTH from the current backend BEFORE building the frontend:
+      # the shipped dist is then built from a fresh contract, not a possibly-
+      # stale committed one. The drift check fails CI when the committed
+      # artifacts do not match a fresh generation, keeping `just build` (which
+      # consumes the committed artifacts) consistent with what CI ships.
+      - name: Generate OpenAPI contract + drift check
+        run: |
+          # rust-embed needs dist to exist to compile the openapi binary; an
+          # empty placeholder suffices (the spec does not read the assets).
+          mkdir -p frontend/dist
+          cargo run -q --bin openapi > frontend/openapi.json
+          cd frontend && npm run openapi && cd ..
+          git diff --exit-code frontend/openapi.json frontend/src/api || {
+            echo "::error::OpenAPI contract drift — run 'just openapi' and commit the result"
+            exit 1
+          }
+
+      # Build the frontend from the freshly generated client (generate-then-
+      # consume): this replaces the empty dist placeholder above. janux embeds
+      # this dist via rust-embed, so it must precede `cargo build --bin janux`.
       - name: Build frontend
         working-directory: frontend
-        run: |
-          npm ci
-          npm run build
+        run: npm run build
 
       # G-164: the frontend has a lint gate and a (small) vitest suite —
       # CI never ran either, so regressions landed silently.
@@ -61,18 +90,6 @@ jobs:
         working-directory: frontend
         run: npm run test
 
-      # H11: frontend/openapi.json and the generated client are committed
-      # artifacts — regeneration used to be a manual `just openapi`, so the
-      # contract silently drifted from the endpoint declarations. CI now
-      # regenerates both and fails on any diff.
-      - name: OpenAPI contract drift check
-        run: |
-          cargo run -q --bin openapi > frontend/openapi.json
-          cd frontend && npm run openapi && cd ..
-          git diff --exit-code frontend/openapi.json frontend/src/api || {
-            echo "::error::OpenAPI contract drift — run 'just openapi' and commit the result"
-            exit 1
-          }
       # - name: Check formatting
       #   run: cargo fmt -- --check
 
