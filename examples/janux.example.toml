@@ -228,7 +228,10 @@ endpoint = "dysmsapi.aliyuncs.com"
 # them for tenant-specific IdPs (Auth0 / Okta / Keycloak), each with its own
 # issuer URL (or type it at runtime in the picker). The issuer must publish
 # /.well-known/openid-configuration — janux discovers the authorize/token/JWKS
-# endpoints from it, so OAuth-only providers (e.g. GitHub) are not valid here.
+# endpoints from it. An OAuth2-only IdP that publishes NO discovery document
+# (GitHub, for example) carries its endpoints in the preset's `oauth2` block
+# instead, so selecting it pre-fills the create form — see the GitHub preset
+# below.
 [seed.social]
 # Tenant-specific IdPs — uncomment and set your own issuer URL:
 presets = [
@@ -241,6 +244,13 @@ presets = [
   # { name = "Zitadel", issuer_url = "https://zitadel.example.com/oidc", docs = "https://opendoc.zitadel.ch" },
   # { name = "Authelia", issuer_url = "https://authelia.example.com/identity", docs = "https://www.authelia.com" },
   # { name = "CAS", issuer_url = "https://cas.example.com/cas", docs = "https://apereo-cas.readthedocs.io" },
+  # OAuth2-only (no /.well-known/openid-configuration): the `oauth2` block
+  # supplies the authorize/token/user endpoints, so selecting this preset in the
+  # admin picker builds an OAuth2-only provider with no discovery hop — the
+  # operator only adds client_id / client_secret / redirect_uri. `issuer_url` is
+  # a display / dedup key; `subject` MUST be a stable id (GitHub's numeric `id`,
+  # not the renameable `login`); `email_uri` is GitHub's separate email endpoint.
+  # { name = "GitHub", issuer_url = "https://github.com", docs = "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app", oauth2 = { auth_uri = "https://github.com/login/oauth/authorize", token_uri = "https://github.com/login/oauth/access_token", user_uri = "https://api.github.com/user", subject = "id", email_uri = "https://api.github.com/user/emails" } },
 ]
 
 # Real social providers seeded as login options on boot: each becomes a
@@ -253,14 +263,9 @@ presets = [
 #
 # Uncomment an entry and fill in real credentials to enable it. A provider with
 # placeholder credentials would list a button that fails at login, so none are
-# active by default.
+# active by default. To add an OAuth2-only IdP (GitHub) use the `oauth2` preset
+# above — selecting it in the admin picker pre-fills the endpoints and the create
+# form submits them, so no `providers` entry is needed.
 providers = [
   # { id = "google", client_id = "your-google-client-id", client_secret = "your-google-client-secret", issuer_url = "https://accounts.google.com", redirect_uri = "https://localhost/api/v1/auth/social/google/verify" },
-
-  # OAuth2-only IdP (no /.well-known/openid-configuration): add the `oauth2`
-  # block and janux builds the client straight from it — no discovery hop.
-  # `issuer_url` is a display / dedup key only; the endpoints come from `oauth2`.
-  # `subject` must be a STABLE id (GitHub's numeric `id`, not the renameable
-  # `login`); the binding is (provider, subject). Scopes are provider-specific.
-  # { id = "github", client_id = "your-github-client-id", client_secret = "your-github-client-secret", issuer_url = "https://github.com", redirect_uri = "https://localhost/api/v1/auth/social/github/verify", scopes = ["read:user", "user:email"], oauth2 = { auth_uri = "https://github.com/login/oauth/authorize", token_uri = "https://github.com/login/oauth/access_token", user_uri = "https://api.github.com/user", subject = "id", email_uri = "https://api.github.com/user/emails" } },
 ]

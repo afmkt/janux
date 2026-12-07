@@ -178,7 +178,7 @@ pub(crate) fn default_scopes() -> Vec<String> {
 ///
 /// This is what lets an operator add an OAuth2-only IdP via `[seed.social]` in
 /// `janux.toml` with no code change.
-#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct OAuth2Config {
     /// The authorization endpoint the browser is redirected to.
     pub auth_uri: String,

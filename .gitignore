@@ -13,3 +13,10 @@ janux.toml
 .venv/
 __pycache__/
 *.pyc
+
+# ── examples/ is fully tracked ────────────────────────────────────────────────
+# The demo fixtures (compose, Caddy, the working janux.toml, templates) are
+# committed. The per-run/secret patterns above (notably `janux.toml`) must not
+# swallow them — only the root janux.toml stays ignored.
+!examples/
+!examples/**

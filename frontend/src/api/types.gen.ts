@@ -179,6 +179,7 @@ export type OpenapiConfigProviderPreset = {
     docs?: string | null;
     issuer_url: string;
     name: string;
+    oauth2?: (null | OpenapiSocialOAuth2Config) & unknown;
 };
 
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';

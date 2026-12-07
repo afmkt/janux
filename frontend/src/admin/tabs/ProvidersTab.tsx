@@ -65,6 +65,15 @@ function ProvidersTab() {
     .map((p) => ({ value: p.issuer_url, label: p.issuer_url }))
   const presetNames = new Map(presets.map((p) => [p.issuer_url, p.name] as const))
 
+  // An OAuth2-only preset (e.g. GitHub) carries its authorize/token/user
+  // endpoints — it publishes no /.well-known/openid-configuration, so those come
+  // from the preset instead of discovery. Selecting it pre-fills the create
+  // body's oauth2 block; the operator still supplies client_id, client_secret
+  // and redirect_uri. A plain OIDC preset (Google/…) leaves this null, so the
+  // create body is unchanged and discovery proceeds as before.
+  const selectedPreset = presets.find((p) => p.issuer_url === issuerUrl.trim())
+  const presetOAuth2 = selectedPreset?.oauth2 ?? null
+
   // Match the operator's typing against the preset name (what they search by),
   // falling back to the URL. Mantine feeds the field's current value back as the
   // dropdown search, and a *selected* preset leaves its full URL there — so a URL
@@ -114,6 +123,7 @@ function ProvidersTab() {
           client_id: clientId.trim(),
           client_secret: clientSecret.trim(),
           redirect_uri: redirectUri.trim(),
+          ...(presetOAuth2 ? { oauth2: presetOAuth2 } : {}),
         },
       }),
     )
@@ -188,6 +198,14 @@ function ProvidersTab() {
           Create
         </Button>
       </Group>
+      {presetOAuth2 ? (
+        <Text size="xs" c="dimmed">
+          OAuth2-only preset ({selectedPreset?.name ?? selectedPreset?.issuer_url}):
+          authorize/token/user endpoints come from the preset — no
+          /.well-known/openid-configuration discovery. Only client_id,
+          client_secret and redirect_uri are needed.
+        </Text>
+      ) : null}
       {suggestedRedirect ? (
         <Group align="center" gap="xs" wrap="wrap">
           <Code block className="url-suggest">

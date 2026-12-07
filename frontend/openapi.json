@@ -283,6 +283,23 @@
           },
           "name": {
             "type": "string"
+          },
+          "oauth2": {
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/openapi.social.OAuth2Config"
+                  }
+                ]
+              },
+              {
+                "description": "OAuth2-only API entries. When present, this preset is an OAuth2-only IdP\n(e.g. GitHub) that publishes no `/.well-known/openid-configuration`, so\nits authorize/token/user endpoints come from here instead of discovery.\nSelecting it in the picker pre-fills the create form's `oauth2` block, so\nthe operator only supplies client_id / client_secret / redirect_uri.\n`issuer_url` stays a display / dedup key only."
+              }
+            ]
           }
         },
         "required": [

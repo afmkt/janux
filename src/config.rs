@@ -560,6 +560,14 @@ pub struct ProviderPreset {
     /// Optional link to the IdP's app-creation docs, shown alongside the preset.
     #[serde(default)]
     pub docs: Option<String>,
+    /// OAuth2-only API entries. When present, this preset is an OAuth2-only IdP
+    /// (e.g. GitHub) that publishes no `/.well-known/openid-configuration`, so
+    /// its authorize/token/user endpoints come from here instead of discovery.
+    /// Selecting it in the picker pre-fills the create form's `oauth2` block, so
+    /// the operator only supplies client_id / client_secret / redirect_uri.
+    /// `issuer_url` stays a display / dedup key only.
+    #[serde(default)]
+    pub oauth2: Option<crate::social::OAuth2Config>,
 }
 
 /// One social provider to seed as a real `SocialProvider` row on boot, so the
@@ -636,6 +644,7 @@ impl SocialDTO {
             name: name.into(),
             issuer_url: issuer_url.into(),
             docs: None,
+            oauth2: None,
         })
         .collect()
     }
@@ -719,6 +728,7 @@ mod tests {
             name: name.into(),
             issuer_url: issuer_url.into(),
             docs: None,
+            oauth2: None,
         }
     }
 
