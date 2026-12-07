@@ -15,14 +15,15 @@ import {
   openapiOtpAddVerify,
   openapiPasskeyRequest,
   openapiPasskeyVerify,
+  openapiSocialAllProviders,
   openapiTotpEnroll,
   openapiTotpVerify,
 } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
-import { envelope } from '../api'
+import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useApi, useWhoami, isAdmin } from '../common'
+import { useApi, useMount, useWhoami, isAdmin } from '../common'
 import { UserSelect } from './UserSelect'
 
 function AccountTab() {
@@ -45,6 +46,25 @@ function AccountTab() {
   const [credName, setCredName] = useState('default')
   const [pending, setPending] = useState<{ token: string; uri: string; qr: string } | null>(null)
   const [code, setCode] = useState('')
+
+  // Social accounts the operator has configured (the "Connect" list). A social
+  // credential links to the current user's own account, so it is a self-service
+  // action offered only in the self view.
+  const [socialProviders, setSocialProviders] = useState<{ id: string }[]>([])
+  const loadSocialProviders = async () => {
+    const { ok, data } = await run(() => openapiSocialAllProviders())
+    if (!ok) return
+    setSocialProviders(pageItems<{ id: string }>(data).map((r) => ({ id: r.id })))
+  }
+  useMount(loadSocialProviders)
+
+  // A "Connect {id}" link starts the session-gated OAuth dance at the link
+  // endpoint, landing back on /admin with a result marker the console surfaces.
+  // The endpoint needs a fresh (sudo) session; a 403 there prompts re-sign-in.
+  const connectSocial = (id: string) => {
+    const url = `/api/v1/auth/social/${encodeURIComponent(id)}/link?redirect_uri=${encodeURIComponent('/admin')}`
+    window.location.assign(url)
+  }
 
   const addEmail = async () => {
     if (!email.trim()) return
@@ -349,6 +369,34 @@ function AccountTab() {
         )}
       </Card>
       </div>
+
+      {/* Social accounts: link a configured IdP to this account. Session-gated
+          (sudo mode), like the other self-service credential adds above; the
+          dance returns to /admin with a result banner. */}
+      {socialProviders.length > 0 && (
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Social accounts
+          </Title>
+          <Text size="xs" c="dimmed" mb="md">
+            Connect a configured provider to sign in with it. A provider links to
+            one account; the first link wins, so unlink it before linking
+            elsewhere.
+          </Text>
+          <Group wrap="wrap">
+            {socialProviders.map((p) => (
+              <Button
+                key={p.id}
+                variant="default"
+                onClick={() => connectSocial(p.id)}
+                disabled={busy}
+              >
+                Connect {p.id}
+              </Button>
+            ))}
+          </Group>
+        </Card>
+      )}
       </>
       ) : (
         <Card withBorder>

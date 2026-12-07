@@ -3181,6 +3181,30 @@ export type OpenapiSocialLink2Errors = {
 
 export type OpenapiSocialLink2Error = OpenapiSocialLink2Errors[keyof OpenapiSocialLink2Errors];
 
+export type OpenapiSocialOnboardData = {
+    body?: never;
+    path: {
+        /**
+         * Provider id, e.g. `github`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/social/{id}/onboard';
+};
+
+export type OpenapiSocialOnboard2Data = {
+    body?: never;
+    path: {
+        /**
+         * Provider id, e.g. `github`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/social/{id}/onboard';
+};
+
 export type OpenapiSocialRequestData = {
     body?: never;
     path: {

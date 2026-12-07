@@ -245,6 +245,16 @@ pub fn api(disable_rate_limits: bool) -> Router {
                                 .get(crate::social::request),
                         )
                         .push(
+                            // Onboard a NEW user via social (create-or-refuse,
+                            // no session): mirrors the `totp`/`passkey`
+                            // `onboard` pattern. The existing `request` stays
+                            // sign-in-only (refuse-create); onboarding finishes
+                            // at the shared `verify` callback.
+                            Router::with_path("social/{id}/onboard")
+                                .post(crate::social::onboard)
+                                .get(crate::social::onboard),
+                        )
+                        .push(
                             // session-gated identity link — starts the same
                             // OAuth dance flagged for the callback to attach the
                             // IdP binding to the session's own account.

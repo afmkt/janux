@@ -26,6 +26,18 @@ import { passkeyCeremony } from './webauthn'
 const ERROR_TEXT: Record<string, string> = {
   session_expired: 'Your session expired — please sign in again.',
   invalid_state: 'This sign-in link is no longer valid — please try again.',
+  // Social identity resolution: the `social/{id}/{verify|onboard}` refuse
+  // surfaces redirect back to /login with one of these markers.
+  social_no_binding:
+    'No account is linked to this social login. Use “Sign up” to create one, or sign in and link it from your profile.',
+  social_name_taken:
+    'That user name is already taken. Pick another, or sign in to link this provider to the existing account.',
+  social_linked_elsewhere:
+    'This social login is already linked to another account, so it cannot be used here.',
+  social_missing_name: 'Enter the user name for the new account, then continue.',
+  social_link_failed: 'Linking this provider to your account did not complete.',
+  social_link_stale: 'This link request expired — start it again from your profile.',
+  social_foreign_binding: 'This social login belongs to another account and cannot be linked.',
 }
 
 const params = new URLSearchParams(window.location.search)
@@ -159,6 +171,18 @@ function App() {
       .catch((e: Error) => setLoadError(e.message))
   }, [finish])
 
+  // A social-refuse / link failure arrives as ?error=<marker>; the `error`
+  // state captured it on mount, so strip it from the URL now — a refresh or
+  // back-navigation must not re-raise a stale marker. `urlError` is a module
+  // constant read once on mount, so the effect runs a single time.
+  useEffect(() => {
+    if (!urlError) return
+    const p = new URLSearchParams(window.location.search)
+    p.delete('error')
+    const qs = p.toString()
+    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname)
+  }, [])
+
   const factors = discovery?.janux_factors ?? {}
   const emailFactor = factors.email
   const otpFactor = factors.otp
@@ -286,6 +310,25 @@ function App() {
     }
   }
 
+  // Build a social dance URL carrying the parked OIDC return context (G-60)
+  // and the typed user name. `name` rides on the query for both entries; the
+  // create-or-refuse `onboard` endpoint uses it to set the new user's name,
+  // while `verify` (sign-in) ignores it. Empty names are omitted so a
+  // nameless sign-in still works.
+  const socialUrl = (base: string) => {
+    const ctx = new URLSearchParams()
+    const clientId = params.get('client_id')
+    const state = params.get('state')
+    const redirectUri = params.get('redirect_uri')
+    if (clientId) ctx.set('client_id', clientId)
+    if (state) ctx.set('state', state)
+    if (redirectUri) ctx.set('redirect_uri', redirectUri)
+    const name = username.trim()
+    if (name) ctx.set('name', name)
+    const qs = ctx.toString()
+    return qs ? `${base}?${qs}` : base
+  }
+
   return (
     <ThemeProvider>
       <Container size="xs" py="xl">
@@ -349,29 +392,43 @@ function App() {
                     </>
                   )}
 
+                  {socialProviders.length > 0 && !username.trim() && (
+                    <Text c="dimmed" size="xs">
+                      Enter your user name to continue with a social account.
+                    </Text>
+                  )}
+                  {/* Sign-in entry: resolves to an existing account by its social
+                      binding (refuses to create). */}
                   {socialProviders.map((p) => (
                     <Button
-                      key={p.id}
+                      key={`signin-${p.id}`}
                       variant="default"
                       fullWidth
-                      disabled={busy}
+                      disabled={!username.trim() || busy}
                       onClick={() => {
-                        // Carry the return context through the IdP hop (G-60):
-                        // parked OIDC client_id/state, or a plain redirect_uri.
-                        const ctx = new URLSearchParams()
-                        const clientId = params.get('client_id')
-                        const state = params.get('state')
-                        const redirectUri = params.get('redirect_uri')
-                        if (clientId) ctx.set('client_id', clientId)
-                        if (state) ctx.set('state', state)
-                        if (redirectUri) ctx.set('redirect_uri', redirectUri)
-                        const qs = ctx.toString()
-                        window.location.href = qs ? `${p.request}?${qs}` : p.request
+                        window.location.href = socialUrl(p.request)
                       }}
                     >
-                      Continue with {p.id}
+                      Sign in with {p.id}
                     </Button>
                   ))}
+                  {/* Onboarding entry: create-or-refuse, using the typed user
+                      name for the new account. */}
+                  {socialProviders.map((p) =>
+                    p.onboard ? (
+                      <Button
+                        key={`signup-${p.id}`}
+                        variant="default"
+                        fullWidth
+                        disabled={!username.trim() || busy}
+                        onClick={() => {
+                          window.location.href = socialUrl(p.onboard!)
+                        }}
+                      >
+                        Sign up with {p.id}
+                      </Button>
+                    ) : null,
+                  )}
                 </>
               )}
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   Accordion,
+  Alert,
   Avatar,
   Badge,
   Button,
@@ -266,6 +267,21 @@ function Console() {
   const [openGroup, setOpenGroup] = useState<string | null>(
     () => groupFor(route.section) ?? null,
   )
+  // A social-link dance returns to /admin carrying `?social_linked=<id>` or
+  // `?social_link_failed=<id>`; capture the result once (like the login URL
+  // error) so it renders as a one-shot banner on the account tab.
+  const [linkNotice, setLinkNotice] = useState<{ color: string; text: string } | null>(() => {
+    const p = new URLSearchParams(window.location.search)
+    const linked = p.get('social_linked')
+    const failed = p.get('social_link_failed')
+    if (linked) return { color: 'green', text: `Social provider “${linked}” linked to your account.` }
+    if (failed)
+      return {
+        color: 'red',
+        text: `Linking “${failed}” did not complete — it may already be linked to another account.`,
+      }
+    return null
+  })
   const { me } = useWhoami()
   const mobile = useMediaQuery('(max-width: 767px)')
 
@@ -287,6 +303,19 @@ function Console() {
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  // Strip the one-shot result marker and land on the account tab, where the
+  // "Connect" action lives. Runs once, only when a marker was captured.
+  useEffect(() => {
+    if (!linkNotice) return
+    const p = new URLSearchParams(window.location.search)
+    p.delete('social_linked')
+    p.delete('social_link_failed')
+    const qs = p.toString()
+    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname)
+    window.location.hash = hashFor('account')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const navigate = (next: Section) => {
@@ -372,6 +401,16 @@ function Console() {
                 {subtitle}
               </Text>
             </div>
+            {linkNotice && (
+              <Alert
+                color={linkNotice.color}
+                title="Social provider"
+                withCloseButton
+                onClose={() => setLinkNotice(null)}
+              >
+                {linkNotice.text}
+              </Alert>
+            )}
             {signal && <SignalPanel kind={signal} onDone={() => setSignal(null)} />}
             <SectionContent
               section={route.section}
