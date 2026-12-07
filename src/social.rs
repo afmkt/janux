@@ -21,8 +21,23 @@ use oauth2::{AuthorizationCode, CsrfToken, RedirectUrl};
 /// callback flow holds). Built on the reqwest re-exported by `oauth2`:
 /// the `AsyncHttpClient` impls exist for THAT client type (reqwest 0.12),
 /// while the workspace's own reqwest is a newer, distinct type.
+///
+/// A `User-Agent` is pinned on every request: several REST APIs — GitHub's
+/// most notably — reject a request that carries none, answering `403` with an
+/// HTML body ("Request forbidden by administrative rules") instead of JSON.
+/// That hit the OAuth2-only identity fetch (`fetch_json` -> `user_uri`/
+/// `email_uri`), whose plain `.get()` never goes through the `oauth2` crate's
+/// own request builder (the only reason the code/token exchange above still
+/// got a UA). A generic agent is accepted by every provider, so a client-level
+/// default covers discovery, token, and user/email calls alike.
 fn social_http_client() -> HttpClient {
+    let mut headers = oauth2::reqwest::header::HeaderMap::new();
+    headers.insert(
+        oauth2::reqwest::header::USER_AGENT,
+        oauth2::reqwest::header::HeaderValue::from_static("janux"),
+    );
     HttpClient::builder()
+        .default_headers(headers)
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -2091,6 +2106,18 @@ mod tests {
         res.render(Json(serde_json::json!({ "ok": true })));
     }
 
+    /// Records the `User-Agent` the caller sent, as JSON (the test reads it via
+    /// `.text()` — the oauth2-reexported reqwest lacks the `json` feature).
+    #[handler]
+    async fn mock_user_agent(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        let ua = req
+            .headers()
+            .get(salvo::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("<none>");
+        res.render(Json(serde_json::json!({ "user_agent": ua })));
+    }
+
     /// Spawn a real HTTP server serving the mock discovery document and
     /// return its issuer URL.
     async fn spawn_mock_issuer() -> String {
@@ -2110,6 +2137,43 @@ mod tests {
     }
 
     // ── regression tests ─────────────────────────────────────────────
+
+    /// The shared social HTTP client must pin a `User-Agent` on every request.
+    /// Several IdP REST APIs — GitHub's most notably — reject a request that
+    /// carries none, answering `403` with an HTML body instead of JSON, which
+    /// broke the OAuth2-only identity fetch (`fetch_json` -> `user_uri`). The
+    /// user/email call is a plain `.get()` that never passes through the oauth2
+    /// crate's own request builder (the sole reason the token exchange above
+    /// still got a UA), so the agent is pinned client-wide.
+    #[tokio::test]
+    async fn social_http_client_pins_user_agent() {
+        let router = Router::new().push(Router::with_path("ua").get(mock_user_agent));
+        let acceptor = TcpListener::new("127.0.0.1:0").bind().await;
+        let addr = acceptor.local_addr().expect("bound addr");
+        tokio::spawn(async move {
+            Server::new(acceptor).serve(router).await;
+        });
+
+        let client = social_http_client();
+        // The spawned server needs a tick to accept; retry briefly so the test
+        // is deterministic regardless of runtime scheduling.
+        let mut last = String::new();
+        for _ in 0..50 {
+            match client.get(format!("http://{addr}/ua")).send().await {
+                Ok(resp) => {
+                    last = resp.text().await.unwrap_or_default();
+                    if !last.is_empty() {
+                        break;
+                    }
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+        assert!(
+            last.contains("janux"),
+            "the social HTTP client must pin a User-Agent on every request; response was: {last}"
+        );
+    }
 
     fn session_with_context() -> SocialAuthSession {
         SocialAuthSession {
