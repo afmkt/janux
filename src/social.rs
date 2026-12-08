@@ -582,6 +582,28 @@ impl Tenant {
         .await
         .map_err(Into::into)
     }
+
+    /// Remove every binding of one provider for a user (self-service unlink:
+    /// the holder knows the provider, not the IdP subject). Mirrors
+    /// [`oauth2_delete`], which keys on the `(provider, subject)` pair.
+    pub async fn oauth2_delete_by_provider(
+        &mut self,
+        user_name: &str,
+        provider: &str,
+    ) -> Result<()> {
+        let user = self.user(user_name).await?;
+        OAuth2::filter(
+            OAuth2::fields()
+                .provider_id()
+                .eq(provider)
+                .and(OAuth2::fields().user_id().eq(user.id)),
+        )
+        .delete()
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
 }
 
 // Parsed token response fields; kept for protocol completeness even where
@@ -1955,6 +1977,90 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+struct UnlinkSelfRequest {
+    pub provider: String,
+}
+
+#[endpoint(
+    summary = "Unlink a social provider from the authenticated user's own account",
+    description = "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removes the session user's binding(s) for the provider.",
+    request_body = UnlinkSelfRequest,
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<()>),
+        (status_code = 400, description = "Refused — last login factor, or the provider is not linked", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Sudo window expired — re-authenticate", body = ApiProblem)
+    )
+)]
+pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Sudo gate (G-132): stripping a login factor needs a freshly
+    // authenticated session — a stolen-and-rotated session must not be able
+    // to lock the victim out.
+    let user = match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) if !crate::verify::session_is_fresh(v) => {
+            crate::verify::mark_reauth_required(res);
+            res.render(Json(ApiProblem::forbidden()));
+            return;
+        }
+        Ok(v) => v.jwt_data.username.clone(),
+        Err(_) => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let Some(req_request) = crate::utils::extract::<UnlinkSelfRequest>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Invalid request")));
+        return;
+    };
+    let provider = req_request.provider.trim().to_string();
+    if provider.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Provider is required")));
+        return;
+    }
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Failed to find tenant")));
+        return;
+    };
+    // Last-factor guard: refuse a removal that would leave no login factor.
+    // Fail closed — an uncomputable count refuses rather than risk a lockout.
+    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            &format!("social:{provider}"),
+            &format!("user={user},flow=unlink-self,refused=last-factor"),
+        );
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "This is your only login factor — unlinking it would lock you out. Link another credential first.",
+        )));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("social:{provider}"),
+        &format!("user={user},flow=unlink-self"),
+    );
+    match tenant.oauth2_delete_by_provider(&user, &provider).await {
+        Ok(()) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Failed to unlink provider")));
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllIdentityRequest {
     pub name: Option<String>,
 }
@@ -1966,36 +2072,68 @@ struct IdentityEntry {
 }
 
 #[endpoint(
-    summary = "Return all social identity of a user",
+    summary = "List a target user's social identities: self for any session, any user for admin",
     request_body = AllIdentityRequest,
     responses(
         (status_code = 200, description = "Success", body = ApiResponse<Vec<IdentityEntry>>),
         (status_code = 400, description = "Failure", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not read this user's credentials", body = ApiProblem)
     )
 )]
 pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // G-140: identity *listing* is self-scoped by default. Any authenticated
+    // caller reads its own bindings; only an admin-tier caller may name a
+    // different user. `name` omitted → the caller's own user. Fail closed
+    // without a session. Mirrors `email::list_emails`.
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = crate::utils::extract::<AllIdentityRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && let Ok(data) = tenant.all_oauth2(req_request.name.as_deref()).await
     {
-        let tmp: Vec<IdentityEntry> = data
-            .iter()
-            .map(|a| IdentityEntry {
-                provider: a.provider_id.clone(),
-                provider_user_id: a.provider_user_id.clone(),
-                name: a.user.get().name.clone(),
-            })
-            .collect();
-        res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse {
-            ok: true,
-            data: Some(tmp),
-        }));
-        return;
+        // Resolve the target: an explicit `name`, else the caller's own user.
+        let target_name = match &caller {
+            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
+            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        };
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            "list",
+            &format!("user={},flow=list", target_name),
+        );
+        if !target_name.is_empty() && let Ok(target) = tenant.user(&target_name).await {
+            if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+                crate::utils::render_admin_error(res, e);
+                return;
+            }
+            if let Ok(data) = tenant.all_oauth2(Some(target_name.as_str())).await {
+                let tmp: Vec<IdentityEntry> = data
+                    .iter()
+                    .map(|a| IdentityEntry {
+                        provider: a.provider_id.clone(),
+                        provider_user_id: a.provider_user_id.clone(),
+                        name: target.name.clone(),
+                    })
+                    .collect();
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse {
+                    ok: true,
+                    data: Some(tmp),
+                }));
+                return;
+            }
+        }
     }
 
     let err = ApiProblem::validation_error("Failed to parse request body");
@@ -3563,5 +3701,92 @@ mod tests {
             Some("octocat@github.com"),
             "the primary+verified email wins from the email_uri array"
         );
+    }
+
+    // ── self-scoped listing gate (G-140) ─────────────────────────────
+
+    /// A session carrying alice's REAL surrogate id, so the listing gate's
+    /// self-check (`d.user == target.id`) resolves the way it does in
+    /// production — where `user` is the UUID, not a placeholder.
+    #[handler]
+    async fn inject_alice_id_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        let user = {
+            let state = depot.get_typed_mut::<ServerState>().unwrap();
+            let mut user = "alice".to_string();
+            if let Some(mut tenant) = state.storage.tenant_by_domain(DOMAIN) {
+                if let Ok(u) = tenant.user("alice").await {
+                    user = u.id.to_string();
+                }
+            }
+            user
+        };
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: crate::db::JwtData {
+                user,
+                username: "alice".to_string(),
+                domain: DOMAIN.to_string(),
+                mfa: std::collections::HashSet::new(),
+                roles: std::collections::HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: DOMAIN.to_string(),
+            auth_time: Some(jiff::Timestamp::now().as_second().max(0) as usize),
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    /// `name` omitted → the caller lists its OWN social bindings.
+    #[tokio::test]
+    async fn list_identities_self_scopes_to_caller() {
+        let (state, _tmp) = social_test_env("https://idp.example.com").await;
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user_create("alice").await.expect("alice");
+            tenant
+                .oauth2_create("alice", "mockp".to_string(), "subject-1".to_string())
+                .await
+                .expect("binding");
+        }
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("social/list").hoop(inject_alice_id_session).post(all_oauth2)),
+        );
+        let res = salvo::test::TestClient::post("http://localhost/social/list")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({}))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+    }
+
+    /// A non-admin naming another user is refused — the gate that keeps one
+    /// account from enumerating another's social bindings.
+    #[tokio::test]
+    async fn list_identities_non_admin_cannot_name_other() {
+        let (state, _tmp) = social_test_env("https://idp.example.com").await;
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user_create("alice").await.expect("alice");
+            tenant.user_create("bob").await.expect("bob");
+        }
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("social/list").hoop(inject_alice_session).post(all_oauth2)),
+        );
+        let res = salvo::test::TestClient::post("http://localhost/social/list")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "name": "bob" }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
     }
 }

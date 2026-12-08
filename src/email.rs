@@ -752,6 +752,90 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+struct RemoveSelfRequest {
+    pub email: String,
+}
+
+#[endpoint(
+    summary = "Remove an email address from the authenticated user's own account",
+    description = "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The address must belong to the session's own user.",
+    request_body = RemoveSelfRequest,
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<()>),
+        (status_code = 400, description = "Refused — last login factor, or the address is not yours", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Sudo window expired — re-authenticate", body = ApiProblem)
+    )
+)]
+pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Sudo gate (G-132): stripping a login factor needs a freshly
+    // authenticated session — a stolen-and-rotated session must not be able
+    // to lock the victim out.
+    let user = match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) if !crate::verify::session_is_fresh(v) => {
+            crate::verify::mark_reauth_required(res);
+            res.render(Json(ApiProblem::forbidden()));
+            return;
+        }
+        Ok(v) => v.jwt_data.username.clone(),
+        Err(_) => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let Some(req_request) = extract::<RemoveSelfRequest>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Invalid request")));
+        return;
+    };
+    let email = req_request.email.trim().to_string();
+    if email.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Email is required")));
+        return;
+    }
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Failed to find tenant")));
+        return;
+    };
+    // Last-factor guard: refuse a removal that would leave no login factor.
+    // Fail closed — an uncomputable count refuses rather than risk a lockout.
+    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            &format!("email:{email}"),
+            &format!("user={user},flow=remove-self,refused=last-factor"),
+        );
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "This is your only login factor — removing it would lock you out. Add another credential first.",
+        )));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("email:{email}"),
+        &format!("user={user},flow=remove-self"),
+    );
+    match tenant.email_delete(&user, &email).await {
+        Ok(()) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Failed to remove email address")));
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct AttachEmailRequest {
     pub name: String,
     pub email: String,
@@ -2683,5 +2767,118 @@ mod tests {
             .expect("owner mark");
         let emails = tenant.all_emails(Some("carol")).await.expect("emails");
         assert!(emails[0].verified, "the owner's attestation upgrades");
+    }
+
+    // ── self-service removal: sudo gate + last-factor guard ───────────
+
+    /// A freshly authenticated session for alice (sudo window open).
+    #[handler]
+    async fn inject_fresh_alice(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: crate::db::JwtData {
+                user: "alice".to_string(),
+                username: "alice".to_string(),
+                domain: DOMAIN.to_string(),
+                mfa: HashSet::new(),
+                roles: HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: DOMAIN.to_string(),
+            auth_time: Some(jiff::Timestamp::now().as_second().max(0) as usize),
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    /// The same identity with the sudo window closed (no `auth_time`):
+    /// credential mutations must refuse it before any guard runs.
+    #[handler]
+    async fn inject_stale_alice(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: crate::db::JwtData {
+                user: "alice".to_string(),
+                username: "alice".to_string(),
+                domain: DOMAIN.to_string(),
+                mfa: HashSet::new(),
+                roles: HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: DOMAIN.to_string(),
+            auth_time: None,
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    fn remove_self_service(
+        state: crate::server::ServerState,
+        session: impl salvo::Handler,
+    ) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("email/remove").hoop(session).post(remove_self)),
+        )
+    }
+
+    /// A removal that leaves another login factor standing succeeds — and the
+    /// guard counts across factor types (her mobile keeps the email removable).
+    #[tokio::test]
+    async fn remove_self_allows_when_another_factor_remains() {
+        let (state, _tmp) = email_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            tenant
+                .mobile_create("alice", "13800000001")
+                .await
+                .expect("mobile");
+        }
+        let service = remove_self_service(state.clone(), inject_fresh_alice);
+        let res = salvo::test::TestClient::post("http://localhost/email/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "email": ALICE_EMAIL }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+    }
+
+    /// The account's only login factor is refused — removing it would lock the
+    /// holder out (G-101), so the guard must catch it before the delete.
+    #[tokio::test]
+    async fn remove_self_refuses_last_factor() {
+        let (state, _tmp) = email_test_env().await;
+        let service = remove_self_service(state.clone(), inject_fresh_alice);
+        let res = salvo::test::TestClient::post("http://localhost/email/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "email": ALICE_EMAIL }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+    }
+
+    /// A stale (non-sudo) session is refused at the gate — a stolen-and-rotated
+    /// session must not be able to strip the holder's factors.
+    #[tokio::test]
+    async fn remove_self_refuses_stale_session() {
+        let (state, _tmp) = email_test_env().await;
+        let service = remove_self_service(state.clone(), inject_stale_alice);
+        let res = salvo::test::TestClient::post("http://localhost/email/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "email": ALICE_EMAIL }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
     }
 }

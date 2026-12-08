@@ -691,6 +691,90 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+struct RemoveSelfRequest {
+    pub mobile: String,
+}
+
+#[endpoint(
+    summary = "Remove a mobile number from the authenticated user's own account",
+    description = "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The number must belong to the session's own user.",
+    request_body = RemoveSelfRequest,
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<()>),
+        (status_code = 400, description = "Refused — last login factor, or the number is not yours", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Sudo window expired — re-authenticate", body = ApiProblem)
+    )
+)]
+pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Sudo gate (G-132): stripping a login factor needs a freshly
+    // authenticated session — a stolen-and-rotated session must not be able
+    // to lock the victim out.
+    let user = match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) if !crate::verify::session_is_fresh(v) => {
+            crate::verify::mark_reauth_required(res);
+            res.render(Json(ApiProblem::forbidden()));
+            return;
+        }
+        Ok(v) => v.jwt_data.username.clone(),
+        Err(_) => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let Some(req_request) = crate::utils::extract::<RemoveSelfRequest>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Invalid request")));
+        return;
+    };
+    let mobile = req_request.mobile.trim().to_string();
+    if mobile.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Mobile is required")));
+        return;
+    }
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Failed to find tenant")));
+        return;
+    };
+    // Last-factor guard: refuse a removal that would leave no login factor.
+    // Fail closed — an uncomputable count refuses rather than risk a lockout.
+    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            &format!("mobile:{mobile}"),
+            &format!("user={user},flow=remove-self,refused=last-factor"),
+        );
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "This is your only login factor — removing it would lock you out. Add another credential first.",
+        )));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("mobile:{mobile}"),
+        &format!("user={user},flow=remove-self"),
+    );
+    match tenant.mobile_delete(&user, &mobile).await {
+        Ok(()) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Failed to remove mobile number")));
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllMobileRequest {
     pub name: Option<String>,
 }
@@ -2594,5 +2678,32 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "an unknown target must be refused, not silently ignored"
         );
+    }
+
+    // ── self-service removal: last-factor guard ───────────────────────
+
+    fn remove_self_service(
+        state: crate::server::ServerState,
+        session: impl salvo::Handler,
+    ) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("otp/remove").hoop(session).post(remove_self)),
+        )
+    }
+
+    /// The account's only login factor (her mobile) is refused — removing it
+    /// would lock the holder out (G-101).
+    #[tokio::test]
+    async fn remove_self_refuses_last_factor() {
+        let (state, _tmp) = otp_test_env().await;
+        let service = remove_self_service(state.clone(), inject_alice_totp_session);
+        let res = salvo::test::TestClient::post("http://localhost/otp/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "mobile": MOBILE }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
     }
 }

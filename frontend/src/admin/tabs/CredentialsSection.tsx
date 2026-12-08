@@ -1,0 +1,797 @@
+import { useCallback, useState } from 'react'
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Group,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+  Title,
+} from '@mantine/core'
+import {
+  openapiEmailAdd,
+  openapiEmailAttach,
+  openapiEmailListEmails,
+  openapiEmailRemove,
+  openapiEmailRemoveSelf,
+  openapiOtpAdd,
+  openapiOtpAddVerify,
+  openapiOtpAttach,
+  openapiOtpAttachVerify,
+  openapiOtpListMobiles,
+  openapiOtpRemove,
+  openapiOtpRemoveSelf,
+  openapiPasskeyDeactivate,
+  openapiPasskeyRemove,
+  openapiPasskeyRequest,
+  openapiPasskeyVerify,
+  openapiSocialAllOauth2,
+  openapiSocialUnlinkSelf,
+  openapiTotpEnroll,
+  openapiTotpListTotp,
+  openapiTotpRemoveSelf,
+  openapiTotpRemoveTotp,
+  openapiTotpVerify,
+} from '../../api'
+import { SESSION_COOKIE } from '../../shared/session'
+import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
+import { fetchDiscovery } from '../../login/api'
+import { envelope, pageItems } from '../api'
+import { ErrorAlert } from '../ErrorAlert'
+import { useApi, useMount, useWhoami, isAdmin } from '../common'
+
+interface TotpRecord {
+  name: string
+  active: boolean
+}
+
+interface SocialBinding {
+  provider: string
+  provider_user_id: string
+}
+
+interface CredentialsSectionProps {
+  /**
+   * The account this section manages. It is *self* mode when this is the
+   * signed-in user (self-service ceremonies); otherwise it is *admin* mode
+   * (recovery levers + vouched/possession attach), gated by `canManage`.
+   */
+  target: string
+  /**
+   * Admin-mode gate: whether the caller outranks the target on the role ladder
+   * (the server's H3 `require_above_user`). Ignored in self mode. `undefined`
+   * (still resolving) renders the actions and lets the server gate; `false`
+   * disables them with an explanation.
+   */
+  canManage?: boolean
+}
+
+/**
+ * The credential lifecycle for one account, shared by the self-service Account
+ * page and the admin user-detail page. One component, two modes:
+ *
+ * - **self** (`target` is the signed-in user): list the account's email/mobile,
+ *   run the ownership-proven add ceremonies (email, mobile, passkey, TOTP,
+ *   social), and drop all passkeys.
+ * - **admin** (`target` is another user): list the target's email/mobile/TOTP,
+ *   vouch an email or prove a mobile (bootstrap/repair), and exercise the
+ *   recovery levers — all gated by `canManage` (the caller must outrank the
+ *   target, mirroring the server's H3 level gate).
+ *
+ * The endpoint choice follows the mode exactly as `apikeySurface` does for API
+ * keys: self-service routes under `/api/v1/auth`, admin routes under
+ * `/api/v1/admin`.
+ */
+export function CredentialsSection({ target, canManage }: CredentialsSectionProps) {
+  const { me, refresh } = useWhoami()
+  const { busy, error, run, setError } = useApi()
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const admin = isAdmin(me)
+  const isSelf = me ? target === me.username : false
+  // A non-admin may only ever manage its own account; deep-linking to another
+  // user's page is a dead end (every credential route is admin- or self-gated).
+  const restricted = !isSelf && !admin
+  // In admin mode the actions follow the level gate; in self mode they are
+  // always the account holder's to exercise.
+  const manageable = isSelf ? true : canManage !== false
+
+  // ── listings ──────────────────────────────────────────────────────────────
+  const [emails, setEmails] = useState<string[]>([])
+  const [mobiles, setMobiles] = useState<string[]>([])
+  const [totps, setTotps] = useState<TotpRecord[]>([])
+
+  // ── add-ceremony state ────────────────────────────────────────────────────
+  const [email, setEmail] = useState('')
+  const [mobile, setMobile] = useState('')
+  const [otpToken, setOtpToken] = useState<string | null>(null)
+  const [otpCode, setOtpCode] = useState('')
+  const [credName, setCredName] = useState('default')
+  const [pending, setPending] = useState<{ token: string; uri: string; qr: string } | null>(null)
+  const [code, setCode] = useState('')
+  // Social providers the operator has configured, from the public discovery
+  // document (the login page's source) — no admin-gated provider list.
+  const [socialProviders, setSocialProviders] = useState<string[]>([])
+
+  // The account's own social bindings (provider + IdP subject), from the
+  // self-scoped identity list.
+  const [socialBindings, setSocialBindings] = useState<SocialBinding[]>([])
+
+  // Load the listings for the current mode. `name` omitted → the caller's own
+  // user (the list endpoints are session-hooped and self-scoped); an admin
+  // naming the target reads that user's credentials. Re-runs when the mode
+  // resolves (whoami lands) or the target changes.
+  const load = useCallback(async () => {
+    if (!me || restricted) return
+    const name = isSelf ? null : target
+    const e = await run(() =>
+      openapiEmailListEmails({ body: { name }, query: { limit: 200, offset: 0 } }),
+    )
+    if (e.ok) setEmails(pageItems<{ email: string }>(e.data).map((r) => r.email))
+    const m = await run(() =>
+      openapiOtpListMobiles({ body: { name }, query: { limit: 200, offset: 0 } }),
+    )
+    if (m.ok) setMobiles(pageItems<{ mobile: string }>(m.data).map((r) => r.mobile))
+    // TOTP records: self lists its own, an admin the target's.
+    const t = await run(() => openapiTotpListTotp({ body: { name } }))
+    if (t.ok) setTotps(pageItems<TotpRecord>(t.data))
+    if (isSelf) {
+      // Social: configured providers (discovery) + the account's own bindings.
+      try {
+        const d = await fetchDiscovery()
+        setSocialProviders((d.janux_factors?.social?.providers ?? []).map((p) => p.id))
+      } catch {
+        // Discovery unreachable: leave the Connect list empty.
+      }
+      const b = await run(() => openapiSocialAllOauth2({ body: { name: null } }))
+      if (b.ok) setSocialBindings(envelope<SocialBinding[]>(b.data).data ?? [])
+    }
+  }, [run, me, restricted, isSelf, target])
+  useMount(load)
+
+  // ── self-service add ceremonies (ownership-proven) ────────────────────────
+  const addEmail = async () => {
+    if (!email.trim()) return
+    setNotice(null)
+    const res = isSelf
+      ? await run(() => openapiEmailAdd({ body: { email: email.trim() } }))
+      : await run(() => openapiEmailAttach({ body: { email: email.trim(), name: target } }))
+    if (!res.ok) return
+    const sent = email.trim()
+    setEmail('')
+    setNotice(
+      isSelf
+        ? 'Confirmation link sent — open it in this browser while signed in to finish adding the address.'
+        : `Vouched ${sent} for ${target} — the address is verified and can sign in immediately.`,
+    )
+    void load()
+  }
+
+  const addMobile = async () => {
+    if (!mobile.trim()) return
+    setNotice(null)
+    // Both add paths return the ceremony token in `jwt`.
+    const res = isSelf
+      ? await run(() => openapiOtpAdd({ body: { mobile: mobile.trim() } }))
+      : await run(() => openapiOtpAttach({ body: { mobile: mobile.trim(), name: target } }))
+    if (!res.ok) return
+    const token = (res.data as { jwt?: string } | null)?.jwt
+    if (!token) return setError('No ceremony token in the response')
+    setOtpToken(token)
+  }
+
+  const confirmMobile = async () => {
+    if (!otpToken || !otpCode.trim()) return
+    setNotice(null)
+    const res = isSelf
+      ? await run(() =>
+          openapiOtpAddVerify({ body: { token: otpToken, code: otpCode.trim() } }),
+        )
+      : await run(() =>
+          openapiOtpAttachVerify({ body: { name: target, token: otpToken, code: otpCode.trim() } }),
+        )
+    if (!res.ok) return
+    setOtpToken(null)
+    setOtpCode('')
+    setMobile('')
+    setNotice(isSelf ? 'Mobile number added — SMS sign-in is now available.' : `Mobile proven and attached to ${target}.`)
+    void load()
+  }
+
+  const addPasskey = async () => {
+    if (!me) return
+    setNotice(null)
+    const req = await run(() => openapiPasskeyRequest({ body: me.username }))
+    if (!req.ok) return
+    const challenge = req.data as { publicKey?: PublicKeyCredentialCreationOptionsJSON; token?: string }
+    // The server nests the webAuthn options one level under the challenge
+    // response's own `publicKey`; unwrap to the DOM options.
+    const opts = challengeOptions(challenge.publicKey)
+    const token = challenge.token
+    if (!opts || !token) {
+      setError('Unexpected passkey challenge response')
+      return
+    }
+    // The server sends the WebAuthn JSON wire shape; convert the base64url
+    // fields to buffers and hand the DOM API its own type.
+    const publicKey = {
+      ...opts,
+      challenge: base64urlToBytes(opts.challenge),
+      user: {
+        ...opts.user,
+        id: base64urlToBytes(opts.user.id),
+      },
+      excludeCredentials: (opts.excludeCredentials ?? []).map((c) => ({
+        id: base64urlToBytes(c.id),
+        type: 'public-key',
+        transports: c.transports,
+      })),
+    } as unknown as PublicKeyCredentialCreationOptions
+    try {
+      const credential = (await navigator.credentials.create({ publicKey })) as
+        | PublicKeyCredential
+        | null
+      if (!credential) {
+        setError('Passkey creation was cancelled')
+        return
+      }
+      const att = credential.response as AuthenticatorAttestationResponse
+      const verify = await run(() =>
+        openapiPasskeyVerify({
+          body: {
+            username: me.username,
+            credential: {
+              id: credential.id,
+              rawId: bytesToBase64url(credential.rawId),
+              type: credential.type,
+              response: {
+                clientDataJSON: bytesToBase64url(att.clientDataJSON),
+                attestationObject: bytesToBase64url(att.attestationObject),
+              },
+            },
+            token,
+            cookie: SESSION_COOKIE,
+          },
+        }),
+      )
+      if (!verify.ok) return
+      setNotice('Passkey registered — you can now sign in with it.')
+      refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Passkey registration failed')
+    }
+  }
+
+  // TOTP enrollment: mint a secret + enrollment token, then prove possession
+  // with a code to activate the record and re-mint the session.
+  const startEnroll = async () => {
+    if (!credName.trim()) return
+    setNotice(null)
+    const { ok, data } = await run(() => openapiTotpEnroll({ body: { name: credName.trim() } }))
+    if (!ok) return
+    const d = envelope<{ token?: string; uri?: string; qr?: string }>(data).data
+    if (!d?.token) return setError('Unexpected enroll response')
+    setPending({ token: d.token, uri: d.uri ?? '', qr: d.qr ?? '' })
+  }
+
+  const confirmEnroll = async () => {
+    if (!me || !pending || !code.trim()) return
+    const { ok } = await run(() =>
+      openapiTotpVerify({
+        body: {
+          user: me.username,
+          name: credName.trim(),
+          code: code.trim(),
+          token: pending.token,
+          cookie: SESSION_COOKIE,
+        },
+      }),
+    )
+    if (!ok) return
+    setPending(null)
+    setCode('')
+    setNotice('TOTP enrolled — your session was re-minted with the second factor.')
+    refresh()
+  }
+
+  // A "Connect {id}" link starts the session-gated OAuth dance at the link
+  // endpoint, landing back on /admin with a result marker the console surfaces.
+  const connectSocial = (id: string) => {
+    const url = `/api/v1/auth/social/${encodeURIComponent(id)}/link?redirect_uri=${encodeURIComponent('/admin')}`
+    window.location.assign(url)
+  }
+
+  // ── removals ──────────────────────────────────────────────────────────────
+  // Self: deactivate every passkey of the account (sudo-gated).
+  const removePasskeys = async () => {
+    if (
+      !window.confirm(
+        'Deactivate ALL of your passkeys? You will need to re-register one, or sign in with another factor.',
+      )
+    )
+      return
+    setNotice(null)
+    const { ok } = await run(() => openapiPasskeyRemove())
+    if (!ok) return
+    setNotice('All passkeys deactivated.')
+  }
+
+  // Self: remove one of the account's own email / mobile credentials. The
+  // server refuses a removal that would leave no login factor (the G-101
+  // last-factor guard) and the reason surfaces as the error below.
+  const removeSelfEmail = async (address: string) => {
+    if (!window.confirm(`Remove ${address} from your account?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiEmailRemoveSelf({ body: { email: address } }))
+    if (!ok) return
+    setNotice(`Removed email ${address}.`)
+    void load()
+  }
+
+  const removeSelfMobile = async (number: string) => {
+    if (!window.confirm(`Remove ${number} from your account?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiOtpRemoveSelf({ body: { mobile: number } }))
+    if (!ok) return
+    setNotice(`Removed mobile ${number}.`)
+    void load()
+  }
+
+  // Admin: the recovery levers, each gated server-side (H3 level gate).
+  const deactivatePasskeys = async () => {
+    if (!window.confirm(`Deactivate ALL passkeys of "${target}"? They must re-register afterwards.`))
+      return
+    setNotice(null)
+    const { ok } = await run(() => openapiPasskeyDeactivate({ body: { name: target } }))
+    if (!ok) return
+    setNotice('All passkeys deactivated.')
+  }
+
+  const removeEmail = async (address: string) => {
+    if (!window.confirm(`Remove ${address} from "${target}"?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiEmailRemove({ query: { name: target, email: address } }))
+    if (!ok) return
+    setNotice(`Removed email ${address}.`)
+    void load()
+  }
+
+  const removeMobile = async (number: string) => {
+    if (!window.confirm(`Remove ${number} from "${target}"?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiOtpRemove({ query: { name: target, mobile: number } }))
+    if (!ok) return
+    setNotice(`Removed mobile ${number}.`)
+    void load()
+  }
+
+  const removeTotp = async (name: string) => {
+    if (!window.confirm(`Remove TOTP credential "${name}" from "${target}"?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiTotpRemoveTotp({ body: { name: target, totp: name } }))
+    if (!ok) return
+    setNotice(`Removed TOTP credential "${name}".`)
+    void load()
+  }
+
+  // Self: remove one of the account's own TOTP records / unlink a social
+  // provider. The server refuses a removal that would leave no login factor
+  // (the G-101 last-factor guard); the reason surfaces as the error below.
+  const removeSelfTotp = async (name: string) => {
+    if (!window.confirm(`Remove TOTP credential "${name}" from your account?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiTotpRemoveSelf({ body: { totp: name } }))
+    if (!ok) return
+    setNotice(`Removed TOTP credential "${name}".`)
+    void load()
+  }
+
+  const unlinkSelfSocial = async (provider: string) => {
+    if (!window.confirm(`Unlink ${provider} from your account?`)) return
+    setNotice(null)
+    const { ok } = await run(() => openapiSocialUnlinkSelf({ body: { provider } }))
+    if (!ok) return
+    setNotice(`Unlinked ${provider}.`)
+    void load()
+  }
+
+  const qrSrc = pending?.qr
+    ? pending.qr.startsWith('data:')
+      ? pending.qr
+      : `data:image/png;base64,${pending.qr}`
+    : null
+
+  if (!me) return null
+  if (restricted) {
+    return (
+      <Card withBorder>
+        <Title order={4} mb="sm">
+          Credentials
+        </Title>
+        <Text size="sm" c="dimmed">
+          You cannot view or manage this user&rsquo;s credentials.
+        </Text>
+      </Card>
+    )
+  }
+
+  return (
+    <Stack gap="md">
+      <ErrorAlert error={error} />
+      {notice && (
+        <Alert color="green" withCloseButton onClose={() => setNotice(null)}>
+          {notice}
+        </Alert>
+      )}
+      {!isSelf && !manageable && (
+        <Alert color="yellow" title="Level gate">
+          You cannot manage <b>{target}</b>&rsquo;s credentials — your role does not outrank
+          theirs, so every action below is disabled.
+        </Alert>
+      )}
+
+      <div className="two-col">
+        {/* Email */}
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Email
+          </Title>
+          {emails.length > 0 && (
+            <>
+              <Text size="xs" c="dimmed" mb="xs">
+                {isSelf ? 'Current addresses' : `Addresses on ${target}`}
+              </Text>
+              <Group gap="xs" mb="md" wrap="wrap">
+                {emails.map((e) => (
+                  <Badge
+                    key={e}
+                    variant="light"
+                    rightSection={
+                      manageable ? (
+                        <Button
+                          size="compact-xs"
+                          variant="transparent"
+                          color="gray"
+                          px={4}
+                          disabled={busy}
+                          onClick={() => (isSelf ? removeSelfEmail(e) : removeEmail(e))}
+                          aria-label={`Remove ${e}`}
+                        >
+                          ×
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {e}
+                  </Badge>
+                ))}
+              </Group>
+            </>
+          )}
+          <Group align="flex-end">
+            <TextInput
+              label="Email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.currentTarget.value)}
+              disabled={busy || (!isSelf && !manageable)}
+            />
+            <Button
+              onClick={addEmail}
+              loading={busy}
+              disabled={!email.trim() || (!isSelf && !manageable)}
+            >
+              {isSelf ? 'Send confirmation' : 'Vouch email'}
+            </Button>
+          </Group>
+          {!isSelf && (
+            <Text size="xs" c="dimmed" mt="xs">
+              Bootstrap/repair: the address is vouched (no ownership ceremony) and lands verified.
+            </Text>
+          )}
+        </Card>
+
+        {/* Phone */}
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Phone
+          </Title>
+          {mobiles.length > 0 && (
+            <>
+              <Text size="xs" c="dimmed" mb="xs">
+                {isSelf ? 'Current numbers' : `Numbers on ${target}`}
+              </Text>
+              <Group gap="xs" mb="md" wrap="wrap">
+                {mobiles.map((m) => (
+                  <Badge
+                    key={m}
+                    variant="light"
+                    rightSection={
+                      manageable ? (
+                        <Button
+                          size="compact-xs"
+                          variant="transparent"
+                          color="gray"
+                          px={4}
+                          disabled={busy}
+                          onClick={() => (isSelf ? removeSelfMobile(m) : removeMobile(m))}
+                          aria-label={`Remove ${m}`}
+                        >
+                          ×
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {m}
+                  </Badge>
+                ))}
+              </Group>
+            </>
+          )}
+          {!otpToken ? (
+            <Group align="flex-end">
+              <TextInput
+                label="Mobile"
+                placeholder="13800000000"
+                value={mobile}
+                onChange={(e) => setMobile(e.currentTarget.value)}
+                disabled={busy || (!isSelf && !manageable)}
+              />
+              <Button
+                onClick={addMobile}
+                loading={busy}
+                disabled={!mobile.trim() || (!isSelf && !manageable)}
+              >
+                {isSelf ? 'Send SMS code' : 'Attach mobile'}
+              </Button>
+            </Group>
+          ) : (
+            <Group align="flex-end">
+              <TextInput
+                label="SMS code"
+                placeholder="123456"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.currentTarget.value)}
+                disabled={busy}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+              />
+              <Button onClick={confirmMobile} loading={busy} disabled={!otpCode.trim()}>
+                Confirm
+              </Button>
+              <Button variant="subtle" color="gray" onClick={() => setOtpToken(null)} disabled={busy}>
+                Cancel
+              </Button>
+            </Group>
+          )}
+          {!isSelf && (
+            <Text size="xs" c="dimmed" mt="xs">
+              Bootstrap/repair: a code is texted to the number and attached only once possession
+              is proven.
+            </Text>
+          )}
+        </Card>
+      </div>
+
+      <div className="two-col">
+        {/* Passkey */}
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Passkeys
+          </Title>
+          <Text size="xs" c="dimmed" mb="md">
+            {isSelf
+              ? 'Adding and removing credentials requires a recently authenticated session (sudo mode) — if you get a 403, sign in again first.'
+              : 'Recovery lever for a locked-out or compromised account. Gated server-side.'}
+          </Text>
+          <Group align="flex-end">
+            {isSelf && (
+              <Button onClick={addPasskey} loading={busy} disabled={!me}>
+                Register a passkey
+              </Button>
+            )}
+            <Button
+              color="red"
+              variant="default"
+              onClick={isSelf ? removePasskeys : deactivatePasskeys}
+              loading={busy}
+              disabled={(!isSelf && !manageable) || !me}
+            >
+              {isSelf ? 'Drop all passkeys' : `Drop all passkeys of ${target}`}
+            </Button>
+          </Group>
+        </Card>
+
+        {/* 2FA / TOTP */}
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            {isSelf ? 'Authenticator apps (2FA)' : 'TOTP credentials'}
+          </Title>
+          {isSelf ? (
+            <>
+              <Text size="xs" c="dimmed">
+                A time-based one-time code (Google Authenticator, 1Password, …) as a step-up second
+                factor.
+              </Text>
+              {totps.length > 0 && (
+                <>
+                  <Text size="xs" c="dimmed" mb="xs">
+                    Enrolled
+                  </Text>
+                  <Group gap="xs" mb="md" wrap="wrap">
+                    {totps.map((rec) => (
+                      <Badge
+                        key={rec.name}
+                        variant="light"
+                        rightSection={
+                          <Button
+                            size="compact-xs"
+                            variant="transparent"
+                            color="gray"
+                            px={4}
+                            disabled={busy}
+                            onClick={() => removeSelfTotp(rec.name)}
+                            aria-label={`Remove TOTP ${rec.name}`}
+                          >
+                            ×
+                          </Button>
+                        }
+                      >
+                        {rec.name}
+                        {rec.active ? '' : ' · inactive'}
+                      </Badge>
+                    ))}
+                  </Group>
+                </>
+              )}
+              {!pending ? (
+                <Group align="flex-end">
+                  <TextInput
+                    label="Credential name"
+                    placeholder="default"
+                    value={credName}
+                    onChange={(e) => setCredName(e.currentTarget.value)}
+                    disabled={busy}
+                  />
+                  <Button onClick={startEnroll} loading={busy}>
+                    Enroll TOTP
+                  </Button>
+                </Group>
+              ) : (
+                <Stack gap="sm">
+                  <Text size="sm">
+                    Scan the QR code (or enter the URI manually) in your authenticator app, then
+                    confirm with a code:
+                  </Text>
+                  {qrSrc && (
+                    <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />
+                  )}
+                  <Text size="xs" c="dimmed" className="text-break">
+                    {pending.uri}
+                  </Text>
+                  <Group align="flex-end">
+                    <TextInput
+                      label="Code"
+                      placeholder="123456"
+                      value={code}
+                      onChange={(e) => setCode(e.currentTarget.value)}
+                      disabled={busy}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                    />
+                    <Button onClick={confirmEnroll} loading={busy} disabled={!code.trim()}>
+                      Confirm enrollment
+                    </Button>
+                    <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>
+                      Cancel
+                    </Button>
+                  </Group>
+                </Stack>
+              )}
+            </>
+          ) : (
+            <>
+              <Text size="xs" c="dimmed" mb="md">
+                Authenticator-app second factors enrolled by this user. Listing and removal are
+                admin-gated.
+              </Text>
+              {totps.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  No TOTP credentials.
+                </Text>
+              ) : (
+                <Table>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Name</Table.Th>
+                      <Table.Th>Active</Table.Th>
+                      <Table.Th>Actions</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {totps.map((rec) => (
+                      <Table.Tr key={rec.name}>
+                        <Table.Td>{rec.name}</Table.Td>
+                        <Table.Td>{rec.active ? 'yes' : 'no'}</Table.Td>
+                        <Table.Td>
+                          <Button
+                            size="xs"
+                            color="red"
+                            variant="default"
+                            disabled={busy || !manageable}
+                            onClick={() => removeTotp(rec.name)}
+                          >
+                            Remove
+                          </Button>
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              )}
+            </>
+          )}
+        </Card>
+      </div>
+
+      {/* Social accounts: self-service link of a configured IdP. Session-gated
+          (sudo mode), like the other self-service credential adds; the dance
+          returns to /admin with a result banner. */}
+      {isSelf && (socialProviders.length > 0 || socialBindings.length > 0) && (
+        <Card withBorder>
+          <Title order={5} mb="xs">
+            Social accounts
+          </Title>
+          <Text size="xs" c="dimmed" mb="md">
+            Connect a configured provider to sign in with it. A provider links to one account; the
+            first link wins, so unlink it before linking elsewhere.
+          </Text>
+          {socialBindings.length > 0 && (
+            <>
+              <Text size="xs" c="dimmed" mb="xs">
+                Connected
+              </Text>
+              <Group gap="xs" mb="md" wrap="wrap">
+                {socialBindings.map((b) => (
+                  <Badge
+                    key={`${b.provider}:${b.provider_user_id}`}
+                    variant="light"
+                    rightSection={
+                      <Button
+                        size="compact-xs"
+                        variant="transparent"
+                        color="gray"
+                        px={4}
+                        disabled={busy}
+                        onClick={() => unlinkSelfSocial(b.provider)}
+                        aria-label={`Unlink ${b.provider}`}
+                      >
+                        ×
+                      </Button>
+                    }
+                  >
+                    {b.provider}
+                  </Badge>
+                ))}
+              </Group>
+            </>
+          )}
+          {socialProviders.length > 0 && (
+            <Group wrap="wrap">
+              {socialProviders.map((id) => (
+                <Button key={id} variant="default" onClick={() => connectSocial(id)} disabled={busy}>
+                  Connect {id}
+                </Button>
+              ))}
+            </Group>
+          )}
+        </Card>
+      )}
+    </Stack>
+  )
+}
+
+export default CredentialsSection

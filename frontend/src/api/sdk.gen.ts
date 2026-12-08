@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { OpenapiAdminAddDomainData, OpenapiAdminAddDomainErrors, OpenapiAdminAddDomainResponses, OpenapiAdminAllDomainsData, OpenapiAdminAllDomainsErrors, OpenapiAdminAllDomainsResponses, OpenapiAdminAllTenantsData, OpenapiAdminAllTenantsErrors, OpenapiAdminAllTenantsResponses, OpenapiAdminDeleteDomainData, OpenapiAdminDeleteDomainErrors, OpenapiAdminDeleteDomainResponses, OpenapiAdminNewTenantData, OpenapiAdminNewTenantErrors, OpenapiAdminNewTenantResponses, OpenapiAdminRemoveTenantData, OpenapiAdminRemoveTenantErrors, OpenapiAdminRemoveTenantResponses, OpenapiApikeyAdminListData, OpenapiApikeyAdminListErrors, OpenapiApikeyAdminListResponses, OpenapiApikeyAdminMintData, OpenapiApikeyAdminMintErrors, OpenapiApikeyAdminMintResponses, OpenapiApikeyAdminRevokeData, OpenapiApikeyAdminRevokeErrors, OpenapiApikeyAdminRevokeResponses, OpenapiApikeyListData, OpenapiApikeyListErrors, OpenapiApikeyListResponses, OpenapiApikeyMintData, OpenapiApikeyMintErrors, OpenapiApikeyMintResponses, OpenapiApikeyRevokeData, OpenapiApikeyRevokeErrors, OpenapiApikeyRevokeResponses, OpenapiEmailAddData, OpenapiEmailAddErrors, OpenapiEmailAddResponses, OpenapiEmailAddVerifyData, OpenapiEmailAddVerifyErrors, OpenapiEmailAddVerifyResponses, OpenapiEmailAttachData, OpenapiEmailAttachErrors, OpenapiEmailAttachResponses, OpenapiEmailListEmailsData, OpenapiEmailListEmailsErrors, OpenapiEmailListEmailsResponses, OpenapiEmailRemoveData, OpenapiEmailRemoveErrors, OpenapiEmailRemoveResponses, OpenapiEmailRequestData, OpenapiEmailRequestErrors, OpenapiEmailRequestResponses, OpenapiEmailVerifyData, OpenapiEmailVerifyErrors, OpenapiEmailVerifyResponses, OpenapiIdpDeleteOauth2ClientData, OpenapiIdpDeleteOauth2ClientErrors, OpenapiIdpDeleteOauth2ClientResponses, OpenapiIdpListOauth2ClientsData, OpenapiIdpListOauth2ClientsErrors, OpenapiIdpListOauth2ClientsResponses, OpenapiIdpNewOauth2ClientData, OpenapiIdpNewOauth2ClientErrors, OpenapiIdpNewOauth2ClientResponses, OpenapiIdpReactivateOauth2ClientData, OpenapiIdpReactivateOauth2ClientErrors, OpenapiIdpReactivateOauth2ClientResponses, OpenapiIdpRotateOauth2ClientSecretData, OpenapiIdpRotateOauth2ClientSecretErrors, OpenapiIdpRotateOauth2ClientSecretResponses, OpenapiKeyAddKeyData, OpenapiKeyAddKeyErrors, OpenapiKeyAddKeyResponses, OpenapiKeyAllKeysData, OpenapiKeyAllKeysErrors, OpenapiKeyAllKeysResponses, OpenapiKeyDeleteKeyData, OpenapiKeyDeleteKeyErrors, OpenapiKeyDeleteKeyResponses, OpenapiKeyRetireKeyData, OpenapiKeyRetireKeyErrors, OpenapiKeyRetireKeyResponses, OpenapiOidcExtOidcConfigData, OpenapiOidcExtOidcConfigErrors, OpenapiOidcExtOidcConfigResponses, OpenapiOidcExtSetClientMetaData, OpenapiOidcExtSetClientMetaErrors, OpenapiOidcExtSetClientMetaResponses, OpenapiOidcExtSetOidcConfigData, OpenapiOidcExtSetOidcConfigErrors, OpenapiOidcExtSetOidcConfigResponses, OpenapiOpsHealthyData, OpenapiOpsHealthyResponses, OpenapiOpsLiveData, OpenapiOpsLiveResponses, OpenapiOpsMetricsData, OpenapiOpsMetricsResponses, OpenapiOpsReadyData, OpenapiOpsReadyErrors, OpenapiOpsReadyResponses, OpenapiOtpAddData, OpenapiOtpAddErrors, OpenapiOtpAddResponses, OpenapiOtpAddVerifyData, OpenapiOtpAddVerifyErrors, OpenapiOtpAddVerifyResponses, OpenapiOtpAttachData, OpenapiOtpAttachErrors, OpenapiOtpAttachResponses, OpenapiOtpAttachVerifyData, OpenapiOtpAttachVerifyErrors, OpenapiOtpAttachVerifyResponses, OpenapiOtpListMobilesData, OpenapiOtpListMobilesErrors, OpenapiOtpListMobilesResponses, OpenapiOtpRemoveData, OpenapiOtpRemoveErrors, OpenapiOtpRemoveResponses, OpenapiOtpRequestData, OpenapiOtpRequestErrors, OpenapiOtpRequestResponses, OpenapiOtpVerifyData, OpenapiOtpVerifyErrors, OpenapiOtpVerifyResponses, OpenapiPasskeyDeactivateData, OpenapiPasskeyDeactivateErrors, OpenapiPasskeyDeactivateResponses, OpenapiPasskeyRemoveData, OpenapiPasskeyRemoveErrors, OpenapiPasskeyRemoveResponses, OpenapiPasskeyRequestData, OpenapiPasskeyRequestErrors, OpenapiPasskeyRequestResponses, OpenapiPasskeyVerifyData, OpenapiPasskeyVerifyErrors, OpenapiPasskeyVerifyResponses, OpenapiPolicyAddPolicyData, OpenapiPolicyAddPolicyErrors, OpenapiPolicyAddPolicyResponses, OpenapiPolicyAllPoliciesData, OpenapiPolicyAllPoliciesErrors, OpenapiPolicyAllPoliciesResponses, OpenapiPolicyDeletePolicyData, OpenapiPolicyDeletePolicyErrors, OpenapiPolicyDeletePolicyResponses, OpenapiRoleAddRoleData, OpenapiRoleAddRoleErrors, OpenapiRoleAddRoleResponses, OpenapiRoleAllRolesData, OpenapiRoleAllRolesErrors, OpenapiRoleAllRolesResponses, OpenapiRoleDeleteRoleData, OpenapiRoleDeleteRoleErrors, OpenapiRoleDeleteRoleResponses, OpenapiSocialAddProviderData, OpenapiSocialAddProviderErrors, OpenapiSocialAddProviderResponses, OpenapiSocialAllProvidersData, OpenapiSocialAllProvidersErrors, OpenapiSocialAllProvidersResponses, OpenapiSocialLink2Data, OpenapiSocialLink2Errors, OpenapiSocialLinkData, OpenapiSocialLinkErrors, OpenapiSocialRedeemData, OpenapiSocialRedeemErrors, OpenapiSocialRedeemResponses, OpenapiSocialRemoveData, OpenapiSocialRemoveErrors, OpenapiSocialRemoveProviderData, OpenapiSocialRemoveProviderErrors, OpenapiSocialRemoveProviderResponses, OpenapiSocialRemoveResponses, OpenapiSocialRequest2Data, OpenapiSocialRequestData, OpenapiSocialSocialPresetsData, OpenapiSocialSocialPresetsErrors, OpenapiSocialSocialPresetsResponses, OpenapiSocialVerify2Data, OpenapiSocialVerify2Errors, OpenapiSocialVerifyData, OpenapiSocialVerifyErrors, OpenapiTotpEnrollData, OpenapiTotpEnrollErrors, OpenapiTotpEnrollResponses, OpenapiTotpListTotpData, OpenapiTotpListTotpErrors, OpenapiTotpListTotpResponses, OpenapiTotpOnboardData, OpenapiTotpOnboardErrors, OpenapiTotpOnboardResponses, OpenapiTotpRemoveTotpData, OpenapiTotpRemoveTotpErrors, OpenapiTotpRemoveTotpResponses, OpenapiTotpVerifyData, OpenapiTotpVerifyErrors, OpenapiTotpVerifyResponses, OpenapiUserActivateSelfData, OpenapiUserActivateSelfErrors, OpenapiUserActivateSelfResponses, OpenapiUserActivateUserData, OpenapiUserActivateUserErrors, OpenapiUserActivateUserResponses, OpenapiUserAddRoleData, OpenapiUserAddRoleErrors, OpenapiUserAddRoleResponses, OpenapiUserAddUserData, OpenapiUserAddUserErrors, OpenapiUserAddUserResponses, OpenapiUserAllUsersData, OpenapiUserAllUsersErrors, OpenapiUserAllUsersResponses, OpenapiUserDeleteSelfData, OpenapiUserDeleteSelfErrors, OpenapiUserDeleteSelfResponses, OpenapiUserDeleteUserData, OpenapiUserDeleteUserErrors, OpenapiUserDeleteUserResponses, OpenapiUserRemoveRoleData, OpenapiUserRemoveRoleErrors, OpenapiUserRemoveRoleResponses, OpenapiUserUserRolesData, OpenapiUserUserRolesErrors, OpenapiUserUserRolesResponses, OpenapiVerifyLogoutData, OpenapiVerifyLogoutErrors, OpenapiVerifyLogoutResponses, OpenapiVerifyRefreshData, OpenapiVerifyRefreshErrors, OpenapiVerifyRefreshResponses, OpenapiVerifySessionInfoData, OpenapiVerifySessionInfoErrors, OpenapiVerifySessionInfoResponses, OpenapiVerifyVerify2Data, OpenapiVerifyVerify2Errors, OpenapiVerifyVerify2Responses, OpenapiVerifyVerifyData, OpenapiVerifyVerifyErrors, OpenapiVerifyVerifyResponses } from './types.gen';
+import type { OpenapiAdminAddDomainData, OpenapiAdminAddDomainErrors, OpenapiAdminAddDomainResponses, OpenapiAdminAllDomainsData, OpenapiAdminAllDomainsErrors, OpenapiAdminAllDomainsResponses, OpenapiAdminAllTenantsData, OpenapiAdminAllTenantsErrors, OpenapiAdminAllTenantsResponses, OpenapiAdminDeleteDomainData, OpenapiAdminDeleteDomainErrors, OpenapiAdminDeleteDomainResponses, OpenapiAdminNewTenantData, OpenapiAdminNewTenantErrors, OpenapiAdminNewTenantResponses, OpenapiAdminRemoveTenantData, OpenapiAdminRemoveTenantErrors, OpenapiAdminRemoveTenantResponses, OpenapiApikeyAdminListData, OpenapiApikeyAdminListErrors, OpenapiApikeyAdminListResponses, OpenapiApikeyAdminMintData, OpenapiApikeyAdminMintErrors, OpenapiApikeyAdminMintResponses, OpenapiApikeyAdminRevokeData, OpenapiApikeyAdminRevokeErrors, OpenapiApikeyAdminRevokeResponses, OpenapiApikeyListData, OpenapiApikeyListErrors, OpenapiApikeyListResponses, OpenapiApikeyMintData, OpenapiApikeyMintErrors, OpenapiApikeyMintResponses, OpenapiApikeyRevokeData, OpenapiApikeyRevokeErrors, OpenapiApikeyRevokeResponses, OpenapiEmailAddData, OpenapiEmailAddErrors, OpenapiEmailAddResponses, OpenapiEmailAddVerifyData, OpenapiEmailAddVerifyErrors, OpenapiEmailAddVerifyResponses, OpenapiEmailAttachData, OpenapiEmailAttachErrors, OpenapiEmailAttachResponses, OpenapiEmailListEmailsData, OpenapiEmailListEmailsErrors, OpenapiEmailListEmailsResponses, OpenapiEmailRemoveData, OpenapiEmailRemoveErrors, OpenapiEmailRemoveResponses, OpenapiEmailRemoveSelfData, OpenapiEmailRemoveSelfErrors, OpenapiEmailRemoveSelfResponses, OpenapiEmailRequestData, OpenapiEmailRequestErrors, OpenapiEmailRequestResponses, OpenapiEmailVerifyData, OpenapiEmailVerifyErrors, OpenapiEmailVerifyResponses, OpenapiIdpDeleteOauth2ClientData, OpenapiIdpDeleteOauth2ClientErrors, OpenapiIdpDeleteOauth2ClientResponses, OpenapiIdpListOauth2ClientsData, OpenapiIdpListOauth2ClientsErrors, OpenapiIdpListOauth2ClientsResponses, OpenapiIdpNewOauth2ClientData, OpenapiIdpNewOauth2ClientErrors, OpenapiIdpNewOauth2ClientResponses, OpenapiIdpReactivateOauth2ClientData, OpenapiIdpReactivateOauth2ClientErrors, OpenapiIdpReactivateOauth2ClientResponses, OpenapiIdpRotateOauth2ClientSecretData, OpenapiIdpRotateOauth2ClientSecretErrors, OpenapiIdpRotateOauth2ClientSecretResponses, OpenapiKeyAddKeyData, OpenapiKeyAddKeyErrors, OpenapiKeyAddKeyResponses, OpenapiKeyAllKeysData, OpenapiKeyAllKeysErrors, OpenapiKeyAllKeysResponses, OpenapiKeyDeleteKeyData, OpenapiKeyDeleteKeyErrors, OpenapiKeyDeleteKeyResponses, OpenapiKeyRetireKeyData, OpenapiKeyRetireKeyErrors, OpenapiKeyRetireKeyResponses, OpenapiOidcExtOidcConfigData, OpenapiOidcExtOidcConfigErrors, OpenapiOidcExtOidcConfigResponses, OpenapiOidcExtSetClientMetaData, OpenapiOidcExtSetClientMetaErrors, OpenapiOidcExtSetClientMetaResponses, OpenapiOidcExtSetOidcConfigData, OpenapiOidcExtSetOidcConfigErrors, OpenapiOidcExtSetOidcConfigResponses, OpenapiOpsHealthyData, OpenapiOpsHealthyResponses, OpenapiOpsLiveData, OpenapiOpsLiveResponses, OpenapiOpsMetricsData, OpenapiOpsMetricsResponses, OpenapiOpsReadyData, OpenapiOpsReadyErrors, OpenapiOpsReadyResponses, OpenapiOtpAddData, OpenapiOtpAddErrors, OpenapiOtpAddResponses, OpenapiOtpAddVerifyData, OpenapiOtpAddVerifyErrors, OpenapiOtpAddVerifyResponses, OpenapiOtpAttachData, OpenapiOtpAttachErrors, OpenapiOtpAttachResponses, OpenapiOtpAttachVerifyData, OpenapiOtpAttachVerifyErrors, OpenapiOtpAttachVerifyResponses, OpenapiOtpListMobilesData, OpenapiOtpListMobilesErrors, OpenapiOtpListMobilesResponses, OpenapiOtpRemoveData, OpenapiOtpRemoveErrors, OpenapiOtpRemoveResponses, OpenapiOtpRemoveSelfData, OpenapiOtpRemoveSelfErrors, OpenapiOtpRemoveSelfResponses, OpenapiOtpRequestData, OpenapiOtpRequestErrors, OpenapiOtpRequestResponses, OpenapiOtpVerifyData, OpenapiOtpVerifyErrors, OpenapiOtpVerifyResponses, OpenapiPasskeyDeactivateData, OpenapiPasskeyDeactivateErrors, OpenapiPasskeyDeactivateResponses, OpenapiPasskeyRemoveData, OpenapiPasskeyRemoveErrors, OpenapiPasskeyRemoveResponses, OpenapiPasskeyRequestData, OpenapiPasskeyRequestErrors, OpenapiPasskeyRequestResponses, OpenapiPasskeyVerifyData, OpenapiPasskeyVerifyErrors, OpenapiPasskeyVerifyResponses, OpenapiPolicyAddPolicyData, OpenapiPolicyAddPolicyErrors, OpenapiPolicyAddPolicyResponses, OpenapiPolicyAllPoliciesData, OpenapiPolicyAllPoliciesErrors, OpenapiPolicyAllPoliciesResponses, OpenapiPolicyDeletePolicyData, OpenapiPolicyDeletePolicyErrors, OpenapiPolicyDeletePolicyResponses, OpenapiRoleAddRoleData, OpenapiRoleAddRoleErrors, OpenapiRoleAddRoleResponses, OpenapiRoleAllRolesData, OpenapiRoleAllRolesErrors, OpenapiRoleAllRolesResponses, OpenapiRoleDeleteRoleData, OpenapiRoleDeleteRoleErrors, OpenapiRoleDeleteRoleResponses, OpenapiSocialAddProviderData, OpenapiSocialAddProviderErrors, OpenapiSocialAddProviderResponses, OpenapiSocialAllOauth2Data, OpenapiSocialAllOauth2Errors, OpenapiSocialAllOauth2Responses, OpenapiSocialAllProvidersData, OpenapiSocialAllProvidersErrors, OpenapiSocialAllProvidersResponses, OpenapiSocialLink2Data, OpenapiSocialLink2Errors, OpenapiSocialLinkData, OpenapiSocialLinkErrors, OpenapiSocialRedeemData, OpenapiSocialRedeemErrors, OpenapiSocialRedeemResponses, OpenapiSocialRemoveData, OpenapiSocialRemoveErrors, OpenapiSocialRemoveProviderData, OpenapiSocialRemoveProviderErrors, OpenapiSocialRemoveProviderResponses, OpenapiSocialRemoveResponses, OpenapiSocialRequest2Data, OpenapiSocialRequestData, OpenapiSocialSocialPresetsData, OpenapiSocialSocialPresetsErrors, OpenapiSocialSocialPresetsResponses, OpenapiSocialUnlinkSelfData, OpenapiSocialUnlinkSelfErrors, OpenapiSocialUnlinkSelfResponses, OpenapiSocialVerify2Data, OpenapiSocialVerify2Errors, OpenapiSocialVerifyData, OpenapiSocialVerifyErrors, OpenapiTotpEnrollData, OpenapiTotpEnrollErrors, OpenapiTotpEnrollResponses, OpenapiTotpListTotpData, OpenapiTotpListTotpErrors, OpenapiTotpListTotpResponses, OpenapiTotpOnboardData, OpenapiTotpOnboardErrors, OpenapiTotpOnboardResponses, OpenapiTotpRemoveSelfData, OpenapiTotpRemoveSelfErrors, OpenapiTotpRemoveSelfResponses, OpenapiTotpRemoveTotpData, OpenapiTotpRemoveTotpErrors, OpenapiTotpRemoveTotpResponses, OpenapiTotpVerifyData, OpenapiTotpVerifyErrors, OpenapiTotpVerifyResponses, OpenapiUserActivateSelfData, OpenapiUserActivateSelfErrors, OpenapiUserActivateSelfResponses, OpenapiUserActivateUserData, OpenapiUserActivateUserErrors, OpenapiUserActivateUserResponses, OpenapiUserAddRoleData, OpenapiUserAddRoleErrors, OpenapiUserAddRoleResponses, OpenapiUserAddUserData, OpenapiUserAddUserErrors, OpenapiUserAddUserResponses, OpenapiUserAllUsersData, OpenapiUserAllUsersErrors, OpenapiUserAllUsersResponses, OpenapiUserDeleteSelfData, OpenapiUserDeleteSelfErrors, OpenapiUserDeleteSelfResponses, OpenapiUserDeleteUserData, OpenapiUserDeleteUserErrors, OpenapiUserDeleteUserResponses, OpenapiUserRemoveRoleData, OpenapiUserRemoveRoleErrors, OpenapiUserRemoveRoleResponses, OpenapiUserUserRolesData, OpenapiUserUserRolesErrors, OpenapiUserUserRolesResponses, OpenapiVerifyLogoutData, OpenapiVerifyLogoutErrors, OpenapiVerifyLogoutResponses, OpenapiVerifyRefreshData, OpenapiVerifyRefreshErrors, OpenapiVerifyRefreshResponses, OpenapiVerifySessionInfoData, OpenapiVerifySessionInfoErrors, OpenapiVerifySessionInfoResponses, OpenapiVerifyVerify2Data, OpenapiVerifyVerify2Errors, OpenapiVerifyVerify2Responses, OpenapiVerifyVerifyData, OpenapiVerifyVerifyErrors, OpenapiVerifyVerifyResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -410,6 +410,18 @@ export const openapiRoleDeleteRole = <ThrowOnError extends boolean = false>(opti
 export const openapiRoleAllRoles = <ThrowOnError extends boolean = false>(options?: Options<OpenapiRoleAllRolesData, ThrowOnError>): RequestResult<OpenapiRoleAllRolesResponses, OpenapiRoleAllRolesErrors, ThrowOnError> => (options?.client ?? client).get<OpenapiRoleAllRolesResponses, OpenapiRoleAllRolesErrors, ThrowOnError>({ url: '/api/v1/admin/role/list', ...options });
 
 /**
+ * List a target user's social identities: self for any session, any user for admin
+ */
+export const openapiSocialAllOauth2 = <ThrowOnError extends boolean = false>(options: Options<OpenapiSocialAllOauth2Data, ThrowOnError>): RequestResult<OpenapiSocialAllOauth2Responses, OpenapiSocialAllOauth2Errors, ThrowOnError> => (options.client ?? client).post<OpenapiSocialAllOauth2Responses, OpenapiSocialAllOauth2Errors, ThrowOnError>({
+    url: '/api/v1/admin/social/list',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Remove OAuth2/OIDC authentication record
  */
 export const openapiSocialRemove = <ThrowOnError extends boolean = false>(options?: Options<OpenapiSocialRemoveData, ThrowOnError>): RequestResult<OpenapiSocialRemoveResponses, OpenapiSocialRemoveErrors, ThrowOnError> => (options?.client ?? client).post<OpenapiSocialRemoveResponses, OpenapiSocialRemoveErrors, ThrowOnError>({ url: '/api/v1/admin/social/remove', ...options });
@@ -444,7 +456,7 @@ export const openapiAdminRemoveTenant = <ThrowOnError extends boolean = false>(o
 export const openapiAdminAllTenants = <ThrowOnError extends boolean = false>(options?: Options<OpenapiAdminAllTenantsData, ThrowOnError>): RequestResult<OpenapiAdminAllTenantsResponses, OpenapiAdminAllTenantsErrors, ThrowOnError> => (options?.client ?? client).get<OpenapiAdminAllTenantsResponses, OpenapiAdminAllTenantsErrors, ThrowOnError>({ url: '/api/v1/admin/tenant/list', ...options });
 
 /**
- * Return all TOTP entries for a user
+ * List a target user's TOTP entries: self for any session, any user for admin
  */
 export const openapiTotpListTotp = <ThrowOnError extends boolean = false>(options: Options<OpenapiTotpListTotpData, ThrowOnError>): RequestResult<OpenapiTotpListTotpResponses, OpenapiTotpListTotpErrors, ThrowOnError> => (options.client ?? client).post<OpenapiTotpListTotpResponses, OpenapiTotpListTotpErrors, ThrowOnError>({
     url: '/api/v1/admin/totp/list',
@@ -608,6 +620,20 @@ export const openapiEmailAddVerify = <ThrowOnError extends boolean = false>(opti
 });
 
 /**
+ * Remove an email address from the authenticated user's own account
+ *
+ * Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The address must belong to the session's own user.
+ */
+export const openapiEmailRemoveSelf = <ThrowOnError extends boolean = false>(options: Options<OpenapiEmailRemoveSelfData, ThrowOnError>): RequestResult<OpenapiEmailRemoveSelfResponses, OpenapiEmailRemoveSelfErrors, ThrowOnError> => (options.client ?? client).post<OpenapiEmailRemoveSelfResponses, OpenapiEmailRemoveSelfErrors, ThrowOnError>({
+    url: '/api/v1/auth/email/remove',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Request Magic Link
  */
 export const openapiEmailRequest = <ThrowOnError extends boolean = false>(options: Options<OpenapiEmailRequestData, ThrowOnError>): RequestResult<OpenapiEmailRequestResponses, OpenapiEmailRequestErrors, ThrowOnError> => (options.client ?? client).post<OpenapiEmailRequestResponses, OpenapiEmailRequestErrors, ThrowOnError>({
@@ -646,6 +672,20 @@ export const openapiOtpAdd = <ThrowOnError extends boolean = false>(options: Opt
  */
 export const openapiOtpAddVerify = <ThrowOnError extends boolean = false>(options: Options<OpenapiOtpAddVerifyData, ThrowOnError>): RequestResult<OpenapiOtpAddVerifyResponses, OpenapiOtpAddVerifyErrors, ThrowOnError> => (options.client ?? client).post<OpenapiOtpAddVerifyResponses, OpenapiOtpAddVerifyErrors, ThrowOnError>({
     url: '/api/v1/auth/otp/add/verify',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Remove a mobile number from the authenticated user's own account
+ *
+ * Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The number must belong to the session's own user.
+ */
+export const openapiOtpRemoveSelf = <ThrowOnError extends boolean = false>(options: Options<OpenapiOtpRemoveSelfData, ThrowOnError>): RequestResult<OpenapiOtpRemoveSelfResponses, OpenapiOtpRemoveSelfErrors, ThrowOnError> => (options.client ?? client).post<OpenapiOtpRemoveSelfResponses, OpenapiOtpRemoveSelfErrors, ThrowOnError>({
+    url: '/api/v1/auth/otp/remove',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -728,6 +768,20 @@ export const openapiSocialRedeem = <ThrowOnError extends boolean = false>(option
 });
 
 /**
+ * Unlink a social provider from the authenticated user's own account
+ *
+ * Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removes the session user's binding(s) for the provider.
+ */
+export const openapiSocialUnlinkSelf = <ThrowOnError extends boolean = false>(options: Options<OpenapiSocialUnlinkSelfData, ThrowOnError>): RequestResult<OpenapiSocialUnlinkSelfResponses, OpenapiSocialUnlinkSelfErrors, ThrowOnError> => (options.client ?? client).post<OpenapiSocialUnlinkSelfResponses, OpenapiSocialUnlinkSelfErrors, ThrowOnError>({
+    url: '/api/v1/auth/social/unlink',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Link an IdP identity to the session's own account
  */
 export const openapiSocialLink = <ThrowOnError extends boolean = false>(options: Options<OpenapiSocialLinkData, ThrowOnError>): RequestResult<unknown, OpenapiSocialLinkErrors, ThrowOnError> => (options.client ?? client).get<unknown, OpenapiSocialLinkErrors, ThrowOnError>({ url: '/api/v1/auth/social/{id}/link', ...options });
@@ -780,6 +834,20 @@ export const openapiTotpEnroll = <ThrowOnError extends boolean = false>(options:
  */
 export const openapiTotpOnboard = <ThrowOnError extends boolean = false>(options: Options<OpenapiTotpOnboardData, ThrowOnError>): RequestResult<OpenapiTotpOnboardResponses, OpenapiTotpOnboardErrors, ThrowOnError> => (options.client ?? client).post<OpenapiTotpOnboardResponses, OpenapiTotpOnboardErrors, ThrowOnError>({
     url: '/api/v1/auth/totp/onboard',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Remove a TOTP credential from the authenticated user's own account
+ *
+ * Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removing a TOTP while other factors remain is an MFA downgrade, not a lockout.
+ */
+export const openapiTotpRemoveSelf = <ThrowOnError extends boolean = false>(options: Options<OpenapiTotpRemoveSelfData, ThrowOnError>): RequestResult<OpenapiTotpRemoveSelfResponses, OpenapiTotpRemoveSelfErrors, ThrowOnError> => (options.client ?? client).post<OpenapiTotpRemoveSelfResponses, OpenapiTotpRemoveSelfErrors, ThrowOnError>({
+    url: '/api/v1/auth/totp/remove',
     ...options,
     headers: {
         'Content-Type': 'application/json',

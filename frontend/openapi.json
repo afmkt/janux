@@ -416,6 +416,17 @@
         ],
         "type": "object"
       },
+      "openapi.email.RemoveSelfRequest": {
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
       "openapi.email.ReqRequest": {
         "properties": {
           "client_id": {
@@ -810,6 +821,17 @@
         ],
         "type": "object"
       },
+      "openapi.otp.RemoveSelfRequest": {
+        "properties": {
+          "mobile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mobile"
+        ],
+        "type": "object"
+      },
       "openapi.otp.ReqRequest": {
         "properties": {
           "mobile": {
@@ -1141,6 +1163,36 @@
         ],
         "type": "object"
       },
+      "openapi.social.AllIdentityRequest": {
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "openapi.social.IdentityEntry": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "provider",
+          "provider_user_id"
+        ],
+        "type": "object"
+      },
       "openapi.social.OAuth2Config": {
         "description": "The OAuth2-only endpoint + identity config, stored as JSON in the\n`SocialProvider.oauth2_config` column. When a provider's `oauth2_config` is\nNON-empty it is OAuth2-only — it publishes no `/.well-known/openid-configuration`\ndiscovery document (GitHub, for example) — so the authorize/token/user\nendpoints come from here instead of discovery, and the user identity is\nresolved by `GET`-ing `user_uri` with the access token and reading `subject`\n(and optionally `email`) from the JSON response, in place of an ID token.\n\nThis is what lets an operator add an OAuth2-only IdP via `[seed.social]` in\n`janux.toml` with no code change.",
         "properties": {
@@ -1242,6 +1294,17 @@
         ],
         "type": "object"
       },
+      "openapi.social.UnlinkSelfRequest": {
+        "properties": {
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "type": "object"
+      },
       "openapi.totp.AllTotpRequest": {
         "properties": {
           "name": {
@@ -1317,6 +1380,17 @@
         },
         "required": [
           "username"
+        ],
+        "type": "object"
+      },
+      "openapi.totp.RemoveSelfRequest": {
+        "properties": {
+          "totp": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "totp"
         ],
         "type": "object"
       },
@@ -1546,6 +1620,24 @@
           "data": {
             "items": {
               "$ref": "#/components/schemas/openapi.config.ProviderPreset"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.social.IdentityEntry>>": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.social.IdentityEntry"
             },
             "type": "array"
           },
@@ -4022,6 +4114,64 @@
         "summary": "List all roles in a tenant"
       }
     },
+    "/api/v1/admin/social/list": {
+      "post": {
+        "operationId": "openapi.social.all_oauth2",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.social.AllIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.social.IdentityEntry>>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Failure"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller may not read this user's credentials"
+          }
+        },
+        "summary": "List a target user's social identities: self for any session, any user for admin"
+      }
+    },
     "/api/v1/admin/social/remove": {
       "post": {
         "operationId": "openapi.social.remove",
@@ -4228,7 +4378,7 @@
             },
             "description": "Success"
           },
-          "401": {
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4237,9 +4387,29 @@
               }
             },
             "description": "Failed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller may not read this user's credentials"
           }
         },
-        "summary": "Return all TOTP entries for a user"
+        "summary": "List a target user's TOTP entries: self for any session, any user for admin"
       }
     },
     "/api/v1/admin/totp/remove": {
@@ -4995,6 +5165,65 @@
         "summary": "Complete a session-gated email add"
       }
     },
+    "/api/v1/auth/email/remove": {
+      "post": {
+        "description": "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The address must belong to the session's own user.",
+        "operationId": "openapi.email.remove_self",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.email.RemoveSelfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Refused — last login factor, or the address is not yours"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate"
+          }
+        },
+        "summary": "Remove an email address from the authenticated user's own account"
+      }
+    },
     "/api/v1/auth/email/request": {
       "post": {
         "operationId": "openapi.email.request",
@@ -5212,6 +5441,65 @@
           }
         },
         "summary": "Complete a session-gated mobile add"
+      }
+    },
+    "/api/v1/auth/otp/remove": {
+      "post": {
+        "description": "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). The number must belong to the session's own user.",
+        "operationId": "openapi.otp.remove_self",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.otp.RemoveSelfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Refused — last login factor, or the number is not yours"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate"
+          }
+        },
+        "summary": "Remove a mobile number from the authenticated user's own account"
       }
     },
     "/api/v1/auth/otp/request": {
@@ -5504,6 +5792,65 @@
         "summary": "Redeem a one-shot social login code for the session JWT"
       }
     },
+    "/api/v1/auth/social/unlink": {
+      "post": {
+        "description": "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removes the session user's binding(s) for the provider.",
+        "operationId": "openapi.social.unlink_self",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.social.UnlinkSelfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Refused — last login factor, or the provider is not linked"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate"
+          }
+        },
+        "summary": "Unlink a social provider from the authenticated user's own account"
+      }
+    },
     "/api/v1/auth/social/{id}/link": {
       "get": {
         "operationId": "openapi.social.link",
@@ -5757,6 +6104,65 @@
           }
         },
         "summary": "Onboard a new user with TOTP"
+      }
+    },
+    "/api/v1/auth/totp/remove": {
+      "post": {
+        "description": "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removing a TOTP while other factors remain is an MFA downgrade, not a lockout.",
+        "operationId": "openapi.totp.remove_self",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.totp.RemoveSelfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Refused — last login factor, or the credential is not yours"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate"
+          }
+        },
+        "summary": "Remove a TOTP credential from the authenticated user's own account"
       }
     },
     "/api/v1/auth/totp/verify": {

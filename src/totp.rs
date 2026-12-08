@@ -896,7 +896,7 @@ struct TotpEntry {
 }
 
 #[endpoint(
-    summary = "Return all TOTP entries for a user",
+    summary = "List a target user's TOTP entries: self for any session, any user for admin",
     request_body = AllTotpRequest,
     parameters(
         ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
@@ -904,10 +904,25 @@ struct TotpEntry {
     ),
     responses(
         (status_code = 200, description = "Success", body = ApiResponse<Page<TotpEntry>>),
-        (status_code = 401, description = "Failed", body = ApiProblem)
+        (status_code = 400, description = "Failed", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Caller may not read this user's credentials", body = ApiProblem)
     )
 )]
 pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // G-140: credential *listing* is self-scoped by default. Any authenticated
+    // caller reads its own records; only an admin-tier caller may name a
+    // different user. `name` omitted → the caller's own user. Fail closed
+    // without a session. Mirrors `email::list_emails` — the per-target gate
+    // keeps a non-admin from enumerating others.
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -915,17 +930,36 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
     let (limit, offset) = crate::utils::page_params(req);
     if let Some(req_request) = crate::utils::extract::<AllTotpRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && let Ok(page) = tenant
-            .totps_page(req_request.name.as_deref(), None, limit, offset)
-            .await
     {
-        let page = page.map(|a| TotpEntry {
-            name: a.name,
-            active: a.active,
-        });
-        res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse::ok(page)));
-        return;
+        // Resolve the target: an explicit `name`, else the caller's own user.
+        let target_name = match &caller {
+            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
+            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        };
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            "list",
+            &format!("user={},flow=list", target_name),
+        );
+        if !target_name.is_empty() && let Ok(target) = tenant.user(&target_name).await {
+            if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+                crate::utils::render_admin_error(res, e);
+                return;
+            }
+            if let Ok(page) = tenant
+                .totps_page(Some(target_name.as_str()), None, limit, offset)
+                .await
+            {
+                let page = page.map(|a| TotpEntry {
+                    name: a.name,
+                    active: a.active,
+                });
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(page)));
+                return;
+            }
+        }
     }
 
     let err = ApiProblem::validation_error("Failed to parse request body");
@@ -997,6 +1031,90 @@ pub async fn remove_totp(req: &mut Request, depot: &mut Depot, res: &mut Respons
     let err = ApiProblem::validation_error("Failure");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+struct RemoveSelfRequest {
+    pub totp: String,
+}
+
+#[endpoint(
+    summary = "Remove a TOTP credential from the authenticated user's own account",
+    description = "Self-service removal, sudo-gated like every credential mutation: a freshly authenticated session is required, and a removal that would leave the account with no login factor is refused (the G-101 self-lockout). Removing a TOTP while other factors remain is an MFA downgrade, not a lockout.",
+    request_body = RemoveSelfRequest,
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<()>),
+        (status_code = 400, description = "Refused — last login factor, or the credential is not yours", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Sudo window expired — re-authenticate", body = ApiProblem)
+    )
+)]
+pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Sudo gate (G-132): stripping a login factor needs a freshly
+    // authenticated session — a stolen-and-rotated session must not be able
+    // to lock the victim out.
+    let user = match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) if !crate::verify::session_is_fresh(v) => {
+            crate::verify::mark_reauth_required(res);
+            res.render(Json(ApiProblem::forbidden()));
+            return;
+        }
+        Ok(v) => v.jwt_data.username.clone(),
+        Err(_) => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let Some(req_request) = crate::utils::extract::<RemoveSelfRequest>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Invalid request")));
+        return;
+    };
+    let totp = req_request.totp.trim().to_string();
+    if totp.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("TOTP name is required")));
+        return;
+    }
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error("Failed to find tenant")));
+        return;
+    };
+    // Last-factor guard: refuse a removal that would leave no login factor.
+    // Fail closed — an uncomputable count refuses rather than risk a lockout.
+    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+        crate::audit::record_target_detail(
+            res,
+            "credential",
+            &format!("totp:{totp}"),
+            &format!("user={user},flow=remove-self,refused=last-factor"),
+        );
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "This is your only login factor — removing it would lock you out. Add another credential first.",
+        )));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "credential",
+        &format!("totp:{totp}"),
+        &format!("user={user},flow=remove-self"),
+    );
+    match tenant.delete_totp(&user, &totp, &domain).await {
+        Ok(()) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(())));
+        }
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error("Failed to remove TOTP credential")));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1948,5 +2066,151 @@ mod tests {
             plaintext,
             "the upgrade must be visible to the next reader"
         );
+    }
+
+    // ── self-service removal: MFA downgrade + last-factor guard ───────
+
+    fn remove_self_service(
+        state: crate::server::ServerState,
+        session: impl salvo::Handler,
+    ) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("totp/remove").hoop(session).post(remove_self)),
+        )
+    }
+
+    /// Seeds alice with one active TOTP record.
+    async fn seed_totp(state: &crate::server::ServerState, name: &str) {
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
+        toasty::create!(Totp {
+            name: name.to_string(),
+            user_id: alice.id,
+            domain_id: DOMAIN.to_string(),
+            active: true,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            last_used: jiff::Timestamp::from_second(0).expect("epoch"),
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("totp row");
+    }
+
+    /// Removing a TOTP while another login factor stands is an MFA downgrade,
+    /// not a lockout — the guard allows it.
+    #[tokio::test]
+    async fn remove_self_allows_mfa_downgrade() {
+        let (state, _tmp) = totp_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant
+                .email_create("alice", "alice@example.com")
+                .await
+                .expect("email");
+        }
+        seed_totp(&state, "default").await;
+        let service = remove_self_service(state.clone(), inject_alice_session);
+        let res = salvo::test::TestClient::post("http://localhost/totp/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "totp": "default" }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+    }
+
+    /// A TOTP-only account's last login factor is refused — removing it would
+    /// lock the holder out.
+    #[tokio::test]
+    async fn remove_self_refuses_last_factor() {
+        let (state, _tmp) = totp_test_env().await;
+        seed_totp(&state, "default").await;
+        let service = remove_self_service(state.clone(), inject_alice_session);
+        let res = salvo::test::TestClient::post("http://localhost/totp/remove")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "totp": "default" }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+    }
+
+    // ── self-scoped listing gate (G-140) ─────────────────────────────
+
+    /// A session carrying alice's REAL surrogate id, so the listing gate's
+    /// self-check (`d.user == target.id`) resolves the way it does in
+    /// production — where `user` is the UUID, not a placeholder.
+    #[handler]
+    async fn inject_alice_id_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        let user = {
+            let state = depot.get_typed_mut::<ServerState>().unwrap();
+            let mut user = "alice".to_string();
+            if let Some(mut tenant) = state.storage.tenant_by_domain(DOMAIN) {
+                if let Ok(u) = tenant.user("alice").await {
+                    user = u.id.to_string();
+                }
+            }
+            user
+        };
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: JwtData {
+                user,
+                username: "alice".to_string(),
+                domain: DOMAIN.to_string(),
+                mfa: HashSet::new(),
+                roles: HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: DOMAIN.to_string(),
+            auth_time: Some(jiff::Timestamp::now().as_second().max(0) as usize),
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    /// `name` omitted → the caller lists its OWN records (self-scoped).
+    #[tokio::test]
+    async fn list_totp_self_scopes_to_caller() {
+        let (state, _tmp) = totp_test_env().await;
+        seed_totp(&state, "default").await;
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("totp/list").hoop(inject_alice_id_session).post(list_totp)),
+        );
+        let res = salvo::test::TestClient::post("http://localhost/totp/list")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({}))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+    }
+
+    /// A non-admin naming another user is refused — the gate that keeps one
+    /// account from enumerating another's TOTP records.
+    #[tokio::test]
+    async fn list_totp_non_admin_cannot_name_other() {
+        let (state, _tmp) = totp_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user_create("bob").await.expect("bob");
+        }
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("totp/list").hoop(inject_alice_session).post(list_totp)),
+        );
+        let res = salvo::test::TestClient::post("http://localhost/totp/list")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "name": "bob" }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
     }
 }

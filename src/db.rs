@@ -569,6 +569,34 @@ impl Tenant {
         }
     }
 
+    /// Count the login factors an account holds — credentials that can each
+    /// complete a sign-in on their own. The self-removal last-factor guard
+    /// refuses a removal that would drop this to zero: an account with no
+    /// factor left is unrecoverable without an admin (G-101), so a
+    /// self-service removal must never be the one that empties it.
+    ///
+    /// Every factor counts, TOTP included — discovery advertises it as a
+    /// standalone sign-in (`verify` alone signs a user in) and `acr_value`
+    /// ranks it among the login factors, so it is not merely a step-up. An
+    /// email counts whether or not its `verified` flag is set: that flag feeds
+    /// the `email_verified` claim (M3), never authentication. Passkeys and
+    /// TOTP count only while `active`; a deactivated one cannot sign in.
+    pub async fn login_factor_count(&mut self, user: &str, domain: &str) -> Result<usize> {
+        // One page each: an account holds a handful of credentials, so the
+        // server's page cap sits far above any real count.
+        const PAGE: usize = 1000;
+        let emails = self.emails_page(Some(user), PAGE, 0).await?;
+        let mobiles = self.mobiles_page(Some(user), PAGE, 0).await?;
+        let passkeys = self.active_passkey(Some(user), Some(domain)).await?;
+        let totps = self.totps_page(Some(user), Some(domain), PAGE, 0).await?;
+        let social = self.all_oauth2(Some(user)).await?;
+        Ok(emails.items.len()
+            + mobiles.items.len()
+            + passkeys.len()
+            + totps.items.iter().filter(|t| t.active).count()
+            + social.len())
+    }
+
     pub async fn new(name: &str, db: toasty::Db) -> Result<Tenant> {
         let mut ret = Tenant {
             name: name.to_string(),

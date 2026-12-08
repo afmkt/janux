@@ -213,6 +213,10 @@ export type OpenapiEmailEmailResponse = {
     ok: boolean;
 };
 
+export type OpenapiEmailRemoveSelfRequest = {
+    email: string;
+};
+
 export type OpenapiEmailReqRequest = {
     /**
      * Return context parked on the login page: an in-flight OIDC
@@ -375,6 +379,10 @@ export type OpenapiOtpMobileResponse = {
     ok: boolean;
 };
 
+export type OpenapiOtpRemoveSelfRequest = {
+    mobile: string;
+};
+
 export type OpenapiOtpReqRequest = {
     mobile: string;
     name: string;
@@ -499,6 +507,16 @@ export type OpenapiSocialAddProvider = {
     scopes?: Array<string> | null;
 };
 
+export type OpenapiSocialAllIdentityRequest = {
+    name?: string | null;
+};
+
+export type OpenapiSocialIdentityEntry = {
+    name: string;
+    provider: string;
+    provider_user_id: string;
+};
+
 /**
  * The OAuth2-only endpoint + identity config, stored as JSON in the
  * `SocialProvider.oauth2_config` column. When a provider's `oauth2_config` is
@@ -580,6 +598,10 @@ export type OpenapiSocialRemoveProvider = {
     name: string;
 };
 
+export type OpenapiSocialUnlinkSelfRequest = {
+    provider: string;
+};
+
 export type OpenapiTotpAllTotpRequest = {
     name?: string | null;
 };
@@ -609,6 +631,10 @@ export type OpenapiTotpEnrollTotpResponse = {
  */
 export type OpenapiTotpOnboardTotpRequest = {
     username: string;
+};
+
+export type OpenapiTotpRemoveSelfRequest = {
+    totp: string;
 };
 
 export type OpenapiTotpRemoveTotpRequest = {
@@ -698,6 +724,11 @@ export type OpenapiUtilsApiResponse_allocVecVec_String__ = {
 
 export type OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__ = {
     data: Array<OpenapiConfigProviderPreset>;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__ = {
+    data: Array<OpenapiSocialIdentityEntry>;
     ok: boolean;
 };
 
@@ -2058,6 +2089,39 @@ export type OpenapiRoleAllRolesResponses = {
 
 export type OpenapiRoleAllRolesResponse = OpenapiRoleAllRolesResponses[keyof OpenapiRoleAllRolesResponses];
 
+export type OpenapiSocialAllOauth2Data = {
+    body: OpenapiSocialAllIdentityRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/social/list';
+};
+
+export type OpenapiSocialAllOauth2Errors = {
+    /**
+     * Failure
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not read this user's credentials
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialAllOauth2Error = OpenapiSocialAllOauth2Errors[keyof OpenapiSocialAllOauth2Errors];
+
+export type OpenapiSocialAllOauth2Responses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__;
+};
+
+export type OpenapiSocialAllOauth2Response = OpenapiSocialAllOauth2Responses[keyof OpenapiSocialAllOauth2Responses];
+
 export type OpenapiSocialRemoveData = {
     body?: never;
     path?: never;
@@ -2193,7 +2257,15 @@ export type OpenapiTotpListTotpErrors = {
     /**
      * Failed
      */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
     401: OpenapiUtilsApiProblem;
+    /**
+     * Caller may not read this user's credentials
+     */
+    403: OpenapiUtilsApiProblem;
 };
 
 export type OpenapiTotpListTotpError = OpenapiTotpListTotpErrors[keyof OpenapiTotpListTotpErrors];
@@ -2673,6 +2745,39 @@ export type OpenapiEmailAddVerifyResponses = {
 
 export type OpenapiEmailAddVerifyResponse = OpenapiEmailAddVerifyResponses[keyof OpenapiEmailAddVerifyResponses];
 
+export type OpenapiEmailRemoveSelfData = {
+    body: OpenapiEmailRemoveSelfRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/email/remove';
+};
+
+export type OpenapiEmailRemoveSelfErrors = {
+    /**
+     * Refused — last login factor, or the address is not yours
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Sudo window expired — re-authenticate
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiEmailRemoveSelfError = OpenapiEmailRemoveSelfErrors[keyof OpenapiEmailRemoveSelfErrors];
+
+export type OpenapiEmailRemoveSelfResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiEmailRemoveSelfResponse = OpenapiEmailRemoveSelfResponses[keyof OpenapiEmailRemoveSelfResponses];
+
 export type OpenapiEmailRequestData = {
     body: OpenapiEmailReqRequest;
     path?: never;
@@ -2818,6 +2923,39 @@ export type OpenapiOtpAddVerifyResponses = {
 };
 
 export type OpenapiOtpAddVerifyResponse = OpenapiOtpAddVerifyResponses[keyof OpenapiOtpAddVerifyResponses];
+
+export type OpenapiOtpRemoveSelfData = {
+    body: OpenapiOtpRemoveSelfRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/otp/remove';
+};
+
+export type OpenapiOtpRemoveSelfErrors = {
+    /**
+     * Refused — last login factor, or the number is not yours
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Sudo window expired — re-authenticate
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOtpRemoveSelfError = OpenapiOtpRemoveSelfErrors[keyof OpenapiOtpRemoveSelfErrors];
+
+export type OpenapiOtpRemoveSelfResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiOtpRemoveSelfResponse = OpenapiOtpRemoveSelfResponses[keyof OpenapiOtpRemoveSelfResponses];
 
 export type OpenapiOtpRequestData = {
     body: OpenapiOtpReqRequest;
@@ -3034,6 +3172,39 @@ export type OpenapiSocialRedeemResponses = {
     200: unknown;
 };
 
+export type OpenapiSocialUnlinkSelfData = {
+    body: OpenapiSocialUnlinkSelfRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/social/unlink';
+};
+
+export type OpenapiSocialUnlinkSelfErrors = {
+    /**
+     * Refused — last login factor, or the provider is not linked
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Sudo window expired — re-authenticate
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialUnlinkSelfError = OpenapiSocialUnlinkSelfErrors[keyof OpenapiSocialUnlinkSelfErrors];
+
+export type OpenapiSocialUnlinkSelfResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiSocialUnlinkSelfResponse = OpenapiSocialUnlinkSelfResponses[keyof OpenapiSocialUnlinkSelfResponses];
+
 export type OpenapiSocialLinkData = {
     body?: never;
     path: {
@@ -3197,6 +3368,39 @@ export type OpenapiTotpOnboardResponses = {
 };
 
 export type OpenapiTotpOnboardResponse = OpenapiTotpOnboardResponses[keyof OpenapiTotpOnboardResponses];
+
+export type OpenapiTotpRemoveSelfData = {
+    body: OpenapiTotpRemoveSelfRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/totp/remove';
+};
+
+export type OpenapiTotpRemoveSelfErrors = {
+    /**
+     * Refused — last login factor, or the credential is not yours
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Sudo window expired — re-authenticate
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiTotpRemoveSelfError = OpenapiTotpRemoveSelfErrors[keyof OpenapiTotpRemoveSelfErrors];
+
+export type OpenapiTotpRemoveSelfResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiTotpRemoveSelfResponse = OpenapiTotpRemoveSelfResponses[keyof OpenapiTotpRemoveSelfResponses];
 
 export type OpenapiTotpVerifyData = {
     body: OpenapiTotpVerifyTotpRequest;

@@ -30,7 +30,6 @@ import TenantsSection from './tabs/TenantsSection'
 import OidcConfigTab from './tabs/OidcConfigTab'
 import MetricsTab from './tabs/MetricsTab'
 import AccountTab from './tabs/AccountTab'
-import { ApiKeySection } from './tabs/ApiKeySection'
 
 const authed = setupAuth()
 
@@ -57,7 +56,6 @@ type Section =
   | 'clients'
   | 'metrics'
   | 'account'
-  | 'api-keys'
 
 interface NavEntry {
   section: Section
@@ -75,8 +73,7 @@ const NAV: NavEntry[] = [
   { section: 'oidc', label: 'Dynamic registration', group: 'OAuth' },
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
-  { section: 'account', label: 'Credentials', group: 'Account' },
-  { section: 'api-keys', label: 'API keys', group: 'Account' },
+  { section: 'account', label: 'My account', group: 'Account' },
 ]
 
 const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
@@ -95,7 +92,7 @@ interface RouteState {
 // Hash routing:
 //   #users           → user directory
 //   #users/alice     → dedicated page for alice
-//   #roles, #account, #api-keys → top-level sections
+//   #roles, #account → top-level sections
 // A hash keeps deep-links and back/forward working without a new server route
 // — the catch-all serves admin.html and the hash never reaches janux.
 function routeFromHash(): RouteState {
@@ -150,8 +147,6 @@ function SectionContent({
       return <MetricsTab />
     case 'account':
       return <AccountTab />
-    case 'api-keys':
-      return <ApiKeySection />
     case 'users':
     default:
       return <UsersTab selectedUser={user} onSelectUser={onSelectUser} />

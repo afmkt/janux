@@ -22,7 +22,6 @@ import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useMount, useWhoami, isAdmin } from '../common'
 import { apikeySurface, type ApikeyMintRequest } from './apikeyApi'
-import { UserSelect } from './UserSelect'
 
 /** Lifetime presets for API-key mint (seconds). Clamped server-side to [1h, 1y]. */
 const LIFETIME_OPTIONS = [
@@ -42,25 +41,24 @@ function formatTimestamp(iso: string): string {
 
 interface ApiKeySectionProps {
   /**
-   * When set (the section is embedded in a user's detail page) the section acts
-   * on that user and shows no picker. When omitted (the top-level Account page)
-   * the picker scopes it: an admin may name any user, a non-admin is locked to
-   * its own account.
+   * When set, the section acts on that user (the admin user-detail page);
+   * when omitted it acts on the signed-in user (the Account page). There is
+   * no picker — managing another user is reached through their detail page.
    */
   user?: string
 }
 
 /**
  * The API-key surface: mint a long-lived `api_key+jwt` and manage a user's keys
- * (list, revoke). Shared by the Account page and a user's own detail page so the
+ * (list, revoke). Shared by the Account page and a user's detail page so the
  * mint + management UI lives here once. The token itself is shown only once, at
  * mint time; after that the registry id is the only handle, which is what
  * revoke keys off.
  *
- * An admin acts on the picker's target through the admin endpoints (which accept
- * a `name`); a non-admin is confined to its own keys through the self-service
- * endpoints. A minted key carries only a subset of the *target* user's roles, so
- * it can act no wider than that user.
+ * An admin acting on another user (the `user` prop) goes through the admin
+ * endpoints (which accept a `name`); otherwise the self-service endpoints
+ * confine the caller to its own keys. A minted key carries only a subset of
+ * the *target* user's roles, so it can act no wider than that user.
  */
 export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
   const { me } = useWhoami()
@@ -75,11 +73,10 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
   const [mintedToken, setMintedToken] = useState<string | null>(null)
   const [mintedExpires, setMintedExpires] = useState<number | null>(null)
 
-  // The target user this section acts on. Embedded (`user` prop) fixes it;
-  // top-level, the picker scopes it. A non-admin is always its own user.
-  const [selected, setSelected] = useState<string | null>(null)
-  const embedded = user !== undefined
-  const target = user ?? selected ?? me?.username ?? null
+  // The target user this section acts on: the `user` prop when set (another
+  // user's detail page), else the signed-in user. A non-admin is always its
+  // own user.
+  const target = user ?? me?.username ?? null
 
   // The managed key list
   const [keys, setKeys] = useState<OpenapiApikeyApiKeyEntry[]>([])
@@ -169,12 +166,6 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
         <Alert color="green" withCloseButton onClose={() => setNotice(null)}>
           {notice}
         </Alert>
-      )}
-
-      {!embedded && (
-        <Group align="flex-end" wrap="wrap">
-          <UserSelect value={selected} onChange={setSelected} busy={busy} />
-        </Group>
       )}
 
       <Title order={4}>API keys{!isSelfTarget && target ? ` for ${target}` : ''}</Title>

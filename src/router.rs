@@ -233,6 +233,29 @@ pub fn api(disable_rate_limits: bool) -> Router {
                                 .post(crate::passkey::remove),
                         )
                         .push(
+                            Router::with_path("email/remove")
+                                // Self-service removal: session-gated by the parent
+                                // `auth` hoop, sudo-gated and last-factor guarded in
+                                // the handler; acts only on the session's own user.
+                                .hoop(crate::audit::audit)
+                                .post(crate::email::remove_self),
+                        )
+                        .push(
+                            Router::with_path("otp/remove")
+                                .hoop(crate::audit::audit)
+                                .post(crate::otp::remove_self),
+                        )
+                        .push(
+                            Router::with_path("totp/remove")
+                                .hoop(crate::audit::audit)
+                                .post(crate::totp::remove_self),
+                        )
+                        .push(
+                            Router::with_path("social/unlink")
+                                .hoop(crate::audit::audit)
+                                .post(crate::social::unlink_self),
+                        )
+                        .push(
                             Router::with_path("social/{id}/request")
                                 .post(crate::social::request)
                                 .get(crate::social::request),
@@ -444,6 +467,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::social::remove),
                 )
                 .push(
+                    Router::with_path("social/list")
+                        .hoop(crate::verify::session)
+                        .hoop(crate::audit::audit)
+                        .post(crate::social::all_oauth2),
+                )
+                .push(
                     Router::with_path("user/roles")
                         .hoop(crate::verify::protect_admin)
                         .get(crate::user::user_roles),
@@ -538,7 +567,8 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 // totp
                 .push(
                     Router::with_path("totp/list")
-                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::verify::session)
+                        .hoop(crate::audit::audit)
                         .post(crate::totp::list_totp),
                 )
                 .push(

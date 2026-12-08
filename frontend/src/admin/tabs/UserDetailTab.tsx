@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -7,17 +7,11 @@ import {
   Group,
   Select,
   Stack,
-  Table,
   Text,
   Title,
 } from '@mantine/core'
 import {
-  openapiEmailRemove,
-  openapiOtpRemove,
-  openapiPasskeyDeactivate,
   openapiRoleAllRoles,
-  openapiTotpListTotp,
-  openapiTotpRemoveTotp,
   openapiUserActivateUser,
   openapiUserAddRole,
   openapiUserDeleteUser,
@@ -28,10 +22,18 @@ import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useMount, useWhoami, isAdmin, type RoleRow } from '../common'
 import { ApiKeySection } from './ApiKeySection'
+import { CredentialsSection } from './CredentialsSection'
 
-interface TotpRecord {
-  name: string
-  active: boolean
+// The highest role level among a set of role names, resolved against the live
+// role catalog; null when none resolve. Mirrors the server's `effective_level`
+// — the H3 level gate compares these.
+function effectiveLevel(roleNames: string[], catalog: RoleRow[]): number | null {
+  const levels: number[] = []
+  for (const n of roleNames) {
+    const row = catalog.find((r) => r.name === n)
+    if (row) levels.push(row.level)
+  }
+  return levels.length ? Math.max(...levels) : null
 }
 
 interface UserDetailTabProps {
@@ -51,12 +53,12 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const [catalog, setCatalog] = useState<RoleRow[]>([])
   const [roleToAdd, setRoleToAdd] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [gateLoaded, setGateLoaded] = useState(false)
 
   // API key management is delegated to the shared section. Viewing yourself shows
   // it; an admin viewing another user shows it scoped to that user (the admin
   // endpoints accept a target name); a non-admin viewing another user cannot.
   const isSelf = me?.username === username
-  const [totpRecords, setTotpRecords] = useState<TotpRecord[]>([])
 
   const loadRoles = useCallback(async () => {
     const { ok, data } = await run(() => openapiUserUserRoles({ query: { user: username } }))
@@ -70,12 +72,24 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     setCatalog(pageItems<RoleRow>(data))
   }, [run])
 
-  const loadAll = useCallback(() => {
-    void loadRoles()
-    void loadCatalog()
+  const loadAll = useCallback(async () => {
+    await loadRoles()
+    await loadCatalog()
+    setGateLoaded(true)
   }, [loadRoles, loadCatalog])
 
   useMount(loadAll)
+
+  // H3 level gate: the caller may manage the target's credentials only when
+  // their effective role level strictly outranks the target's. Computed here
+  // (the target roles + catalog are already loaded for the Roles card) and
+  // passed to the shared section; `undefined` while resolving.
+  const canManage = useMemo(() => {
+    if (!me || !gateLoaded) return undefined
+    const callerLevel = effectiveLevel(me.roles, catalog)
+    const targetLevel = effectiveLevel(roles, catalog)
+    return callerLevel != null && (targetLevel == null || callerLevel > targetLevel)
+  }, [me, gateLoaded, catalog, roles])
 
   const activate = async (active: boolean) => {
     setNotice(null)
@@ -103,59 +117,12 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     void loadRoles()
   }
 
-  const removePasskeys = async () => {
-    if (!window.confirm(`Deactivate ALL passkeys of "${username}"? They must re-register afterwards.`))
-      return
-    setNotice(null)
-    const { ok } = await run(() => openapiPasskeyDeactivate({ body: { name: username } }))
-    if (!ok) return
-    setNotice('All passkeys deactivated.')
-  }
-
-  const removeEmail = async () => {
-    const email = window.prompt(`Email address to remove from "${username}":`)
-    if (!email?.trim()) return
-    if (!window.confirm(`Remove ${email.trim()} from "${username}"?`)) return
-    setNotice(null)
-    const { ok } = await run(() =>
-      openapiEmailRemove({ query: { name: username, email: email.trim() } }),
-    )
-    if (!ok) return
-    setNotice(`Removed email ${email.trim()}.`)
-  }
-
-  const removeMobile = async () => {
-    const mobile = window.prompt(`Mobile number to remove from "${username}":`)
-    if (!mobile?.trim()) return
-    if (!window.confirm(`Remove ${mobile.trim()} from "${username}"?`)) return
-    setNotice(null)
-    const { ok } = await run(() =>
-      openapiOtpRemove({ query: { name: username, mobile: mobile.trim() } }),
-    )
-    if (!ok) return
-    setNotice(`Removed mobile ${mobile.trim()}.`)
-  }
-
   const removeUser = async () => {
     if (!window.confirm(`Delete user "${username}"? The account and its role grants are removed.`))
       return
     const { ok } = await run(() => openapiUserDeleteUser({ body: { user: username } }))
     if (!ok) return
     onBack()
-  }
-
-  // Admin management of this user's TOTP credentials (list/remove are admin-gated).
-  const listTotp = useCallback(async () => {
-    const { ok, data } = await run(() => openapiTotpListTotp({ body: { name: username } }))
-    if (!ok) return
-    setTotpRecords(pageItems<TotpRecord>(data))
-  }, [run, username])
-
-  const removeTotp = async (name: string) => {
-    if (!window.confirm(`Remove TOTP credential "${name}" from "${username}"?`)) return
-    const { ok } = await run(() => openapiTotpRemoveTotp({ body: { name: username, totp: name } }))
-    if (!ok) return
-    void listTotp()
   }
 
   const roleOptions = catalog.map((r) => ({ value: r.name, label: `${r.name} (L${r.level})` }))
@@ -249,69 +216,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
       </Card>
 
       {/* ── Credentials ─────────────────────────────────────────────────── */}
-      <Card withBorder padding="md" radius="md">
-        <Title order={4} mb="sm">
-          Credentials
-        </Title>
-        <Text size="sm" c="dimmed" mb="md">
-          Recovery levers for a locked-out or compromised account. Each action is gated server-side.
-        </Text>
-        <Group gap="xs">
-          <Button size="sm" variant="default" disabled={busy} onClick={removePasskeys}>
-            Drop all passkeys
-          </Button>
-          <Button size="sm" variant="default" disabled={busy} onClick={removeEmail}>
-            Remove email…
-          </Button>
-          <Button size="sm" variant="default" disabled={busy} onClick={removeMobile}>
-            Remove mobile…
-          </Button>
-        </Group>
-      </Card>
-
-      {/* ── TOTP credentials (admin) ────────────────────────────────────── */}
-      <Card withBorder padding="md" radius="md">
-        <Title order={4} mb="sm">
-          TOTP credentials
-        </Title>
-        <Text size="sm" c="dimmed" mb="md">
-          Authenticator-app second factors enrolled by this user. Listing and removal are
-          admin-gated.
-        </Text>
-        <Group gap="xs" mb="md">
-          <Button size="sm" variant="default" disabled={busy} onClick={() => void listTotp()}>
-            List TOTP
-          </Button>
-        </Group>
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Active</Table.Th>
-              <Table.Th>Actions</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {totpRecords.map((rec) => (
-              <Table.Tr key={rec.name}>
-                <Table.Td>{rec.name}</Table.Td>
-                <Table.Td>{rec.active ? 'yes' : 'no'}</Table.Td>
-                <Table.Td>
-                  <Button
-                    size="xs"
-                    color="red"
-                    variant="default"
-                    disabled={busy}
-                    onClick={() => removeTotp(rec.name)}
-                  >
-                    Remove
-                  </Button>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Card>
+      <CredentialsSection target={username} canManage={canManage} />
 
       {/* ── API keys ────────────────────────────────────────────────────── */}
       {isSelf ? (
