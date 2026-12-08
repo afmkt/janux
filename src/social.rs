@@ -3718,10 +3718,10 @@ mod tests {
         let user = {
             let state = depot.get_typed_mut::<ServerState>().unwrap();
             let mut user = "alice".to_string();
-            if let Some(mut tenant) = state.storage.tenant_by_domain(DOMAIN) {
-                if let Ok(u) = tenant.user("alice").await {
-                    user = u.id.to_string();
-                }
+            if let Some(mut tenant) = state.storage.tenant_by_domain(DOMAIN)
+                && let Ok(u) = tenant.user("alice").await
+            {
+                user = u.id.to_string();
             }
             user
         };
