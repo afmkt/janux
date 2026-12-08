@@ -7,6 +7,14 @@ export interface FactorInfo {
   enabled: boolean
   request?: string
   verify?: string
+  /**
+   * Present only for factors that mint a server-side secret a new user cannot
+   * hold yet (TOTP): the create-or-refuse START for a brand-new account. A new
+   * user runs `onboard` first (which refuses an existing username and returns a
+   * one-shot token + the secret to scan), then `verify` with that token
+   * provisions the account. Every other factor signs up through `request`/`verify`.
+   */
+  onboard?: string
   identifier?: string | null
   providers?: SocialProvider[]
 }

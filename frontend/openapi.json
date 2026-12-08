@@ -825,18 +825,6 @@
         ],
         "type": "object"
       },
-      "openapi.passkey.OnboardPasskeyRequest": {
-        "description": "Body for `passkey/onboard`: the new user's login name.",
-        "properties": {
-          "username": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "username"
-        ],
-        "type": "object"
-      },
       "openapi.passkey.PasskeyRequest": {
         "type": "string"
       },
@@ -2083,53 +2071,6 @@
           "items",
           "limit",
           "offset"
-        ],
-        "type": "object"
-      },
-      "openapi.verify.OnboardVerifyRequest": {
-        "properties": {
-          "code": {
-            "description": "TOTP only: the 6-digit code the user entered from the scanned QR.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cookie": {
-            "description": "Optional cookie name to drop the minted session into.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "credential": {
-            "description": "Passkey only: the WebAuthn credential JSON from the browser ceremony."
-          },
-          "factor": {
-            "description": "Which factor this ceremony is: `\"passkey\"` or `\"totp\"`.",
-            "type": "string"
-          },
-          "lifetime": {
-            "description": "Requested session lifetime in seconds (G-90), clamped to 15 minutes.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "token": {
-            "description": "Per-flow handle returned by the factor's `.../onboard` start.",
-            "type": "string"
-          },
-          "username": {
-            "description": "The new user's login name.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "username",
-          "token",
-          "factor"
         ],
         "type": "object"
       },
@@ -5187,65 +5128,6 @@
         "summary": "Logout, invalidate JWT"
       }
     },
-    "/api/v1/auth/onboard/verify": {
-      "post": {
-        "description": "Create-or-refuse: completes a passkey or TOTP onboarding started by `.../onboard` for a user that does not yet exist, then provisions them (guest floor) and mints a session. Routes by `factor`. The existing `passkey/verify`/`totp/verify` stay sign-in-only.",
-        "operationId": "openapi.verify.onboard_verify",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.verify.OnboardVerifyRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
-                }
-              }
-            },
-            "description": "Onboarded, session minted"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Unknown factor or bad request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Verification failed or expired"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "User already exists"
-          }
-        },
-        "summary": "Finish a symmetric onboarding ceremony"
-      }
-    },
     "/api/v1/auth/otp/add": {
       "post": {
         "operationId": "openapi.otp.add",
@@ -5454,65 +5336,6 @@
           }
         },
         "summary": "Verify OTP"
-      }
-    },
-    "/api/v1/auth/passkey/onboard": {
-      "post": {
-        "description": "Create-or-refuse: starts a WebAuthn registration for a user that does not yet exist. The username must not already exist (an existing user registers via the session-gated `passkey/request` instead). The client runs the browser ceremony and completes via the shared `onboard/verify` with `factor: \"passkey\"`.",
-        "operationId": "openapi.passkey.onboard",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.passkey.OnboardPasskeyRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.passkey.PasskeyResponse"
-                }
-              }
-            },
-            "description": "Registration started"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Empty username or bad request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "No tenant found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "User already exists; sign in to register a passkey"
-          }
-        },
-        "summary": "Onboard a new user with a passkey"
       }
     },
     "/api/v1/auth/passkey/remove": {
@@ -5889,7 +5712,7 @@
     },
     "/api/v1/auth/totp/onboard": {
       "post": {
-        "description": "Create-or-refuse: provisions a new user's TOTP enrollment. The username must not already exist (an existing user enrolls via the session-gated `totp/enroll` instead). The client scans the returned QR and completes via the shared `onboard/verify` with `factor: \"totp\"`.",
+        "description": "Create-or-refuse: starts a new user's TOTP enrollment. The username must not already exist (an existing user enrolls via the session-gated `totp/enroll` instead). The client scans the returned QR and completes via `totp/verify` with the returned token.",
         "operationId": "openapi.totp.onboard",
         "requestBody": {
           "content": {

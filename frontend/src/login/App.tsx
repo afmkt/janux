@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Container,
-  Divider,
   Stack,
   Text,
   TextInput,
@@ -81,6 +80,15 @@ function App() {
   const [otpCode, setOtpCode] = useState('')
   const [otpToken, setOtpToken] = useState<string | null>(null)
   const [totpCode, setTotpCode] = useState('')
+  // TOTP onboarding sub-flow (create-or-refuse): a brand-new user has no TOTP
+  // secret yet, so sign-up runs `totp/onboard` first (which returns the one-shot
+  // token + the QR/URI to scan) and then `totp/verify` with that token. `null`
+  // means the plain sign-in path (enter a code for an existing account).
+  const [totpOnboard, setTotpOnboard] = useState<{
+    token: string
+    qr: string
+    uri: string
+  } | null>(null)
   // State copy of `landing.code` so a failed redeem can clear it and fall
   // back to the normal login form instead of a dead page.
   const [socialCode, setSocialCode] = useState<string | null>(landing.code)
@@ -190,15 +198,16 @@ function App() {
   const totpFactor = factors.totp
   const socialFactor = factors.social
   const socialProviders = socialFactor?.providers ?? []
-  // The login page splits factors into two sections, decided here (a frontend
-  // concern, not a backend flag): "sign up or in" for factors that can create a
-  // new account (email/otp/social) and "sign in only" for per-account,
-  // session-gated step-ups (passkey/totp).
-  const showSignUp =
+  // Every factor signs a user up OR in — the server decides from the username
+  // (an existing user is signed in through a credential it already holds; a new
+  // username is provisioned). The page therefore renders one section, not the
+  // old "sign up vs sign in only" split.
+  const showFactors =
     Boolean(emailFactor) ||
     Boolean(otpFactor) ||
-    Boolean(socialFactor && socialProviders.length > 0)
-  const showSignInOnly = Boolean(passkeyFactor) || Boolean(totpFactor)
+    Boolean(socialFactor && socialProviders.length > 0) ||
+    Boolean(passkeyFactor) ||
+    Boolean(totpFactor)
 
   const requireUsername = (): boolean => {
     if (!username.trim()) {
@@ -287,10 +296,13 @@ function App() {
     }
   }
 
-  // TOTP is a sign-in-only factor: it never creates an account, and its 6-digit
-  // code is generated client-side, so there is no request step — the user enters
-  // the code and we verify it directly. The username anchors the code to the
-  // account (VerifyTotpRequest `user`).
+  // TOTP is unified like every other factor: the same `totp/verify` signs an
+  // existing account in (enter the 6-digit code) AND completes a new account's
+  // onboarding (the one-shot token from `totp/onboard`). The code is generated
+  // client-side from a server-minted secret, so sign-in has no request step —
+  // the username anchors the code to the account (VerifyTotpRequest `user`).
+  // For a brand-new user the secret does not exist yet, so sign-up runs the
+  // create-or-refuse `onboard` first to obtain it.
   const submitTotp = async () => {
     if (!totpFactor?.verify) return
     if (!requireUsername() || !totpCode.trim()) return
@@ -309,6 +321,57 @@ function App() {
       setBusy(false)
     }
   }
+
+  // TOTP sign-up: create-or-refuse. `onboard` mints the secret for a username
+  // that does not yet exist (409 if it does — that is a sign-in, not a sign-up)
+  // and returns the one-shot token plus the QR/URI to scan.
+  const startTotpOnboard = async () => {
+    if (!totpFactor?.onboard || !requireUsername()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await postJson(totpFactor.onboard, { username: username.trim() })
+      const d = data.data as { token?: string; qr?: string; uri?: string } | undefined
+      if (!d?.token) throw new Error('Onboarding started but no secret was issued')
+      setTotpOnboard({ token: d.token, qr: d.qr ?? '', uri: d.uri ?? '' })
+      setTotpCode('')
+    } catch (e) {
+      setError((e as Error).message)
+      setTotpOnboard(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Complete the TOTP sign-up started by `startTotpOnboard`: confirm the code
+  // against the cached secret, which provisions the new user and mints the
+  // session.
+  const confirmTotpOnboard = async () => {
+    if (!totpFactor?.verify || !totpOnboard || !totpCode.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await postJson(totpFactor.verify, {
+        user: username.trim(),
+        name: username.trim(),
+        code: totpCode.trim(),
+        token: totpOnboard.token,
+        cookie: SESSION_COOKIE,
+      })
+      setTotpOnboard(null)
+      await finish(sessionJwt(data))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // A QR is either a data: URI or a base64 PNG the server hands back; normalize
+  // to an <img> src the same way the admin enrollment panel does.
+  const totpQrSrc =
+    totpOnboard?.qr &&
+    (totpOnboard.qr.startsWith('data:') ? totpOnboard.qr : `data:image/png;base64,${totpOnboard.qr}`)
 
   // Build a social dance URL carrying the parked OIDC return context (G-60)
   // and the typed user name. `name` is the sign-in/sign-up decision key the
@@ -355,13 +418,11 @@ function App() {
                 disabled={busy}
               />
 
-              {/* Factors that can create a new account. */}
-              {showSignUp && (
+              {/* Every factor signs a user up OR in — the server decides from
+                  the username (an existing user is signed in through a
+                  credential it already holds; a new username is provisioned). */}
+              {showFactors && (
                 <>
-                  <Text fw={700} tt="uppercase" fz="xs" c="dimmed" mb="xs">
-                    Sign up or in
-                  </Text>
-
                   {emailFactor && (
                     <>
                       <TextInput
@@ -414,26 +475,18 @@ function App() {
                       Continue with {p.id}
                     </Button>
                   ))}
-                </>
-              )}
 
-              {showSignUp && showSignInOnly && (
-                <Divider label="or" labelPosition="center" />
-              )}
-
-              {/* Factors that only sign an existing account in. */}
-              {showSignInOnly && (
-                <>
-                  <Text fw={700} tt="uppercase" fz="xs" c="dimmed" mb="xs">
-                    Sign in only
-                  </Text>
-
+                  {/* Passkey: one ceremony — the server returns a login challenge
+                      for an existing account and a registration challenge for a
+                      new one, so the same button signs up and in. */}
                   {passkeyFactor && (
-                    <Button fullWidth disabled={busy} onClick={submitPasskey}>
+                    <Button fullWidth variant="default" disabled={busy} onClick={submitPasskey}>
                       Use a passkey
                     </Button>
                   )}
 
+                  {/* TOTP: enter a code to sign in; a brand-new account onboards
+                      through a scanned QR (create-or-refuse `totp/onboard`). */}
                   {totpFactor && (
                     <>
                       <TextInput
@@ -445,9 +498,55 @@ function App() {
                         inputMode="numeric"
                         autoComplete="one-time-code"
                       />
-                      <Button fullWidth onClick={submitTotp} loading={busy}>
-                        Verify code
-                      </Button>
+                      {!totpOnboard ? (
+                        <>
+                          <Button fullWidth onClick={submitTotp} loading={busy}>
+                            Verify code
+                          </Button>
+                          {totpFactor.onboard && (
+                            <Button
+                              fullWidth
+                              variant="default"
+                              onClick={startTotpOnboard}
+                              loading={busy}
+                              disabled={!username.trim()}
+                            >
+                              Set up a new account with an authenticator
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {totpQrSrc && (
+                            <img
+                              src={totpQrSrc}
+                              alt="TOTP onboarding QR code"
+                              width={180}
+                              height={180}
+                              style={{ alignSelf: 'center' }}
+                            />
+                          )}
+                          {totpOnboard.uri && (
+                            <Text size="xs" c="dimmed" className="text-break">
+                              {totpOnboard.uri}
+                            </Text>
+                          )}
+                          <Button fullWidth onClick={confirmTotpOnboard} loading={busy}>
+                            Create account
+                          </Button>
+                          <Button
+                            fullWidth
+                            variant="subtle"
+                            color="dimmed"
+                            onClick={() => {
+                              setTotpOnboard(null)
+                              setError(null)
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      )}
                     </>
                   )}
                 </>

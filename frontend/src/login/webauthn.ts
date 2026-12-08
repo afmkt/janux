@@ -30,13 +30,19 @@ export function challengeOptions<T>(
 
 interface ChallengeResponse {
   publicKey: {
+    // Login challenge (an existing user with an active passkey):
     challenge: string
     rpId?: string
     timeout?: number
     userVerification?: string
     allowCredentials?: { type: string; id: string }[]
-    pubKeyCredParams?: unknown[]
-    user?: unknown
+    // Registration challenge (a new user, or an existing user without a
+    // passkey). Presence of `user`/`pubKeyCredParams` is the discriminator.
+    rp?: { id?: string; name?: string }
+    pubKeyCredParams?: { type: string; alg: number }[]
+    user?: { id: string; name: string; displayName?: string }
+    excludeCredentials?: { type: string; id: string; transports?: string[] }[]
+    authenticatorSelection?: unknown
   }
   token: string
 }
@@ -62,26 +68,38 @@ export async function passkeyCeremony(
   if (!opts) {
     throw new Error('Unexpected passkey challenge response')
   }
-  if (opts.pubKeyCredParams || opts.user) {
-    throw new Error('This account has no passkey yet — sign in another way first')
-  }
 
-  const options: PublicKeyCredentialRequestOptions = {
-    challenge: base64urlToBytes(opts.challenge),
-    rpId: opts.rpId,
-    timeout: opts.timeout,
-    userVerification: opts.userVerification as UserVerificationRequirement | undefined,
-    allowCredentials: (opts.allowCredentials ?? []).map((c) => ({
-      type: c.type as PublicKeyCredentialType,
-      id: base64urlToBytes(c.id),
-    })),
-  }
+  // The server picked the ceremony shape from the username: an existing user
+  // with an active passkey gets a LOGIN challenge; a new user — or an existing
+  // user with no passkey — gets a REGISTRATION challenge that provisions a
+  // brand-new account (create-or-refuse happens server-side at `verify`). The
+  // presence of `user`/`pubKeyCredParams` is the discriminator, so the same
+  // request/verify pair signs a user up as well as in.
+  const isRegistration = Boolean(opts.pubKeyCredParams || opts.user)
+  const credential = isRegistration
+    ? await runRegistrationChallenge(opts)
+    : await runLoginChallenge(opts)
 
-  const credential = (await navigator.credentials.get({
-    publicKey: options,
-  })) as PublicKeyCredential | null
-  if (!credential) throw new Error('Passkey ceremony was cancelled')
-  const assertion = credential.response as AuthenticatorAssertionResponse
+  // The credential payload posted to `verify` differs by shape — a login
+  // assertion carries authenticatorData + signature, a registration carries the
+  // attestation object — but both land at the same `verify` endpoint.
+  const response = isRegistration
+    ? (() => {
+        const att = credential.response as AuthenticatorAttestationResponse
+        return {
+          clientDataJSON: bytesToBase64url(att.clientDataJSON),
+          attestationObject: bytesToBase64url(att.attestationObject),
+        }
+      })()
+    : (() => {
+        const assertion = credential.response as AuthenticatorAssertionResponse
+        return {
+          clientDataJSON: bytesToBase64url(assertion.clientDataJSON),
+          authenticatorData: bytesToBase64url(assertion.authenticatorData),
+          signature: bytesToBase64url(assertion.signature),
+          userHandle: assertion.userHandle ? bytesToBase64url(assertion.userHandle) : null,
+        }
+      })()
 
   const verifyRes = await fetch(verifyUrl, {
     method: 'POST',
@@ -92,12 +110,7 @@ export async function passkeyCeremony(
         id: credential.id,
         rawId: bytesToBase64url(credential.rawId),
         type: credential.type,
-        response: {
-          clientDataJSON: bytesToBase64url(assertion.clientDataJSON),
-          authenticatorData: bytesToBase64url(assertion.authenticatorData),
-          signature: bytesToBase64url(assertion.signature),
-          userHandle: assertion.userHandle ? bytesToBase64url(assertion.userHandle) : null,
-        },
+        response,
       },
       token: challengeData.token,
       // G-139: land the session in the HttpOnly cookie, not in JS storage.
@@ -113,4 +126,57 @@ export async function passkeyCeremony(
     throw new Error(verifyData.detail ?? 'Passkey verification failed')
   }
   return verifyData.data
+}
+
+// ─── Login assertion (an existing user with an active passkey) ───────────────
+async function runLoginChallenge(
+  opts: NonNullable<ChallengeResponse['publicKey']>,
+): Promise<PublicKeyCredential> {
+  const options: PublicKeyCredentialRequestOptions = {
+    challenge: base64urlToBytes(opts.challenge),
+    rpId: opts.rpId,
+    timeout: opts.timeout,
+    userVerification: opts.userVerification as UserVerificationRequirement | undefined,
+    allowCredentials: (opts.allowCredentials ?? []).map((c) => ({
+      type: c.type as PublicKeyCredentialType,
+      id: base64urlToBytes(c.id),
+    })),
+  }
+  const credential = (await navigator.credentials.get({
+    publicKey: options,
+  })) as PublicKeyCredential | null
+  if (!credential) throw new Error('Passkey ceremony was cancelled')
+  return credential
+}
+
+// ─── Registration (a new user, or an existing user with no passkey) ──────────
+// Mirrors the admin "register a passkey" flow: the WebAuthn registration
+// options come straight from the server challenge; only the byte fields need
+// base64url → ArrayBuffer conversion (a single localized cast bridges the
+// server's loose JSON shape to the DOM's strict options type).
+async function runRegistrationChallenge(
+  opts: NonNullable<ChallengeResponse['publicKey']>,
+): Promise<PublicKeyCredential> {
+  const user = opts.user
+  if (!user?.id) {
+    throw new Error('Unexpected passkey registration challenge')
+  }
+  const publicKey = {
+    ...opts,
+    challenge: base64urlToBytes(opts.challenge),
+    user: {
+      ...user,
+      id: base64urlToBytes(user.id),
+    },
+    excludeCredentials: (opts.excludeCredentials ?? []).map((c) => ({
+      id: base64urlToBytes(c.id),
+      type: 'public-key' as const,
+      transports: c.transports,
+    })),
+  } as unknown as PublicKeyCredentialCreationOptions
+  const credential = (await navigator.credentials.create({ publicKey })) as
+    | PublicKeyCredential
+    | null
+  if (!credential) throw new Error('Passkey ceremony was cancelled')
+  return credential
 }
