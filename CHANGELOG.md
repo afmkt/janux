@@ -94,6 +94,18 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
   straight to `/admin` — the admin console — instead of parking on an
   intermediate "Signed in — click continue" screen, so a user who reaches
   `/login` without a redirect lands on the console.
+- **Social sign-in / sign-up unified** (`src/social.rs`, `src/router.rs`,
+  `src/oidc.rs`, `frontend/src/login/App.tsx`): the login page now offers a
+  single "Continue with `{provider}`" button instead of separate "Sign in" /
+  "Sign up" buttons. The callback decides the mode from the typed username — a
+  username that already exists is *signed in* through a credential it already
+  holds (refused, never provisioned, when the account has no matching
+  `(provider, subject)` binding; a subject already bound to another account is
+  refused as a takeover attempt), and a new username is *signed up* (the account
+  is provisioned at the `guest` floor and the `(provider, subject)` binding
+  attached). The `onboard` social entry point, its `onboard` discovery key, and
+  the `onboard` session flag are removed; `resolve_or_onboard_social` supersedes
+  `login_user_from_social` / `onboard_user_from_social`.
 - **Admin console shell** (`frontend/src/admin/App.tsx`,
   `frontend/src/admin/index.css`): the flat 12-item tab strip is now a
   **collapsible accordion sidebar** — one control per intent group

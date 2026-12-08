@@ -1,9 +1,6 @@
 export interface SocialProvider {
   id: string
   request: string
-  /** Create-or-refuse onboarding entry (mirrors the `onboard` API); absent
-   *  on discovery documents emitted before the split. */
-  onboard?: string
 }
 
 export interface FactorInfo {

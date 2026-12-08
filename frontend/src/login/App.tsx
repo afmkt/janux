@@ -26,15 +26,15 @@ import { passkeyCeremony } from './webauthn'
 const ERROR_TEXT: Record<string, string> = {
   session_expired: 'Your session expired — please sign in again.',
   invalid_state: 'This sign-in link is no longer valid — please try again.',
-  // Social identity resolution: the `social/{id}/{verify|onboard}` refuse
-  // surfaces redirect back to /login with one of these markers.
+  // Social identity resolution: the `social/{id}/verify` refuse surface
+  // redirects back to /login with one of these markers.
   social_no_binding:
-    'No account is linked to this social login. Use “Sign up” to create one, or sign in and link it from your profile.',
+    'This account is not linked to this social login, so it cannot be used to sign in. Link it from your profile instead.',
   social_name_taken:
-    'That user name is already taken. Pick another, or sign in to link this provider to the existing account.',
+    'That user name is already taken. Pick another, or sign in and link this provider to the existing account.',
   social_linked_elsewhere:
     'This social login is already linked to another account, so it cannot be used here.',
-  social_missing_name: 'Enter the user name for the new account, then continue.',
+  social_missing_name: 'Enter your user name, then continue.',
   social_link_failed: 'Linking this provider to your account did not complete.',
   social_link_stale: 'This link request expired — start it again from your profile.',
   social_foreign_binding: 'This social login belongs to another account and cannot be linked.',
@@ -311,10 +311,10 @@ function App() {
   }
 
   // Build a social dance URL carrying the parked OIDC return context (G-60)
-  // and the typed user name. `name` rides on the query for both entries; the
-  // create-or-refuse `onboard` endpoint uses it to set the new user's name,
-  // while `verify` (sign-in) ignores it. Empty names are omitted so a
-  // nameless sign-in still works.
+  // and the typed user name. `name` is the sign-in/sign-up decision key the
+  // callback reads: an existing user is signed in, a new one is provisioned.
+  // Empty names are omitted (the button is disabled without a username), and a
+  // nameless dance is refused by the server.
   const socialUrl = (base: string) => {
     const ctx = new URLSearchParams()
     const clientId = params.get('client_id')
@@ -397,11 +397,13 @@ function App() {
                       Enter your user name to continue with a social account.
                     </Text>
                   )}
-                  {/* Sign-in entry: resolves to an existing account by its social
-                      binding (refuses to create). */}
+                  {/* Single entry: the server decides sign-in vs sign-up from
+                      the typed user name — an existing user is signed in
+                      through a credential it already holds, a new user is
+                      provisioned and the credential attached. */}
                   {socialProviders.map((p) => (
                     <Button
-                      key={`signin-${p.id}`}
+                      key={`social-${p.id}`}
                       variant="default"
                       fullWidth
                       disabled={!username.trim() || busy}
@@ -409,26 +411,9 @@ function App() {
                         window.location.href = socialUrl(p.request)
                       }}
                     >
-                      Sign in with {p.id}
+                      Continue with {p.id}
                     </Button>
                   ))}
-                  {/* Onboarding entry: create-or-refuse, using the typed user
-                      name for the new account. */}
-                  {socialProviders.map((p) =>
-                    p.onboard ? (
-                      <Button
-                        key={`signup-${p.id}`}
-                        variant="default"
-                        fullWidth
-                        disabled={!username.trim() || busy}
-                        onClick={() => {
-                          window.location.href = socialUrl(p.onboard!)
-                        }}
-                      >
-                        Sign up with {p.id}
-                      </Button>
-                    ) : null,
-                  )}
                 </>
               )}
 

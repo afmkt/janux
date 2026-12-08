@@ -802,7 +802,6 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                     serde_json::json!({
                         "id": p.id,
                         "request": format!("/api/v1/auth/social/{}/request", p.id),
-                        "onboard": format!("/api/v1/auth/social/{}/onboard", p.id),
                     })
                 })
                 .collect();

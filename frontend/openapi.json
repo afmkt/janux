@@ -5743,53 +5743,9 @@
         "summary": "Link an IdP identity to the session's own account"
       }
     },
-    "/api/v1/auth/social/{id}/onboard": {
-      "get": {
-        "description": "Create-or-refuse: starts the same OAuth dance as `request` but flags the callback to provision a NEW account (guest floor) named after the login-form `name`. Refused — never a duplicate — when the name already exists or the subject is already bound to another account. Mirrors the `totp`/`passkey` `onboard` pattern; the existing `request` stays sign-in-only.",
-        "operationId": "openapi.social.onboard",
-        "parameters": [
-          {
-            "description": "Provider id, e.g. `github`",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "303": {
-            "description": "Redirect to IdP auth page"
-          }
-        },
-        "summary": "Onboard a new user via social (OAuth2/OIDC)"
-      },
-      "post": {
-        "description": "Create-or-refuse: starts the same OAuth dance as `request` but flags the callback to provision a NEW account (guest floor) named after the login-form `name`. Refused — never a duplicate — when the name already exists or the subject is already bound to another account. Mirrors the `totp`/`passkey` `onboard` pattern; the existing `request` stays sign-in-only.",
-        "operationId": "openapi.social.onboard",
-        "parameters": [
-          {
-            "description": "Provider id, e.g. `github`",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "303": {
-            "description": "Redirect to IdP auth page"
-          }
-        },
-        "summary": "Onboard a new user via social (OAuth2/OIDC)"
-      }
-    },
     "/api/v1/auth/social/{id}/request": {
       "get": {
-        "description": "Sign-in-only entry (refuse-create): the callback resolves an existing `(provider, subject)` binding to its account. A nameless or unbound subject is refused, never provisioned — new accounts go through `onboard` instead. Mirrors the sign-in-only `totp`/`passkey` `verify`.",
+        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.",
         "operationId": "openapi.social.request",
         "parameters": [
           {
@@ -5807,10 +5763,10 @@
             "description": "Redirect to IdP auth page"
           }
         },
-        "summary": "Start social (OAuth2/OIDC) login via redirect to IdP"
+        "summary": "Start social (OAuth2/OIDC) login or sign-up via redirect to IdP"
       },
       "post": {
-        "description": "Sign-in-only entry (refuse-create): the callback resolves an existing `(provider, subject)` binding to its account. A nameless or unbound subject is refused, never provisioned — new accounts go through `onboard` instead. Mirrors the sign-in-only `totp`/`passkey` `verify`.",
+        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.",
         "operationId": "openapi.social.request",
         "parameters": [
           {
@@ -5828,7 +5784,7 @@
             "description": "Redirect to IdP auth page"
           }
         },
-        "summary": "Start social (OAuth2/OIDC) login via redirect to IdP"
+        "summary": "Start social (OAuth2/OIDC) login or sign-up via redirect to IdP"
       }
     },
     "/api/v1/auth/social/{id}/verify": {
