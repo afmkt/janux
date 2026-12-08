@@ -746,16 +746,17 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     let base = issuer.clone();
 
     // First-party login factor discovery (`janux_factors`): which factors
-    // this tenant has configured, and where their request/verify endpoints
-    // live. Origin-relative URLs; presence means enabled. The `identifier`
-    // field tells a login page which extra input the factor needs (null =
-    // username-only). `request`/`onboard`/`verify` are origin-relative;
-    // `onboard` is present only for factors that can also create an account —
-    // a new user runs `passkey/onboard` or `totp/onboard` (create-or-refuse,
-    // no session) then the shared `onboard/verify`. The login page's "sign up
-    // or in" vs "sign in only" split is a frontend concern: it decides the
-    // section from the factors it knows (email/otp/social create accounts;
-    // passkey/totp are per-account step-ups), not from a backend flag.
+    // this tenant has configured, and where their endpoints live. Origin-
+    // relative URLs; presence means enabled. The `identifier` field tells a
+    // login page which extra input the factor needs (null = username-only).
+    // Every factor signs a user up OR in through the same `request`/`verify`
+    // pair — the database decides: a username that already exists is signed in
+    // through a credential it already holds (a new credential is never attached
+    // to it), and a new username is provisioned with the credential presented.
+    // TOTP surfaces its specificity instead — a secret is minted server-side,
+    // so a new user starts at `onboard` (create-or-refuse, no session) and
+    // `verify` either completes that ceremony or signs an existing user in.
+    // Sectioning the login page is a frontend concern, not a backend flag.
     // `acr_values_supported` carries the same factor-name vocabulary tokens
     // emit in `acr` (G-94): a token's `acr` is the strongest factor achieved
     // (see `db::acr_value`), so the list must cover every value a token can
@@ -820,17 +821,16 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
             serde_json::json!({
                 "enabled": true,
                 "request": "/api/v1/auth/passkey/request",
-                "onboard": "/api/v1/auth/passkey/onboard",
                 "verify": "/api/v1/auth/passkey/verify",
                 "identifier": null,
             }),
         );
         // TOTP is advertised on every provisioned tenant: any user who enrolled
         // a TOTP can sign in with it (the 6-digit code is generated client-side,
-        // so there is no request step — the login page needs only `verify`). It
-        // can also create an account (a new user runs `totp/onboard`,
-        // create-or-refuse, then the shared `onboard/verify`); the login page
-        // offers it for sign-in, decided frontend-side.
+        // so there is no request step — `verify` alone signs in). It can also
+        // create an account (a new user runs `totp/onboard`, create-or-refuse,
+        // then `totp/verify` completes the ceremony); the login page offers it
+        // for sign-in, decided frontend-side.
         factors.insert(
             "totp".into(),
             serde_json::json!({

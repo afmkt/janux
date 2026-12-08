@@ -4,7 +4,6 @@ use crate::domain::Domain;
 use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse};
-use crate::verify::OnboardVerifyRequest;
 use anyhow::Result;
 use base64::Engine as _;
 use salvo::http::cookie::{Cookie, SameSite};
@@ -183,7 +182,15 @@ struct PasskeyCacheKey {
 }
 
 #[derive(Clone)]
-struct PasskeyCacheRegistrationValue(pk::PasskeyRegistration);
+struct PasskeyCacheRegistrationValue {
+    state: pk::PasskeyRegistration,
+    /// The username this registration challenge was issued for. `verify`
+    /// must present the same username: without this binding an attacker can
+    /// start a ceremony for one identity and cash the flow token in to
+    /// persist the credential under a different user (the same takeover the
+    /// login cache's `username` already prevents).
+    username: String,
+}
 
 static PASSKEY_CACHE: LazyLock<EphemCache<PasskeyCacheKey, PasskeyCacheRegistrationValue>> =
     LazyLock::new(|| EphemCache::new("passkey_session", Some(600)));
@@ -212,7 +219,13 @@ async fn start_passkey_registration(
     match webauthn.start_passkey_registration(user_uuid, username, username, exclude_credentials) {
         Ok((challenge_opts, reg_state)) => {
             PASSKEY_CACHE
-                .insert(key, PasskeyCacheRegistrationValue(reg_state))
+                .insert(
+                    key,
+                    PasskeyCacheRegistrationValue {
+                        state: reg_state,
+                        username: username.to_string(),
+                    },
+                )
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
 
@@ -226,6 +239,7 @@ async fn finish_passkey_registration(
     domain: &str,
     origin: &str,
     token: uuid::Uuid,
+    username: &str,
     credential: &pk::RegisterPublicKeyCredential,
 ) -> Result<pk::Passkey> {
     let webauthn = build_webauthn(domain, origin).await?;
@@ -233,7 +247,16 @@ async fn finish_passkey_registration(
         domain: domain.to_string(),
         token,
     };
-    if let Some(PasskeyCacheRegistrationValue(state)) = PASSKEY_CACHE.get_one_shot(&key).await {
+    if let Some(PasskeyCacheRegistrationValue { state, username: issued_for }) =
+        PASSKEY_CACHE.get_one_shot(&key).await
+    {
+        // The ceremony is bound to the username it was started for: a flow
+        // token issued for one identity can never be completed under another.
+        if issued_for != username {
+            return Err(anyhow::anyhow!(
+                "Passkey registration token was issued for a different user"
+            ));
+        }
         match webauthn.finish_passkey_registration(credential, &state) {
             Ok(passkey) => Ok(passkey),
             Err(e) => Err(anyhow::anyhow!("Passkey verification failed: {}", e)),
@@ -445,37 +468,56 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // WebAuthn matches it against the browser's collected origin.
             let origin = crate::utils::get_issuer(req, state).unwrap_or_default();
 
-            // Collect the stored credentials and release the tenant borrow
-            // before touching the depot again (session validation below).
-            let (active_creds, all_creds) = match state.storage.tenant_by_domain(&domain) {
-                Some(mut tenant) => {
-                    let active_creds: Vec<pk::Passkey> = tenant
-                        .active_passkey(Some(&passkey_req.0), Some(&domain))
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|s| s.get_passkey().ok())
-                        .collect();
-                    // Deactivated credentials still live in authenticators,
-                    // so a registration must exclude every stored one.
-                    let all_creds: Vec<pk::Passkey> = tenant
-                        .passkey(Some(&passkey_req.0), Some(&domain))
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|s| s.get_passkey().ok())
-                        .collect();
-                    (active_creds, all_creds)
-                }
-                None => (Vec::new(), Vec::new()),
-            };
+            // Collect the stored credentials and whether the user exists,
+            // and release the tenant borrow before touching the depot again
+            // (session validation below).
+            let (user_exists, active_creds, all_creds) =
+                match state.storage.tenant_by_domain(&domain) {
+                    Some(mut tenant) => {
+                        let user_exists = tenant.user(&passkey_req.0).await.is_ok();
+                        let active_creds: Vec<pk::Passkey> = if user_exists {
+                            tenant
+                                .active_passkey(Some(&passkey_req.0), Some(&domain))
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter_map(|s| s.get_passkey().ok())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        // Deactivated credentials still live in authenticators,
+                        // so a registration must exclude every stored one.
+                        let all_creds: Vec<pk::Passkey> = if user_exists {
+                            tenant
+                                .passkey(Some(&passkey_req.0), Some(&domain))
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter_map(|s| s.get_passkey().ok())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        (user_exists, active_creds, all_creds)
+                    }
+                    None => (false, Vec::new(), Vec::new()),
+                };
 
             if !active_creds.is_empty() {
                 return login(&domain, &origin, &passkey_req.0, &active_creds, res).await;
             }
-            // No active passkey — this is a registration. It requires a valid
-            // session for exactly this user, validated without the
-            // policy engine so MFA step-up is not circular.
+            if !user_exists {
+                // No such user — a sign-up. A brand-new user has no stored
+                // credentials (empty exclude set) and nothing to gate a
+                // session on; the create-or-refuse happens at `verify` under
+                // the tenant write guard.
+                return register(&domain, &origin, &passkey_req, &[], res).await;
+            }
+            // Existing user with no active passkey — a registration that
+            // attaches a credential. It requires a valid session for exactly
+            // this user, validated without the policy engine so MFA step-up
+            // is not circular.
             match crate::utils::validate_session(req, depot).await {
                 Some(session) if session.jwt_data.username == passkey_req.0 => {
                     // G-132 sudo mode: registering a passkey attaches a
@@ -505,176 +547,6 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         let err = ApiProblem::validation_error("Bad request: Missing request body");
         res.render(Json(err))
     }
-}
-
-// ─── Onboard: provision a NEW user with a passkey (rule 1) ──────────────────
-//
-// Symmetric with email/OTP onboarding, but a passkey cannot prove ownership of
-// an out-of-band identity, so onboarding is a create-or-refuse on the username:
-// the START (`onboard`) refuses a username that already exists, and the SHARED
-// `onboard/verify` (`finish_onboard`, reused across factors) provisions the new
-// user, persists the credential, and mints the first session. The existing
-// `request`/`verify` stay sign-in + session-gated registration (rule 2).
-
-/// Body for `passkey/onboard`: the new user's login name.
-#[derive(Deserialize, Serialize, Debug, ToSchema)]
-pub struct OnboardPasskeyRequest {
-    pub username: String,
-}
-
-#[endpoint(
-    summary = "Onboard a new user with a passkey",
-    description = "Create-or-refuse: starts a WebAuthn registration for a user \
-        that does not yet exist. The username must not already exist (an \
-        existing user registers via the session-gated `passkey/request` instead). \
-        The client runs the browser ceremony and completes via the shared \
-        `onboard/verify` with `factor: \"passkey\"`.",
-    request_body = OnboardPasskeyRequest,
-    responses(
-        (status_code = 200, description = "Registration started", body = PasskeyResponse),
-        (status_code = 400, description = "Empty username or bad request", body = ApiProblem),
-        (status_code = 401, description = "No tenant found", body = ApiProblem),
-        (status_code = 409, description = "User already exists; sign in to register a passkey", body = ApiProblem),
-    )
-)]
-pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    if let Some(body) = crate::utils::extract::<OnboardPasskeyRequest>(req, None).await {
-        if !body.username.is_empty() {
-            let state = depot.get_typed_mut::<ServerState>().unwrap();
-            let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
-            let origin = crate::utils::get_issuer(req, state).unwrap_or_default();
-            crate::audit::record_target_detail(res, "auth", &body.username, "factor=passkey");
-            // create-or-refuse: onboarding is for new users only.
-            match state.storage.tenant_by_domain(domain.as_ref()) {
-                Some(mut tenant) => {
-                    if tenant.user(&body.username).await.is_ok() {
-                        res.status_code(StatusCode::CONFLICT);
-                        res.render(Json(ApiProblem::conflict(
-                            "User already exists; sign in to register a passkey",
-                        )));
-                        return;
-                    }
-                    // A brand-new user has no stored credentials, so the
-                    // exclude set is empty. The ceremony state lands in
-                    // PASSKEY_CACHE for `finish_onboard` to consume.
-                    register(&domain, &origin, &PasskeyRequest(body.username.clone()), &[], res).await;
-                    return;
-                }
-                None => {
-                    res.status_code(StatusCode::UNAUTHORIZED);
-                    res.render(Json(ApiProblem::unauthorized()));
-                }
-            }
-        } else {
-            res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Bad request: Empty user name")));
-        }
-    } else {
-        res.status_code(StatusCode::BAD_REQUEST);
-        res.render(Json(ApiProblem::validation_error("Bad request: Missing request body")));
-    }
-}
-
-/// Finish a passkey onboarding started by `passkey/onboard`. Reused by the
-/// shared `onboard/verify` router. Create-or-refuse: provisions the new user
-/// (fails under the write guard if the username was taken between `onboard` and
-/// this finish), persists the credential, and mints the first session carrying
-/// the passkey factor.
-pub async fn finish_onboard(
-    body: &OnboardVerifyRequest,
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-) {
-    let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
-    let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
-
-    let Some(credential) = &body.credential else {
-        res.status_code(StatusCode::BAD_REQUEST);
-        res.render(Json(ApiProblem::validation_error("Missing passkey credential")));
-        return;
-    };
-    let token = match uuid::Uuid::parse_str(&body.token) {
-        Ok(t) => t,
-        Err(_) => {
-            res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Invalid onboarding token")));
-            return;
-        }
-    };
-    let x = match serde_json::from_value::<pk::RegisterPublicKeyCredential>(credential.clone()) {
-        Ok(x) => x,
-        Err(_) => {
-            res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Invalid passkey credential")));
-            return;
-        }
-    };
-
-    if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
-        crate::audit::record_target_detail(res, "auth", &body.username, "factor=passkey");
-        // Finish the WebAuthn ceremony started by `passkey/onboard`.
-        let passkey = match finish_passkey_registration(&domain, &issuer, token, &x).await {
-            Ok(p) => p,
-            Err(_) => {
-                res.status_code(StatusCode::UNAUTHORIZED);
-                res.render(Json(ApiProblem::unauthorized()));
-                return;
-            }
-        };
-        // create-or-refuse: provision the new user. The unique `name`
-        // constraint makes this all-or-nothing even under a race.
-        if tenant.signup_provision(&body.username).await.is_err() {
-            res.status_code(StatusCode::CONFLICT);
-            res.render(Json(ApiProblem::conflict(
-                "User already exists; sign in to register a passkey",
-            )));
-            return;
-        }
-        let credential_bytes = match serde_json::to_vec(&passkey) {
-            Ok(b) => b,
-            Err(_e) => {
-                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-                res.render(Json(ApiProblem::server_error("error")));
-                return;
-            }
-        };
-        let public_key_str = match serde_json::to_string(passkey.get_public_key()) {
-            Ok(s) => s,
-            Err(_e) => {
-                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-                res.render(Json(ApiProblem::server_error("error")));
-                return;
-            }
-        };
-        if tenant
-            .passkey_create(&body.username, &domain, credential_bytes, public_key_str)
-            .await
-            .is_err()
-        {
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(Json(ApiProblem::server_error("Failed to persist passkey")));
-            return;
-        }
-        // A new user has no prior factors; the minted session carries passkey.
-        let mut fa = HashSet::new();
-        fa.insert(AuthType::PassKey.as_str().to_string());
-        render_passkey_auth_success(
-            res,
-            &mut tenant,
-            &issuer,
-            &domain,
-            &body.username,
-            &fa,
-            body.cookie.clone(),
-            crate::utils::clamped_token_lifetime_minutes(body.lifetime, 15),
-        )
-        .await;
-        return;
-    }
-    res.status_code(StatusCode::UNAUTHORIZED);
-    res.render(Json(ApiProblem::unauthorized()));
 }
 
 // ─── Login Verify Endpoint ──────────────────────────────────────────────────
@@ -721,15 +593,36 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         if let Ok(x) =
             serde_json::from_value::<pk::RegisterPublicKeyCredential>(rqst.credential_json.clone())
         {
-            if session.as_ref().map(|s| s.jwt_data.username.as_str())
-                != Some(rqst.username.as_str())
+            // A registration completed inside a session attaches a credential
+            // to that session's own user. With no session it is a sign-up: the
+            // user must not already exist (create-or-refuse below). Either way
+            // the flow token is bound to `rqst.username` (enforced in
+            // `finish_passkey_registration`), so a ceremony started for one
+            // identity can never be cashed in under another.
+            let session_username = session.as_ref().map(|s| s.jwt_data.username.as_str());
+            if let Some(su) = session_username
+                && su != rqst.username.as_str()
             {
                 res.status_code(StatusCode::UNAUTHORIZED);
                 res.render(Json(ApiProblem::unauthorized()));
                 return;
             }
-            match finish_passkey_registration(&domain, &issuer, rqst.token, &x).await {
+            match finish_passkey_registration(&domain, &issuer, rqst.token, &rqst.username, &x)
+                .await
+            {
                 Ok(passkey) => {
+                    // Sign-up: provision the new user first. The unique `name`
+                    // constraint makes this all-or-nothing even under a race —
+                    // a username taken between `request` and here is a 409.
+                    if session_username.is_none()
+                        && tenant.signup_provision(&rqst.username).await.is_err()
+                    {
+                        res.status_code(StatusCode::CONFLICT);
+                        res.render(Json(ApiProblem::conflict(
+                            "User already exists; sign in to register a passkey",
+                        )));
+                        return;
+                    }
                     let credential_bytes = match serde_json::to_vec(&passkey) {
                         Ok(b) => b,
                         Err(_e) => {
@@ -759,7 +652,8 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         return;
                     }
                     // Registration happens inside a session — carry its
-                    // factors forward (consistency).
+                    // factors forward (consistency); a sign-up has no prior
+                    // factors.
                     let previous_fa = session
                         .as_ref()
                         .map(|s| s.jwt_data.mfa.clone())
@@ -1308,45 +1202,23 @@ mod tests {
         })
     }
 
-    fn passkey_onboard_service(state: crate::server::ServerState) -> Service {
-        Service::new(
-            Router::new()
-                .hoop(salvo::affix_state::inject(state))
-                .push(Router::with_path("passkey/onboard").post(onboard)),
-        )
-    }
-
-    async fn post_onboard(
-        service: &Service,
-        body: &serde_json::Value,
-    ) -> (StatusCode, serde_json::Value) {
-        let mut res = salvo::test::TestClient::post(format!("http://{DOMAIN}/passkey/onboard"))
-            .add_header("Host", DOMAIN, true)
-            .json(body)
-            .send(service)
-            .await;
-        let status = res.status_code.expect("status code");
-        let body = res.take_string().await.unwrap_or_default();
-        (
-            status,
-            serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
-        )
-    }
-
-    // ── onboarding: create-or-refuse a NEW user (rule 1, no session) ───
+    // ── sign-up: a NEW user gets a registration challenge from `request`
+    //    with no session; the create-or-refuse happens at `verify` under the
+    //    tenant write guard ───────────────────────────────────────────────
 
     #[tokio::test]
-    async fn onboard_refuses_existing_user_and_allows_new() {
+    async fn request_signs_up_new_user_and_gates_existing() {
         let (state, _tmp) = passkey_test_env().await;
-        let service = passkey_onboard_service(state);
-        // "alice" is the fixture user — onboarding that name must refuse.
-        let (status, _body) =
-            post_onboard(&service, &serde_json::json!({ "username": "alice" })).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        // A brand-new user starts the WebAuthn ceremony (200 + challenge),
-        // exactly like a session-gated `request` but without a session.
-        let (status, body) =
-            post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
+        let service = passkey_service(state);
+        // "alice" is the fixture user — registering for her without a session
+        // is refused (attaching a credential to an existing user is
+        // session-gated).
+        let (status, _body) = post_request(&service, &serde_json::json!("alice"), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // A brand-new user gets the WebAuthn sign-up challenge with no
+        // session — the same `request` an existing user calls, decided by
+        // the database.
+        let (status, body) = post_request(&service, &serde_json::json!("newbie"), None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body["publicKey"].is_object());
     }

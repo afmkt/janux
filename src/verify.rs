@@ -2,7 +2,7 @@ use crate::db::JwtVerify;
 use crate::utils::{ApiProblem, ApiResponse, refresh_jwt, validate_jwt, validate_jwt_for};
 use crate::utils::{get_domain, get_jwt};
 use salvo::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[endpoint(
     summary = "Verify JWT, entry for forward-auth",
@@ -61,75 +61,6 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         r#"Bearer error="invalid_token",realm="auth""#,
         true,
     );
-}
-
-// ─── Symmetric onboarding finish (shared across factors) ─────────────────────
-//
-// A new user can be onboarded by ANY factor (rule 1). email/OTP/social onboard
-// through their own request/verify (create-or-verify by a signed flag);
-// passkey and TOTP onboard through a per-factor `.../onboard` START plus this
-// SHARED finish — the single "complete the ceremony with no session" entry
-// point. It routes by `factor` to the factor's completion, so a future
-// onboarding factor adds only a start endpoint, not a verify.
-//
-// The existing `passkey/verify` and `totp/verify` stay sign-in-only and
-// unchanged: they require a session, which a brand-new user does not have.
-// Create-or-refuse (rule 2): each start refuses a username that already exists,
-// and the finish's `signup_provision` re-enforces it under the tenant write
-// guard, so onboarding can never attach a factor to an existing user.
-
-#[derive(Deserialize, Serialize, Debug, ToSchema)]
-pub struct OnboardVerifyRequest {
-    /// The new user's login name.
-    pub username: String,
-    /// Per-flow handle returned by the factor's `.../onboard` start.
-    pub token: String,
-    /// Which factor this ceremony is: `"passkey"` or `"totp"`.
-    pub factor: String,
-    /// Passkey only: the WebAuthn credential JSON from the browser ceremony.
-    #[serde(default)]
-    pub credential: Option<serde_json::Value>,
-    /// TOTP only: the 6-digit code the user entered from the scanned QR.
-    #[serde(default)]
-    pub code: Option<String>,
-    /// Optional cookie name to drop the minted session into.
-    #[serde(default)]
-    pub cookie: Option<String>,
-    /// Requested session lifetime in seconds (G-90), clamped to 15 minutes.
-    #[serde(default)]
-    pub lifetime: Option<i64>,
-}
-
-#[endpoint(
-    summary = "Finish a symmetric onboarding ceremony",
-    description = "Create-or-refuse: completes a passkey or TOTP onboarding \
-        started by `.../onboard` for a user that does not yet exist, then \
-        provisions them (guest floor) and mints a session. Routes by `factor`. \
-        The existing `passkey/verify`/`totp/verify` stay sign-in-only.",
-    request_body = OnboardVerifyRequest,
-    responses(
-        (status_code = 200, description = "Onboarded, session minted", body = ApiResponse<String>),
-        (status_code = 400, description = "Unknown factor or bad request", body = ApiProblem),
-        (status_code = 401, description = "Verification failed or expired", body = ApiProblem),
-        (status_code = 409, description = "User already exists", body = ApiProblem),
-    )
-)]
-pub async fn onboard_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    if let Some(body) = crate::utils::extract::<OnboardVerifyRequest>(req, None).await {
-        match body.factor.as_str() {
-            "passkey" => crate::passkey::finish_onboard(&body, req, depot, res).await,
-            "totp" => crate::totp::finish_onboard(&body, req, depot, res).await,
-            _ => {
-                res.status_code(StatusCode::BAD_REQUEST);
-                res.render(Json(ApiProblem::validation_error(
-                    "Unknown onboarding factor",
-                )));
-            }
-        }
-    } else {
-        res.status_code(StatusCode::BAD_REQUEST);
-        res.render(Json(ApiProblem::validation_error("Failed to parse request body")));
-    }
 }
 
 #[endpoint(

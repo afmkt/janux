@@ -221,13 +221,6 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         )
                         .push(Router::with_path("passkey/request").post(crate::passkey::request))
                         .push(
-                            // Onboard a NEW user with a passkey (create-or-refuse,
-                            // no session). The existing `passkey/verify` stays
-                            // sign-in-only; onboarding finishes via the shared
-                            // `onboard/verify` below.
-                            Router::with_path("passkey/onboard").post(crate::passkey::onboard),
-                        )
-                        .push(
                             Router::with_path("passkey/verify")
                                 .hoop(crate::audit::audit)
                                 .post(crate::passkey::verify),
@@ -274,9 +267,8 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         )
                         .push(
                             // Onboard a NEW user with TOTP (create-or-refuse,
-                            // no session). The existing `totp/verify` stays
-                            // sign-in-only; onboarding finishes via the shared
-                            // `onboard/verify` below.
+                            // no session). Onboarding finishes via `totp/verify`
+                            // (which also handles sign-in and enrollment).
                             Router::with_path("totp/onboard").post(crate::totp::onboard),
                         )
                         .push(
@@ -284,16 +276,6 @@ pub fn api(disable_rate_limits: bool) -> Router {
                                 .hoop(crate::audit::audit)
                                 .post(crate::totp::verify),
                         )
-                        .push(
-                            // Shared finish for ANY factor's onboarding (passkey/
-                            // totp today): routes by the `factor` field to the
-                            // factor's completion. Unauthenticated by design — a
-                            // brand-new user has no session — so it rides the
-                            // ceremony limiter here.
-                            Router::with_path("onboard/verify")
-                                .hoop(crate::audit::audit)
-                                .post(crate::verify::onboard_verify),
-                        ),
                 ),
         )
         .push(
