@@ -221,21 +221,23 @@ region_id = "cn-shanghai"
 endpoint = "dysmsapi.aliyuncs.com"
 
 # ── Social login presets ──────────────────────────────────────────────────────
-# The admin "Social providers" tab's Issuer-URL picker ships the tenant-
-# independent well-known issuers (Google, Microsoft, Apple) built in, so an
-# operator picks a known issuer instead of typing it. The presets below are
-# additive — they merge on top of the built-ins and dedupe by issuer_url. Use
-# them for tenant-specific IdPs (Auth0 / Okta / Keycloak), each with its own
-# issuer URL (or type it at runtime in the picker). The issuer must publish
-# /.well-known/openid-configuration — janux discovers the authorize/token/JWKS
-# endpoints from it. An OAuth2-only IdP that publishes NO discovery document
-# (GitHub, for example) carries its endpoints in the preset's `oauth2` block
-# instead, so selecting it pre-fills the create form — see the GitHub preset
-# below.
+# The admin "Social providers" tab's Issuer-URL picker is driven entirely by
+# the presets below — nothing ships hardcoded in janux, and a tenant with no
+# presets just gets free-text issuer input. Each preset pairs a friendly
+# `name` with its issuer URL (deduped by issuer_url in the picker). An OIDC
+# issuer must publish /.well-known/openid-configuration — janux discovers the
+# authorize/token/JWKS endpoints from it. An OAuth2-only IdP that publishes NO
+# discovery document (GitHub, for example) carries its endpoints in the
+# preset's `oauth2` block instead, so selecting it pre-fills the create form —
+# see the GitHub preset below.
 [seed.social]
-# Tenant-specific IdPs — uncomment and set your own issuer URL:
+# Uncomment the presets you want in the picker:
 presets = [
-  # Managed SaaS:
+  # Well-known OIDC issuers (tenant-independent):
+  # { name = "Google", issuer_url = "https://accounts.google.com", docs = "https://developers.google.com/identity/protocols/oauth2" },
+  # { name = "Microsoft", issuer_url = "https://login.microsoftonline.com/common/v2.0", docs = "https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow" },
+  # { name = "Apple", issuer_url = "https://appleid.apple.com", docs = "https://developer.apple.com/sign-in-with-apple/" },
+  # Tenant-specific IdPs — uncomment and set your own issuer URL:
   # { name = "Auth0", issuer_url = "https://my-tenant.auth0.com", docs = "https://auth0.com/docs" },
   # { name = "Okta", issuer_url = "https://my-org.okta.com", docs = "https://developer.okta.com/docs" },
   # Self-hosted:

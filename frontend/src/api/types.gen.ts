@@ -167,10 +167,9 @@ export type OpenapiApikeyRevokeApiKeyRequest = {
 
 /**
  * One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
- * picker: a friendly `name` plus its OIDC discovery URL. The built-in
- * tenant-independent issuers (Google, Microsoft, Apple) ship with janux; the
- * operator adds tenant-specific IdPs (Auth0 / Okta / Keycloak) here in
- * `janux.toml`.
+ * picker: a friendly `name` plus its OIDC discovery URL. The picker is
+ * entirely configuration-driven: every preset comes from the operator's
+ * `[seed.social] presets` in `janux.toml`; none ship hardcoded in janux.
  */
 export type OpenapiConfigProviderPreset = {
     /**

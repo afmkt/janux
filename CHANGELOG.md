@@ -6,10 +6,11 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
 
 ### Added
 - **Social providers** (`src/config.rs`, `src/social.rs`): the admin "Social
-  providers" Issuer-URL picker now ships a built-in set of tenant-independent
-  well-known OIDC issuers (Google, Microsoft, Apple), so it offers choices out of
-  the box instead of an empty free-text field. Operator `[seed.social] presets`
-  merge on top, deduped by `issuer_url`.
+  providers" Issuer-URL picker is now driven entirely by `[seed.social]
+  presets` in `janux.toml` — no issuers ship hardcoded in janux. The example
+  configs seed the well-known OIDC issuers (Google, Microsoft, Apple) plus
+  OAuth2-only social platforms (GitHub, Facebook, X, TikTok) as presets. A
+  tenant with no presets gets free-text issuer input.
 - **OAuth2-only social providers** (`src/social.rs`, `src/config.rs`): a
   `[seed.social] providers` entry that sets the `oauth2` block
   (`auth_uri` / `token_uri` / `user_uri` / `subject`, optional `email_uri` /

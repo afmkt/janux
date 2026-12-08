@@ -221,21 +221,22 @@ region_id = "cn-shanghai"
 endpoint = "dysmsapi.aliyuncs.com"
 
 # ── Social login presets ──────────────────────────────────────────────────────
-# The admin "Social providers" tab's Issuer-URL picker ships the tenant-
-# independent well-known issuers (Google, Microsoft, Apple) built in, so an
-# operator picks a known issuer instead of typing it. The presets below are
-# additive — they merge on top of the built-ins and dedupe by issuer_url. Use
-# them for tenant-specific IdPs (Auth0 / Okta / Keycloak), each with its own
-# issuer URL (or type it at runtime in the picker). The issuer must publish
-# /.well-known/openid-configuration — janux discovers the authorize/token/JWKS
-# endpoints from it. An OAuth2-only IdP that publishes NO discovery document
-# (GitHub, for example) carries its endpoints in the preset's `oauth2` block
-# instead, so selecting it pre-fills the create form — see the GitHub preset
-# below.
+# The admin "Social providers" tab's Issuer-URL picker is driven entirely by
+# the presets below — nothing ships hardcoded in janux, and a tenant with no
+# presets just gets free-text issuer input. Each preset pairs a friendly
+# `name` with its issuer URL (deduped by issuer_url in the picker). An OIDC
+# issuer must publish /.well-known/openid-configuration — janux discovers the
+# authorize/token/JWKS endpoints from it. An OAuth2-only IdP that publishes NO
+# discovery document (GitHub, for example) carries its endpoints in the
+# preset's `oauth2` block instead, so selecting it pre-fills the create form —
+# see the GitHub preset below.
 [seed.social]
-# Tenant-specific IdPs — uncomment and set your own issuer URL:
 presets = [
-  # Managed SaaS:
+  # Well-known OIDC issuers (tenant-independent):
+  { name = "Google", issuer_url = "https://accounts.google.com", docs = "https://developers.google.com/identity/protocols/oauth2" },
+  { name = "Microsoft", issuer_url = "https://login.microsoftonline.com/common/v2.0", docs = "https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow" },
+  { name = "Apple", issuer_url = "https://appleid.apple.com", docs = "https://developer.apple.com/sign-in-with-apple/" },
+  # Tenant-specific IdPs — uncomment and set your own issuer URL:
   { name = "Auth0", issuer_url = "https://my-tenant.auth0.com", docs = "https://auth0.com/docs" },
   { name = "Okta", issuer_url = "https://my-org.okta.com", docs = "https://developer.okta.com/docs" },
   # Self-hosted:
@@ -251,6 +252,15 @@ presets = [
   # a display / dedup key; `subject` MUST be a stable id (GitHub's numeric `id`,
   # not the renameable `login`); `email_uri` is GitHub's separate email endpoint.
   { name = "GitHub", issuer_url = "https://github.com", docs = "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app", oauth2 = { auth_uri = "https://github.com/login/oauth/authorize", token_uri = "https://github.com/login/oauth/access_token", user_uri = "https://api.github.com/user", subject = "id", email_uri = "https://api.github.com/user/emails" } },
+  # Social platforms (OAuth2-only, no discovery doc): Facebook, X, TikTok.
+  # janux always sends a PKCE S256 challenge at authorize time — required by X
+  # and TikTok, accepted by Facebook. X returns `confirmed_email` only with the
+  # `users.email` scope (plus `users.read`; `tweet.read` and `offline.access`
+  # are also required by X's authorize endpoint); TikTok Login Kit never
+  # returns an email, so its accounts bind on `open_id` alone.
+  { name = "Facebook", issuer_url = "https://www.facebook.com", docs = "https://developers.facebook.com/docs/facebook-login/", oauth2 = { auth_uri = "https://www.facebook.com/v27.0/dialog/oauth", token_uri = "https://graph.facebook.com/v27.0/oauth/access_token", user_uri = "https://graph.facebook.com/v27.0/me?fields=id,name,email", subject = "id", email = "email" } },
+  { name = "X", issuer_url = "https://x.com", docs = "https://developer.x.com/en/docs/authentication/oauth-2-0/authorization-code", oauth2 = { auth_uri = "https://x.com/i/oauth2/authorize", token_uri = "https://api.x.com/2/oauth2/token", user_uri = "https://api.x.com/2/users/me?user.fields=id,username,confirmed_email", subject = "data.id", email = "data.confirmed_email" } },
+  { name = "TikTok", issuer_url = "https://www.tiktok.com", docs = "https://developers.tiktok.com/doc/login-kit-web/", oauth2 = { auth_uri = "https://www.tiktok.com/v2/auth/authorize/", token_uri = "https://open.tiktokapis.com/v2/oauth/token/", user_uri = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name", subject = "data.open_id" } },
 ]
 
 # Real social providers seeded as login options on boot: each becomes a
