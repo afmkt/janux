@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  Accordion,
   Alert,
   Button,
   Container,
@@ -92,6 +93,8 @@ function App() {
   // State copy of `landing.code` so a failed redeem can clear it and fall
   // back to the normal login form instead of a dead page.
   const [socialCode, setSocialCode] = useState<string | null>(landing.code)
+  // Which factor's accordion panel is open (single-open; null = all closed).
+  const [openFactor, setOpenFactor] = useState<string | null>(null)
 
   const finish = useCallback(async (jwt: string) => {
     // G-139: the session itself travels in the HttpOnly cookie the verify
@@ -420,136 +423,181 @@ function App() {
 
               {/* Every factor signs a user up OR in — the server decides from
                   the username (an existing user is signed in through a
-                  credential it already holds; a new username is provisioned). */}
+                  credential it already holds; a new username is provisioned).
+                  Factors stay collapsed behind an accordion to keep the page
+                  compact — only the username above is always visible. */}
               {showFactors && (
-                <>
+                <Accordion
+                  variant="contained"
+                  chevronPosition="right"
+                  value={openFactor}
+                  onChange={setOpenFactor}
+                >
                   {emailFactor && (
-                    <>
-                      <TextInput
-                        label="Email address"
-                        placeholder="you@example.com"
-                        value={emailIdentifier}
-                        onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
-                        disabled={busy}
-                      />
-                      <Button fullWidth onClick={submitEmail} loading={busy}>
-                        Send link
-                      </Button>
-                    </>
+                    <Accordion.Item value="email">
+                      <Accordion.Control>
+                        <Text size="sm" fw={600}>Email link</Text>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Stack gap="xs">
+                          <TextInput
+                            label="Email address"
+                            placeholder="you@example.com"
+                            value={emailIdentifier}
+                            onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
+                            disabled={busy}
+                          />
+                          <Button fullWidth onClick={submitEmail} loading={busy}>
+                            Send link
+                          </Button>
+                        </Stack>
+                      </Accordion.Panel>
+                    </Accordion.Item>
                   )}
 
                   {otpFactor && (
-                    <>
-                      <TextInput
-                        label="Mobile number"
-                        placeholder="+86…"
-                        value={otpIdentifier}
-                        onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
-                        disabled={busy}
-                      />
-                      <Button fullWidth onClick={submitOtpRequest} loading={busy}>
-                        Send code
-                      </Button>
-                    </>
+                    <Accordion.Item value="otp">
+                      <Accordion.Control>
+                        <Text size="sm" fw={600}>SMS one-time code</Text>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Stack gap="xs">
+                          <TextInput
+                            label="Mobile number"
+                            placeholder="+86…"
+                            value={otpIdentifier}
+                            onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
+                            disabled={busy}
+                          />
+                          <Button fullWidth onClick={submitOtpRequest} loading={busy}>
+                            Send code
+                          </Button>
+                        </Stack>
+                      </Accordion.Panel>
+                    </Accordion.Item>
                   )}
 
-                  {socialProviders.length > 0 && !username.trim() && (
-                    <Text c="dimmed" size="xs">
-                      Enter your user name to continue with a social account.
-                    </Text>
+                  {socialProviders.length > 0 && (
+                    <Accordion.Item value="social">
+                      <Accordion.Control>
+                        <Text size="sm" fw={600}>Social sign-in</Text>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Stack gap="xs">
+                          {/* Single entry: the server decides sign-in vs sign-up
+                              from the typed user name — an existing user is
+                              signed in through a credential it already holds, a
+                              new user is provisioned and the credential
+                              attached. */}
+                          {!username.trim() && (
+                            <Text c="dimmed" size="xs">
+                              Enter your user name to continue with a social account.
+                            </Text>
+                          )}
+                          {socialProviders.map((p) => (
+                            <Button
+                              key={`social-${p.id}`}
+                              fullWidth
+                              disabled={!username.trim() || busy}
+                              onClick={() => {
+                                window.location.href = socialUrl(p.request)
+                              }}
+                            >
+                              Continue with {p.id}
+                            </Button>
+                          ))}
+                        </Stack>
+                      </Accordion.Panel>
+                    </Accordion.Item>
                   )}
-                  {/* Single entry: the server decides sign-in vs sign-up from
-                      the typed user name — an existing user is signed in
-                      through a credential it already holds, a new user is
-                      provisioned and the credential attached. */}
-                  {socialProviders.map((p) => (
-                    <Button
-                      key={`social-${p.id}`}
-                      variant="default"
-                      fullWidth
-                      disabled={!username.trim() || busy}
-                      onClick={() => {
-                        window.location.href = socialUrl(p.request)
-                      }}
-                    >
-                      Continue with {p.id}
-                    </Button>
-                  ))}
 
                   {/* Passkey: one ceremony — the server returns a login challenge
                       for an existing account and a registration challenge for a
                       new one, so the same button signs up and in. */}
                   {passkeyFactor && (
-                    <Button fullWidth variant="default" disabled={busy} onClick={submitPasskey}>
-                      Use a passkey
-                    </Button>
+                    <Accordion.Item value="passkey">
+                      <Accordion.Control>
+                        <Text size="sm" fw={600}>Passkey</Text>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Button fullWidth disabled={busy} onClick={submitPasskey}>
+                          Use a passkey
+                        </Button>
+                      </Accordion.Panel>
+                    </Accordion.Item>
                   )}
 
                   {/* TOTP: enter a code to sign in; a brand-new account onboards
                       through a scanned QR (create-or-refuse `totp/onboard`). */}
                   {totpFactor && (
-                    <>
-                      <TextInput
-                        label="Authenticator code"
-                        placeholder="123456"
-                        value={totpCode}
-                        onChange={(e) => setTotpCode(e.currentTarget.value)}
-                        disabled={busy}
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                      />
-                      {!totpOnboard ? (
-                        <>
-                          <Button fullWidth onClick={submitTotp} loading={busy}>
-                            Verify code
-                          </Button>
-                          {totpFactor.onboard && (
-                            <Button
-                              fullWidth
-                              variant="default"
-                              onClick={startTotpOnboard}
-                              loading={busy}
-                              disabled={!username.trim()}
-                            >
-                              Set up a new account with an authenticator
-                            </Button>
+                    <Accordion.Item value="totp">
+                      <Accordion.Control>
+                        <Text size="sm" fw={600}>Authenticator app</Text>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Stack gap="xs">
+                          <TextInput
+                            label="Authenticator code"
+                            placeholder="123456"
+                            value={totpCode}
+                            onChange={(e) => setTotpCode(e.currentTarget.value)}
+                            disabled={busy}
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                          />
+                          {!totpOnboard ? (
+                            <>
+                              <Button fullWidth onClick={submitTotp} loading={busy}>
+                                Verify code
+                              </Button>
+                              {totpFactor.onboard && (
+                                <Button
+                                  fullWidth
+                                  onClick={startTotpOnboard}
+                                  loading={busy}
+                                  disabled={!username.trim()}
+                                >
+                                  Set up a new account with an authenticator
+                                </Button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {totpQrSrc && (
+                                <img
+                                  src={totpQrSrc}
+                                  alt="TOTP onboarding QR code"
+                                  width={180}
+                                  height={180}
+                                  style={{ alignSelf: 'center' }}
+                                />
+                              )}
+                              {totpOnboard.uri && (
+                                <Text size="xs" c="dimmed" className="text-break">
+                                  {totpOnboard.uri}
+                                </Text>
+                              )}
+                              <Button fullWidth onClick={confirmTotpOnboard} loading={busy}>
+                                Create account
+                              </Button>
+                              <Button
+                                fullWidth
+                                variant="subtle"
+                                color="dimmed"
+                                onClick={() => {
+                                  setTotpOnboard(null)
+                                  setError(null)
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </>
                           )}
-                        </>
-                      ) : (
-                        <>
-                          {totpQrSrc && (
-                            <img
-                              src={totpQrSrc}
-                              alt="TOTP onboarding QR code"
-                              width={180}
-                              height={180}
-                              style={{ alignSelf: 'center' }}
-                            />
-                          )}
-                          {totpOnboard.uri && (
-                            <Text size="xs" c="dimmed" className="text-break">
-                              {totpOnboard.uri}
-                            </Text>
-                          )}
-                          <Button fullWidth onClick={confirmTotpOnboard} loading={busy}>
-                            Create account
-                          </Button>
-                          <Button
-                            fullWidth
-                            variant="subtle"
-                            color="dimmed"
-                            onClick={() => {
-                              setTotpOnboard(null)
-                              setError(null)
-                            }}
-                          >
-                            Cancel
-                          </Button>
-                        </>
-                      )}
-                    </>
+                        </Stack>
+                      </Accordion.Panel>
+                    </Accordion.Item>
                   )}
-                </>
+                </Accordion>
               )}
 
               {!discovery && !loadError && <Text c="dimmed">Loading…</Text>}
@@ -561,7 +609,7 @@ function App() {
               <Alert color="green">
                 Check your inbox — a sign-in link is on its way to {emailIdentifier}.
               </Alert>
-              <Button variant="default" fullWidth onClick={submitEmail} loading={busy}>
+              <Button fullWidth onClick={submitEmail} loading={busy}>
                 Send it again
               </Button>
             </>

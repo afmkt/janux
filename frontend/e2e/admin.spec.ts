@@ -15,6 +15,8 @@ async function signIn(page: Page): Promise<void> {
    const { baseURL, mockUrl } = readState()
    await page.goto(`${baseURL}/login`)
    await page.getByLabel(/Username/i).fill(ADMIN.name)
+   // The email factor is collapsed behind an accordion — open it first.
+   await page.getByRole('button', { name: /Email link/i }).click()
    await page.getByLabel(/Email address/i).fill(ADMIN.email)
    await page.getByRole('button', { name: /^Send link$/i }).click()
    await expect(page.getByText(/Check your inbox/i)).toBeVisible()
@@ -34,9 +36,9 @@ test.describe('admin SPA', () => {
       // No session yet: the guard redirects to /login carrying a redirect_uri.
       await expect(page).toHaveURL(new RegExp('/admin|/login\\?.*redirect_uri='))
       // The login page is the always-rendered "Sign in" heading (the same
-      // signal the consent-redirect and login specs use); its "Send link" control
-      // now sits as a standalone button below the email field, so the heading is
-      // the stable target by the time the bounce settles.
+      // signal the consent-redirect and login specs use); the factor controls
+      // sit behind collapsed accordion items, so the heading is the stable
+      // target by the time the bounce settles.
       await expect(page.getByRole('heading', { name: /Sign in/i })).toBeVisible()
       // It must have ended up on the login route.
       await expect(new URL(page.url()).pathname).toBe('/login')

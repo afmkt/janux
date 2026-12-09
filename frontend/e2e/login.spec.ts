@@ -5,25 +5,29 @@ import { readState, latestMagicLink } from './support/harness'
 // passkey, social. This spec drives a *real* browser through the genuine
 // magic-link flow against the real janux backend (G-165).
 //
-// The form renders a username field plus an always-visible email field with a
-// "Send link" button beneath it; submitting POSTs to
-// /api/v1/auth/email/request and the server drops a verification link onto the
-// wire — captured here by the mock Resend endpoint, then followed in-browser
-// exactly as a user would click the email.
+// The form renders a username field plus a collapsed "Email link" accordion
+// item; clicking it reveals an email field with a "Send link" button beneath
+// it; submitting POSTs to /api/v1/auth/email/request and the server drops a
+// verification link onto the wire — captured here by the mock Resend
+// endpoint, then followed in-browser exactly as a user would click the email.
 
 const ADMIN = { name: 'admin', email: 'admin@example.com' }
 
 test.describe('login SPA', () => {
-   test('renders the sign-in form with a link factor', async ({ page }) => {
-      const { baseURL } = readState()
-      await page.goto(`${baseURL}/login`)
-      const h = page.getByRole('heading', { name: /Sign in/i })
-      await expect(h).toBeVisible()
-      // The email factor renders an always-visible email field + "Send link".
-      await expect(page.getByLabel(/Email address/i)).toBeVisible()
-      await expect(page.getByRole('button', { name: /^Send link$/i })).toBeVisible()
-      await expect(page.getByLabel(/Username/i)).toBeVisible()
-    })
+  test('renders the sign-in form with a link factor', async ({ page }) => {
+    const { baseURL } = readState()
+    await page.goto(`${baseURL}/login`)
+    const h = page.getByRole('heading', { name: /Sign in/i })
+    await expect(h).toBeVisible()
+    // The username is always visible; the email factor is collapsed until
+    // clicked, then reveals the email field + "Send link".
+    await expect(page.getByLabel(/Username/i)).toBeVisible()
+    const emailControl = page.getByRole('button', { name: /Email link/i })
+    await expect(emailControl).toBeVisible()
+    await emailControl.click()
+    await expect(page.getByLabel(/Email address/i)).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Send link$/i })).toBeVisible()
+  })
 
    test('guards an empty username before any request goes out', async ({
       page,
@@ -35,6 +39,8 @@ test.describe('login SPA', () => {
        })
       await page.goto(`${baseURL}/login`)
       // With no username, "Send link" must alert before any request flies out.
+      // Open the collapsed email factor first.
+      await page.getByRole('button', { name: /Email link/i }).click()
       await expect(page.getByLabel(/Email address/i)).toBeVisible()
       // Click "Send link" with an empty username — it must alert, not send.
       await page.getByRole('button', { name: /^Send link$/i }).click()
@@ -46,9 +52,10 @@ test.describe('login SPA', () => {
 
    test('completes a magic link and lands signed-in', async ({ page }) => {
       const { baseURL, mockUrl } = readState()
-       // 1. Fill the username and the always-visible email field.
+      // 1. Fill the username and open the email factor.
       await page.goto(`${baseURL}/login`)
       await page.getByLabel(/Username/i).fill(ADMIN.name)
+      await page.getByRole('button', { name: /Email link/i }).click()
       await page.getByLabel(/Email address/i).fill(ADMIN.email)
 
        // 2. "Send link" fires the real POST /api/v1/auth/email/request.

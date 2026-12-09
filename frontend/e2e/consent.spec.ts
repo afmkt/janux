@@ -29,6 +29,9 @@ test.describe('consent SPA', () => {
        // carry the visitor back through /login rather than hang.
       await page.goto(`${baseURL}/consent?state=demo-state`)
       await expect(page).toHaveURL(/\/login\?.*redirect_uri=/)
+      // The email factor is collapsed behind an accordion — open it to prove
+      // the login form rendered.
+      await page.getByRole('button', { name: /Email link/i }).click()
       await expect(page.getByLabel(/Email address/i)).toBeVisible()
        })
 })
