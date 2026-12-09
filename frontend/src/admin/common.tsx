@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { openapiVerifySessionInfo } from '../api'
 import {
   envelope,
@@ -117,11 +117,25 @@ export function useApi() {
 export function useCrud<T>(fetchPage: (query: { limit: number; offset: number }) => Promise<PageCallResult>) {
   const { busy, error, run, setError, setBusy } = useApi()
   const [items, setItems] = useState<T[]>([])
+  // Every call site passes `fetchPage` as an inline arrow, so it is a fresh
+  // reference on every render. Holding it in a ref (kept current in an effect,
+  // per `react-hooks/refs`) keeps `load` referentially stable, so the mount
+  // effect fires the page walk once instead of on every render. The old version
+  // listed `fetchPage` in `load`'s deps, which made `load` fresh every render;
+  // `useMount` (dep `[fn]`) then re-ran on every render, and because `load` calls
+  // `setBusy`/`setItems` each run re-rendered the component and scheduled another
+  // walk — an unbounded loop that 429'd the whole page on the per-IP admin
+  // limiter. `load` is deferred one microtask, so the ref is current by the time
+  // it reads.
+  const fetchPageRef = useRef(fetchPage)
+  useEffect(() => {
+    fetchPageRef.current = fetchPage
+  }, [fetchPage])
   const load = useCallback(async () => {
     setBusy(true)
     setError(null)
     try {
-      const r: PageWalk<T> = await fetchAllPages<T>(fetchPage)
+      const r: PageWalk<T> = await fetchAllPages<T>((query) => fetchPageRef.current(query))
       if (r.unauthorized) {
         sessionExpired()
         return
@@ -134,7 +148,7 @@ export function useCrud<T>(fetchPage: (query: { limit: number; offset: number })
      } finally {
       setBusy(false)
      }
-    }, [fetchPage, setBusy, setError])
+    }, [setBusy, setError])
   useMount(load)
   return { items, busy, error, setError, run, load }
 }
