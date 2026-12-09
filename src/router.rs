@@ -302,14 +302,20 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 ),
         )
         .push(
-            // Admin routes get their own stricter rate limiter (B-2) — separate from the
-            // auth-rate limiter to avoid inflating counts when admin calls verify.
+            // Admin routes get their own per-IP rate limiter (B-2) — separate
+            // from the auth-rate limiter to avoid inflating counts when admin
+            // calls verify. The budget is generous because the console fans
+            // out: one user-detail page issues ~7 admin calls (roles, the role
+            // catalog, the credential lists, the API-key list), so a tight
+            // per-minute quota would 429 an operator browsing more than one
+            // user. The session + role gate is the barrier; this hoop only
+            // slows a leaked-session flood.
             Router::with_path("admin")
                 .hoop(RateLimiter::new(
                     FixedGuard::new(),
                     MokaStore::new(),
                     crate::utils::JanuxIssuer,
-                    BasicQuota::per_minute(quota(disable_rate_limits, 12)),
+                    BasicQuota::per_minute(quota(disable_rate_limits, 120)),
                 ))
                 // code tier: each route is guarded by one built-in
                 // role's middleware; the guard on the route IS the
