@@ -113,6 +113,13 @@ function ProvidersTab() {
     }
   }
 
+  // "Use URL" copies the derived callback URL into the Redirect URI field —
+  // the value the operator would otherwise type or paste by hand.
+  const useSuggested = () => {
+    if (!suggestedRedirect) return
+    setRedirectUri(suggestedRedirect)
+  }
+
   const create = async () => {
     if (!name.trim() || !issuerUrl.trim() || !clientId.trim() || !clientSecret.trim() || !redirectUri.trim()) return
     const { ok } = await run(() =>
@@ -185,18 +192,6 @@ function ProvidersTab() {
           className="field-grow-180"
           disabled={busy}
         />
-        <TextInput
-          label="Redirect URI"
-          placeholder="https://auth.example.com/api/v1/auth/social/github/verify"
-          description="janux's callback the IdP must redirect to; host must be one of this tenant's domains"
-          value={redirectUri}
-          onChange={(e) => setRedirectUri(e.currentTarget.value)}
-          className="field-grow-180"
-          disabled={busy}
-        />
-        <Button onClick={create} loading={busy}>
-          Create
-        </Button>
       </Group>
       {presetOAuth2 ? (
         <Text size="xs" c="dimmed">
@@ -219,6 +214,14 @@ function ProvidersTab() {
           >
             {copied ? 'Copied' : 'Copy URL'}
           </Button>
+          <Button
+            size="xs"
+            variant="subtle"
+            onClick={useSuggested}
+            disabled={busy}
+          >
+            Use URL
+          </Button>
         </Group>
       ) : (
         <Text size="xs" c="dimmed">
@@ -226,6 +229,20 @@ function ProvidersTab() {
           name in the callback path, so it can't be shown until one is entered.
         </Text>
       )}
+      <Group align="flex-end">
+        <TextInput
+          label="Redirect URI"
+          placeholder="https://auth.example.com/api/v1/auth/social/github/verify"
+          description="janux's callback the IdP must redirect to; host must be one of this tenant's domains"
+          value={redirectUri}
+          onChange={(e) => setRedirectUri(e.currentTarget.value)}
+          className="field-grow-180"
+          disabled={busy}
+        />
+        <Button onClick={create} loading={busy}>
+          Create
+        </Button>
+      </Group>
       <Table>
         <Table.Thead>
           <Table.Tr>

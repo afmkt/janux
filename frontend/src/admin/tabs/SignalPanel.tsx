@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Alert, Button, Group, Text, TextInput } from '@mantine/core'
 import { openapiTotpEnroll, openapiTotpVerify } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
+import { TotpInput } from '../../shared/TotpInput'
 import { envelope, type AuthSignal } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
@@ -35,13 +36,14 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
         )
     }
 
-  const submit = async () => {
-    if (!me || !code.trim()) return
+  const submit = async (codeArg?: string) => {
+    const finalCode = (codeArg ?? code).trim()
+    if (!me || !finalCode) return
     if (stage === 'code1') {
         // Step 1: the CURRENT code exchanges for a one-time step-up token
         // (the server consumes the code and re-exposes nothing).
       const { ok, data } = await run(() =>
-        openapiTotpEnroll({ body: { name: credName.trim() || 'default', code: code.trim() } }),
+        openapiTotpEnroll({ body: { name: credName.trim() || 'default', code: finalCode } }),
          )
       if (!ok) return
       const token = envelope<{ token?: string }>(data).data?.token
@@ -58,7 +60,7 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
         body: {
           user: me.username,
           name: credName.trim() || 'default',
-          code: code.trim(),
+          code: finalCode,
           token: stepToken,
           cookie: SESSION_COOKIE,
            },
@@ -85,17 +87,14 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
          disabled={busy || stage === 'code2'}
          size="xs"
              />
-         <TextInput
+         <TotpInput
          label="Code"
-         placeholder="123456"
          value={code}
-         onChange={(e) => setCode(e.currentTarget.value)}
+         onChange={setCode}
+         onComplete={(v) => void submit(v)}
          disabled={busy || !me}
-         inputMode="numeric"
-         autoComplete="one-time-code"
-         size="xs"
              />
-         <Button size="xs" onClick={submit} loading={busy} disabled={!me || !code.trim()}>
+         <Button size="xs" onClick={() => void submit()} loading={busy} disabled={!me || !code.trim()}>
           {stage === 'code1' ? 'Continue' : 'Complete step-up'}
           </Button>
         </Group>

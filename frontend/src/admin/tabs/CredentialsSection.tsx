@@ -36,6 +36,7 @@ import {
   openapiTotpRemoveTotp,
   openapiTotpVerify,
 } from '../../api'
+import { TotpInput } from '../../shared/TotpInput'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
 import { fetchDiscovery } from '../../login/api'
@@ -277,14 +278,15 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     setPending({ token: d.token, uri: d.uri ?? '', qr: d.qr ?? '' })
   }
 
-  const confirmEnroll = async () => {
-    if (!me || !pending || !code.trim()) return
+  const confirmEnroll = async (codeArg?: string) => {
+    const finalCode = (codeArg ?? code).trim()
+    if (!me || !pending || !finalCode) return
     const { ok } = await run(() =>
       openapiTotpVerify({
         body: {
           user: me.username,
           name: credName.trim(),
-          code: code.trim(),
+          code: finalCode,
           token: pending.token,
           cookie: SESSION_COOKIE,
         },
@@ -673,16 +675,14 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                     {pending.uri}
                   </Text>
                   <Group align="flex-end">
-                    <TextInput
+                    <TotpInput
                       label="Code"
-                      placeholder="123456"
                       value={code}
-                      onChange={(e) => setCode(e.currentTarget.value)}
+                      onChange={setCode}
+                      onComplete={(v) => void confirmEnroll(v)}
                       disabled={busy}
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
                     />
-                    <Button onClick={confirmEnroll} loading={busy} disabled={!code.trim()}>
+                    <Button onClick={() => void confirmEnroll()} loading={busy} disabled={!code.trim()}>
                       Confirm enrollment
                     </Button>
                     <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>

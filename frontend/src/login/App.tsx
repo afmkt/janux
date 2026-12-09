@@ -11,6 +11,7 @@ import {
 } from '@mantine/core'
 import '@mantine/core/styles.css'
 import { ThemeProvider } from '../shared/providers'
+import { TotpInput } from '../shared/TotpInput'
 import {
   NOT_PROVISIONED_TEXT,
   SESSION_COOKIE,
@@ -306,15 +307,16 @@ function App() {
   // the username anchors the code to the account (VerifyTotpRequest `user`).
   // For a brand-new user the secret does not exist yet, so sign-up runs the
   // create-or-refuse `onboard` first to obtain it.
-  const submitTotp = async () => {
+  const submitTotp = async (codeArg?: string) => {
     if (!totpFactor?.verify) return
-    if (!requireUsername() || !totpCode.trim()) return
+    const finalCode = (codeArg ?? totpCode).trim()
+    if (!requireUsername() || !finalCode) return
     setBusy(true)
     setError(null)
     try {
       const data = await postJson(totpFactor.verify, {
         user: username.trim(),
-        code: totpCode.trim(),
+        code: finalCode,
         cookie: SESSION_COOKIE,
       })
       await finish(sessionJwt(data))
@@ -349,15 +351,17 @@ function App() {
   // Complete the TOTP sign-up started by `startTotpOnboard`: confirm the code
   // against the cached secret, which provisions the new user and mints the
   // session.
-  const confirmTotpOnboard = async () => {
-    if (!totpFactor?.verify || !totpOnboard || !totpCode.trim()) return
+  const confirmTotpOnboard = async (codeArg?: string) => {
+    if (!totpFactor?.verify || !totpOnboard) return
+    const finalCode = (codeArg ?? totpCode).trim()
+    if (!finalCode) return
     setBusy(true)
     setError(null)
     try {
       const data = await postJson(totpFactor.verify, {
         user: username.trim(),
         name: username.trim(),
-        code: totpCode.trim(),
+        code: finalCode,
         token: totpOnboard.token,
         cookie: SESSION_COOKIE,
       })
@@ -536,18 +540,19 @@ function App() {
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
-                          <TextInput
+                          <TotpInput
                             label="Authenticator code"
-                            placeholder="123456"
                             value={totpCode}
-                            onChange={(e) => setTotpCode(e.currentTarget.value)}
+                            onChange={setTotpCode}
+                            onComplete={(v) => {
+                              if (totpOnboard) void confirmTotpOnboard(v)
+                              else void submitTotp(v)
+                            }}
                             disabled={busy}
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
                           />
                           {!totpOnboard ? (
                             <>
-                              <Button fullWidth onClick={submitTotp} loading={busy}>
+                              <Button fullWidth onClick={() => void submitTotp()} loading={busy}>
                                 Verify code
                               </Button>
                               {totpFactor.onboard && (
@@ -577,7 +582,7 @@ function App() {
                                   {totpOnboard.uri}
                                 </Text>
                               )}
-                              <Button fullWidth onClick={confirmTotpOnboard} loading={busy}>
+                              <Button fullWidth onClick={() => void confirmTotpOnboard()} loading={busy}>
                                 Create account
                               </Button>
                               <Button
