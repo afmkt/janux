@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import {
+  Alert,
   Badge,
   Button,
+  Code,
   Group,
-  MultiSelect,
-  PasswordInput,
+  Modal,
   Select,
   Stack,
   Table,
-  TagsInput,
   Text,
   TextInput,
   Title,
@@ -21,16 +21,7 @@ import {
 } from '../../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useCrud } from '../common'
-
-// Grant types the token endpoint implements at all (mirrors discovery
-// `grant_types_supported`). The chosen set is space-joined on submit to match
-// the whitespace-split convention the store expects.
-const GRANT_TYPE_OPTIONS = [
-  { value: 'authorization_code', label: 'authorization_code' },
-  { value: 'refresh_token', label: 'refresh_token' },
-  { value: 'client_credentials', label: 'client_credentials' },
-  { value: 'urn:ietf:params:oauth:grant-type:device_code', label: 'device_code' },
-]
+import ClientForm, { type ClientFormValues } from './ClientForm'
 
 interface ClientRow {
   id: string
@@ -43,20 +34,26 @@ interface ClientRow {
   active: boolean
 }
 
+// The just-created client's plaintext credentials, surfaced once for copying
+// (the server keeps only the Argon2id hash). `metaWarning` is set when the
+// create succeeded but the chained metadata call did not.
+interface CreatedCreds {
+  id: string
+  secret: string
+  metaWarning: string | null
+}
+
 function ClientsTab() {
   const { items: clients, error, busy, run, load } = useCrud<ClientRow>((query) =>
     openapiIdpListOauth2Clients({ query }),
-     )
-  const [clientId, setClientId] = useState('')
-  const [secret, setSecret] = useState('')
-  const [redirectUris, setRedirectUris] = useState('')
-  const [grantTypes, setGrantTypes] = useState<string[]>(['authorization_code', 'refresh_token'])
-  const [authMethod, setAuthMethod] = useState('client_secret_post')
-  const [scopes, setScopes] = useState<string[]>(['openid', 'email', 'profile'])
-     // G-163: extended OIDC metadata (client_name / back-channel logout /
-     // post-logout redirect URIs) had no UI; the oauth2client/meta endpoint
-     // was admin-API-only. The client list does not carry these back, so the
-     // form is an overlay that merges the supplied fields onto the stored row.
+  )
+  // In-page view: the list (table + Create) or the create detail surface.
+  const [detail, setDetail] = useState(false)
+  const [createdCreds, setCreatedCreds] = useState<CreatedCreds | null>(null)
+  const [copied, setCopied] = useState<'id' | 'secret' | null>(null)
+
+  // Existing-client metadata form (G-163): the list DTO carries none of these
+  // back, so this overlay writes only the fields the operator filled in.
   const [metaClientId, setMetaClientId] = useState('')
   const [metaClientName, setMetaClientName] = useState('')
   const [metaLogoutUri, setMetaLogoutUri] = useState('')
@@ -70,52 +67,74 @@ function ClientsTab() {
     new Set(clients.flatMap((c) => c.scope.split(/\s+/).filter(Boolean))),
   )
 
-  const create = async () => {
-    if (!clientId.trim() || !secret.trim()) return
+  const create = async (values: ClientFormValues) => {
+    const id = values.client_id
+    const sec = values.secret
     const { ok } = await run(() =>
       openapiIdpNewOauth2Client({
         body: {
-          client_id: clientId.trim(),
-          secret: secret.trim(),
-          redirect_uris: redirectUris.trim(),
-          grant_types: grantTypes.join(' '),
+          client_id: id,
+          secret: sec,
+          redirect_uris: values.redirect_uris.trim(),
+          grant_types: values.grant_types.join(' '),
           // Only the `code` response type is implemented server-side, so it is
           // pinned here rather than surfaced as a one-option picker.
           response_types: 'code',
-          token_endpoint_auth_method: authMethod,
-          default_scopes: scopes.join(' '),
-          },
-           }),
-          )
+          token_endpoint_auth_method: values.token_endpoint_auth_method,
+          default_scopes: values.default_scopes.join(' '),
+        },
+      }),
+    )
     if (!ok) return
-    setClientId('')
-    setSecret('')
+    // The create endpoint does not accept the extended metadata; chain the
+    // meta endpoint when any of those fields was supplied. A meta failure
+    // leaves the client created, so the credentials are still revealed once
+    // (with a warning) rather than lost — the metadata can be re-set from the
+    // "Set extended metadata" form below.
+    let metaWarning: string | null = null
+    const meta: {
+      client_id: string
+      client_name?: string
+      backchannel_logout_uri?: string
+      post_logout_redirect_uris?: string[]
+    } = { client_id: id }
+    if (values.client_name.trim()) meta.client_name = values.client_name.trim()
+    if (values.backchannel_logout_uri.trim())
+      meta.backchannel_logout_uri = values.backchannel_logout_uri.trim()
+    const postLogout = values.post_logout_redirect_uris.trim()
+    if (postLogout) meta.post_logout_redirect_uris = postLogout.split(/\s+/)
+    if (Object.keys(meta).length > 1) {
+      const { ok: metaOk } = await run(() => openapiOidcExtSetClientMeta({ body: meta }))
+      if (!metaOk)
+        metaWarning =
+          'The client was created, but its extended metadata was not saved — re-set it from the form below.'
+    }
+    setCreatedCreds({ id, secret: sec, metaWarning })
+    setDetail(false)
     void load()
-       }
+  }
 
   const remove = async (id: string) => {
     if (!window.confirm(`Delete OAuth2 client "${id}"? Its outstanding machine tokens are revoked.`)) return
     const { ok } = await run(() => openapiIdpDeleteOauth2Client({ body: { client_id: id } }))
     if (!ok) return
     void load()
-        }
+  }
 
-   // G-163: extended OIDC metadata (client_name / back-channel logout / post-
-   // logout redirect URIs) had no UI -- the oauth2client/meta endpoint was
-   // admin-API-only. The list DTO carries none of these back, so this is an
-   // overlay that writes only the fields the operator filled in.
+  // G-163: extended OIDC metadata (client_name / back-channel logout / post-
+  // logout redirect URIs) had no UI -- the oauth2client/meta endpoint was
+  // admin-API-only. The meta endpoint MERGES supplied fields onto the stored
+  // row, so an empty field is OMITTED (leaving the stored value intact) instead
+  // of sent as "" which would clobber it. post_logout_redirect_uris is
+  // space-separated, matching the redirect-URI idiom.
   const submitMeta = async () => {
     if (!metaClientId.trim()) return
-       // The meta endpoint MERGES supplied fields onto the stored row, so an
-       // empty field is OMITTED (leaving the stored value intact) instead of
-       // sent as "" which would clobber it. post_logout_redirect_uris is
-       // space-separated, matching the redirect-URI idiom above.
     const body: {
       client_id: string
       client_name?: string
       backchannel_logout_uri?: string
       post_logout_redirect_uris?: string[]
-       } = { client_id: metaClientId.trim() }
+    } = { client_id: metaClientId.trim() }
     if (metaClientName.trim()) body.client_name = metaClientName.trim()
     if (metaLogoutUri.trim()) body.backchannel_logout_uri = metaLogoutUri.trim()
     const uris = metaPostLogoutUris.trim()
@@ -126,105 +145,86 @@ function ClientsTab() {
     setMetaClientName('')
     setMetaLogoutUri('')
     setMetaPostLogoutUris('')
-       }
+  }
+
+  // Copy one of the just-created credentials. The async clipboard API needs a
+  // secure context (https or localhost); on failure the value stays visible in
+  // the dialog for manual selection.
+  const copyCred = async (which: 'id' | 'secret') => {
+    if (!createdCreds) return
+    const value = which === 'id' ? createdCreds.id : createdCreds.secret
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(which)
+      window.setTimeout(() => setCopied(null), 1500)
+    } catch {
+      // non-secure context: the value stays visible for manual copy
+    }
+  }
+
+  const closeCreated = () => {
+    setCreatedCreds(null)
+    setCopied(null)
+  }
+
+  if (detail) {
+    return (
+      <ClientForm
+        busy={busy}
+        scopeOptions={scopeOptions}
+        onSubmit={create}
+        onCancel={() => setDetail(false)}
+      />
+    )
+  }
 
   return (
-       <Stack gap="md">
-         <ErrorAlert error={error} />
-         <Group align="flex-end">
-           <TextInput
-          label="Client ID"
-          value={clientId}
-          onChange={(e) => setClientId(e.currentTarget.value)}
-          className="field-grow-180"
-          disabled={busy}
-             />
-           <PasswordInput
-          label="Secret"
-          value={secret}
-          onChange={(e) => setSecret(e.currentTarget.value)}
-          className="field-grow-180"
-          disabled={busy}
-             />
-           <TextInput
-          label="Redirect URIs (space-separated)"
-          value={redirectUris}
-          onChange={(e) => setRedirectUris(e.currentTarget.value)}
-          className="field-grow-180"
-          disabled={busy}
-             />
-          </Group>
-          <Group align="flex-end">
-           <MultiSelect
-          label="Grant types"
-          data={GRANT_TYPE_OPTIONS}
-          value={grantTypes}
-          onChange={(v) => setGrantTypes(v ?? [])}
-          clearable
-          placeholder="Select grant types"
-          className="field-grow-180"
-          disabled={busy}
-             />
-           <Select
-          label="Token auth"
-          data={['client_secret_post', 'client_secret_basic', 'none']}
-          value={authMethod}
-          onChange={(v) => setAuthMethod(v ?? 'client_secret_post')}
-          className="field-grow-180"
-          disabled={busy}
-             />
-           <TagsInput
-          label="Default scopes"
-          value={scopes}
-          onChange={setScopes}
-          data={scopeOptions}
-          clearable
-          placeholder="Add a scope"
-          className="field-grow-180"
-          disabled={busy}
-             />
-           <Button onClick={create} loading={busy}>
-            Create
-            </Button>
-          </Group>
-          <Table>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Client</Table.Th>
-                <Table.Th>Scopes</Table.Th>
-                <Table.Th>Grants</Table.Th>
-                <Table.Th>Auth</Table.Th>
-                <Table.Th>Active</Table.Th>
-                <Table.Th>Actions</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {clients.map((c) => (
-                <Table.Tr key={c.id}>
-                  <Table.Td>{c.id}</Table.Td>
-                  <Table.Td>{c.scope}</Table.Td>
-                  <Table.Td>{c.grant_types}</Table.Td>
-                  <Table.Td>{c.token_endpoint_auth_method}</Table.Td>
-                  <Table.Td>
-                    {c.active ? <Badge color="green">active</Badge> : <Badge>inactive</Badge>}
-                  </Table.Td>
-                  <Table.Td>
-                    <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(c.id)}>
-                     Delete
-                    </Button>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
+    <Stack gap="md">
+      <ErrorAlert error={error} />
+      <Group>
+        <Button onClick={() => setDetail(true)} disabled={busy}>
+          Create client
+        </Button>
+      </Group>
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Client</Table.Th>
+            <Table.Th>Scopes</Table.Th>
+            <Table.Th>Grants</Table.Th>
+            <Table.Th>Auth</Table.Th>
+            <Table.Th>Active</Table.Th>
+            <Table.Th>Actions</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {clients.map((c) => (
+            <Table.Tr key={c.id}>
+              <Table.Td>{c.id}</Table.Td>
+              <Table.Td>{c.scope}</Table.Td>
+              <Table.Td>{c.grant_types}</Table.Td>
+              <Table.Td>{c.token_endpoint_auth_method}</Table.Td>
+              <Table.Td>
+                {c.active ? <Badge color="green">active</Badge> : <Badge>inactive</Badge>}
+              </Table.Td>
+              <Table.Td>
+                <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(c.id)}>
+                  Delete
+                </Button>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
 
-          <Title order={4}>Set extended metadata</Title>
-          <Text size="xs" c="dimmed">
-            Merges the supplied fields onto a client's stored metadata (back-channel
-            logout, post-logout redirects). Empty fields leave the stored value intact.
-          </Text>
-          <Group align="flex-end">
-            <Select
+      <Title order={4}>Set extended metadata</Title>
+      <Text size="xs" c="dimmed">
+        Merges the supplied fields onto a client's stored metadata (client name,
+        back-channel logout, post-logout redirects). Empty fields leave the stored
+        value intact.
+      </Text>
+      <Group align="flex-end">
+        <Select
           label="Client"
           data={clients.map((c) => c.id)}
           value={metaClientId}
@@ -233,31 +233,75 @@ function ClientsTab() {
           searchable
           clearable
           placeholder="client_id"
-             />
-            <TextInput
+        />
+        <TextInput
           label="Client name"
           value={metaClientName}
           onChange={(e) => setMetaClientName(e.currentTarget.value)}
           disabled={busy}
-             />
-            <TextInput
+        />
+        <TextInput
           label="Back-channel logout URI (https)"
           value={metaLogoutUri}
           onChange={(e) => setMetaLogoutUri(e.currentTarget.value)}
           disabled={busy}
-             />
-            <TextInput
+        />
+        <TextInput
           label="Post-logout redirect URIs (space-separated)"
           value={metaPostLogoutUris}
           onChange={(e) => setMetaPostLogoutUris(e.currentTarget.value)}
           disabled={busy}
-             />
-            <Button onClick={submitMeta} loading={busy} disabled={!metaClientId.trim()}>
-             Save metadata
-            </Button>
-          </Group>
-        </Stack>
-        )
+        />
+        <Button onClick={submitMeta} loading={busy} disabled={!metaClientId.trim()}>
+          Save metadata
+        </Button>
+      </Group>
+
+      <Modal
+        opened={!!createdCreds}
+        onClose={closeCreated}
+        title="OAuth2 client created"
+        size="lg"
+      >
+        {createdCreds && (
+          <Stack gap="md">
+            <Alert color="yellow">
+              Copy these now — the secret is stored only as a hash and cannot be
+              shown again. Treat it like a password.
+            </Alert>
+            {createdCreds.metaWarning && (
+              <Alert color="orange">{createdCreds.metaWarning}</Alert>
+            )}
+            <div>
+              <Text size="xs" fw={500} mb={4}>
+                Client ID
+              </Text>
+              <Code block className="code-block">
+                {createdCreds.id}
+              </Code>
+              <Button size="xs" variant="subtle" mt={4} onClick={() => copyCred('id')}>
+                {copied === 'id' ? 'Copied' : 'Copy client ID'}
+              </Button>
+            </div>
+            <div>
+              <Text size="xs" fw={500} mb={4}>
+                Secret
+              </Text>
+              <Code block className="code-block">
+                {createdCreds.secret}
+              </Code>
+              <Button size="xs" variant="subtle" mt={4} onClick={() => copyCred('secret')}>
+                {copied === 'secret' ? 'Copied' : 'Copy secret'}
+              </Button>
+            </div>
+            <Group>
+              <Button onClick={closeCreated}>Done</Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
+    </Stack>
+  )
 }
 
 export default ClientsTab

@@ -28,8 +28,11 @@ export function TotpInput({
   label,
   length = 6,
 }: TotpInputProps) {
+  // The boxes are a fixed-width cluster: center them in the container they
+  // land in — the login accordion panel is wide, while the console rows size
+  // this wrapper to its content, where the centering is a no-op.
   return (
-    <div>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       {label ? (
         <InputLabel labelElement="div" mb={4}>
           {label}
