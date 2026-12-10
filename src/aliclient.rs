@@ -46,7 +46,6 @@ pub fn sha256_hex(message: &str) -> String {
 }
 // HMAC SHA256
 pub fn hmac256(key: &[u8], message: &str) -> Result<Vec<u8>, String> {
-    use hmac::KeyInit;
     let mut mac = Hmac::<Sha256>::new_from_slice(key)
         .map_err(|e| format!("use data key on sha256 fail:{}", e))?;
     mac.update(message.as_bytes());

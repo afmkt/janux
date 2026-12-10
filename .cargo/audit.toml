@@ -24,6 +24,12 @@
 # fork — a `PrivateJar::add`/`add_original` RNG-seed defect; pulled transitively
 # by salvo-csrf/salvo-session/salvo_core, fixed by the lockfile bump).
 #
+# Also fixed in place (2026-12 batch): p521 >=0.14.1 (RUSTSEC-2026-0662,
+# private keys used with the digest/prehash signing APIs can leak; reached
+# transitively via certon -> salvo-acme, fixed by the lockfile bump, which
+# also moves ecdsa to 0.17.1 and elliptic-curve to 0.14.3, clearing the
+# yanked warnings on ecdsa 0.17.0 / p521 0.14.0).
+#
 # Three advisories remain as *allowed* cargo-audit warnings (they do not fail CI
 # and are unfixable in place): lru 0.16.4 (RUSTSEC-2026-0253, a panic-unsafety
 # use-after-free in LruCache::pop, pinned by tantivy 0.26.2 on the turso path —
