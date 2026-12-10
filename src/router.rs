@@ -62,6 +62,11 @@ async fn admin_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 }
 
 #[handler]
+async fn editor_page(req: &mut Request, res: &mut Response) {
+    crate::pages::serve_editor(req, res).await;
+}
+
+#[handler]
 fn root_redirect(res: &mut Response) {
     res.status_code(StatusCode::FOUND);
     res.headers_mut().insert(
@@ -78,6 +83,7 @@ pub fn pages() -> Router {
         .push(Router::with_path("consent").get(consent_page))
         .push(Router::with_path("device-login").get(device_login_page))
         .push(Router::with_path("admin").get(admin_page))
+        .push(Router::with_path("editor").get(editor_page))
 }
 
 /// G-136 enabler: the conformance harness drives the whole suite from a

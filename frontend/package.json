@@ -15,6 +15,7 @@
     "openapi": "openapi-ts -i ./openapi.json -o ./src/api"
   },
   "dependencies": {
+    "@craftjs/core": "^0.2.12",
     "@mantine/core": "^9.3.1",
     "@mantine/hooks": "^9.3.1",
     "react": "^19.2.6",

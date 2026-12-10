@@ -134,6 +134,26 @@ fn cache_control(rel: &str) -> Option<HeaderValue> {
 /// both tiers carry an ETag and an `If-None-Match` hit answers 304 with no
 /// body (the behavior the replaced `static_embed` handler provided).
 pub async fn serve(req: &Request, res: &mut Response, rel: &str, pages_dir: Option<&Path>) {
+    serve_with_csp(req, res, rel, pages_dir, CSP).await;
+}
+
+/// Serve the page-builder editor under the editor-scoped CSP. The editor is
+/// the embedded bundle only — it is not tenant-overridable — so no
+/// `pages_dir` is consulted.
+pub async fn serve_editor(req: &Request, res: &mut Response) {
+    serve_with_csp(req, res, "editor.html", None, EDITOR_CSP).await;
+}
+
+/// The shared serve core: one hosted asset under an explicit CSP. The SPAs
+/// reach it through [`serve`] with the strict [`CSP`]; the editor route
+/// reaches it through [`serve_editor`] with [`EDITOR_CSP`].
+async fn serve_with_csp(
+    req: &Request,
+    res: &mut Response,
+    rel: &str,
+    pages_dir: Option<&Path>,
+    csp: &'static str,
+) {
     // HTML entry pages must be revalidated every load so a freshly built,
     // content-hashed bundle reference is never served stale from the browser
     // cache on a plain reload. Set before the tiers so both the 200 body and
@@ -148,11 +168,11 @@ pub async fn serve(req: &Request, res: &mut Response, rel: &str, pages_dir: Opti
     {
         let etag = disk_etag(&meta);
         if revalidates(req, &etag) {
-            not_modified(res, &etag);
+            not_modified(res, &etag, csp);
             return;
         }
         if let Ok(data) = tokio::fs::read(&path).await {
-            prepare(res, rel, &etag);
+            prepare(res, rel, &etag, csp);
             res.body(data);
             return;
         }
@@ -162,10 +182,10 @@ pub async fn serve(req: &Request, res: &mut Response, rel: &str, pages_dir: Opti
     if let Some(file) = Assets::get(rel) {
         let etag = embedded_etag(&file);
         if revalidates(req, &etag) {
-            not_modified(res, &etag);
+            not_modified(res, &etag, csp);
             return;
         }
-        prepare(res, rel, &etag);
+        prepare(res, rel, &etag, csp);
         // Zero-copy for the static (release) embed: `Cow::Borrowed` goes
         // straight into `ResBody` via `From<&'static [u8]>`/`Bytes::from_static`.
         match file.data {
@@ -177,7 +197,7 @@ pub async fn serve(req: &Request, res: &mut Response, rel: &str, pages_dir: Opti
     res.status_code(StatusCode::NOT_FOUND);
 }
 
-fn prepare(res: &mut Response, name: &str, etag: &str) {
+fn prepare(res: &mut Response, name: &str, etag: &str, csp: &'static str) {
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     if let Ok(v) = HeaderValue::from_str(mime.as_ref()) {
         res.headers_mut().insert(CONTENT_TYPE, v);
@@ -185,15 +205,15 @@ fn prepare(res: &mut Response, name: &str, etag: &str) {
     if let Ok(v) = HeaderValue::from_str(etag) {
         res.headers_mut().insert(ETAG, v);
     }
-    security_headers(res);
+    security_headers(res, csp);
     res.status_code(StatusCode::OK);
 }
 
-fn not_modified(res: &mut Response, etag: &str) {
+fn not_modified(res: &mut Response, etag: &str, csp: &'static str) {
     if let Ok(v) = HeaderValue::from_str(etag) {
         res.headers_mut().insert(ETAG, v);
     }
-    security_headers(res);
+    security_headers(res, csp);
     res.status_code(StatusCode::NOT_MODIFIED);
 }
 
@@ -216,7 +236,26 @@ const CSP: &str = "default-src 'self'; \
      form-action 'self'; \
      frame-ancestors 'none'";
 
+/// The page-builder editor's Content-Security-Policy. craft.js injects
+/// runtime styles, which the hosted-page [`CSP`] blocks with `style-src
+/// 'self'`. The editor lives on its own route, so it carries its own relaxed
+/// policy — `style-src` additionally admits inline styles — and no other
+/// hosted page is affected. The relaxation is confined to styles: scripts
+/// stay `'self'`, and every non-style directive is identical to [`CSP`].
+const EDITOR_CSP: &str = "default-src 'self'; \
+     script-src 'self'; \
+     style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data:; \
+     font-src 'self'; \
+     connect-src 'self'; \
+     object-src 'none'; \
+     base-uri 'none'; \
+     form-action 'self'; \
+     frame-ancestors 'none'";
+
 /// G-112: security headers on every content-bearing hosted-page response.
+/// The CSP is set per route by [`security_headers`]; the remaining headers
+/// are common to every hosted response.
 ///
 /// - HSTS uses a one-year max-age WITHOUT `includeSubDomains`: tenant
 ///   domains are operator-chosen and a subdomain assertion could force
@@ -229,8 +268,7 @@ const CSP: &str = "default-src 'self'; \
 ///   (reverse tabnabbing); the frontend navigates to IdPs with full-page
 ///   redirects and never opens popups, so nothing legitimate breaks.
 /// - CORP `same-origin`: hosted assets are only consumed by hosted pages.
-const SECURITY_HEADERS: [(&str, &str); 7] = [
-    ("content-security-policy", CSP),
+const SECURITY_HEADERS: [(&str, &str); 6] = [
     ("x-frame-options", "DENY"),
     ("x-content-type-options", "nosniff"),
     ("strict-transport-security", "max-age=31536000"),
@@ -239,7 +277,12 @@ const SECURITY_HEADERS: [(&str, &str); 7] = [
     ("cross-origin-resource-policy", "same-origin"),
 ];
 
-fn security_headers(res: &mut Response) {
+/// Sets the per-route CSP plus the common security headers.
+fn security_headers(res: &mut Response, csp: &'static str) {
+    res.headers_mut().insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(csp),
+    );
     for (name, value) in SECURITY_HEADERS {
         res.headers_mut().insert(
             HeaderName::from_static(name),
@@ -550,6 +593,54 @@ mod tests {
         serve(&req, &mut res, "consent.html", None).await;
         assert_eq!(res.status_code, Some(StatusCode::NOT_MODIFIED));
         assert_headers(&res, "embedded 304");
+    }
+
+    /// The editor route carries its own relaxed CSP: `style-src` additionally
+    /// admits inline styles (craft.js injects runtime styles), while scripts
+    /// stay `'self'`, no directive allows eval, and every other hosted page
+    /// keeps the strict [`CSP`].
+    #[tokio::test]
+    async fn serve_editor_relaxes_style_src_only() {
+        let mut res = Response::new();
+        serve_editor(&Request::new(), &mut res).await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        let h = res.headers();
+        let csp = h
+            .get("content-security-policy")
+            .expect("CSP")
+            .to_str()
+            .expect("ascii");
+        // The one deliberate relaxation: styles may be inline.
+        assert!(
+            csp.contains("style-src 'self' 'unsafe-inline'"),
+            "editor CSP must relax style-src: {csp}"
+        );
+        // Scripts stay strict; no eval anywhere.
+        assert!(
+            csp.contains("script-src 'self'"),
+            "editor CSP script-src: {csp}"
+        );
+        assert!(!csp.contains("unsafe-eval"), "editor CSP must not allow eval");
+        // Every non-style directive is identical to the hosted-page CSP.
+        for directive in [
+            "default-src 'self'",
+            "img-src 'self' data:",
+            "connect-src 'self'",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(csp.contains(directive), "editor CSP lacks {directive}");
+        }
+        // The common security headers are still present.
+        assert_eq!(
+            h.get("x-content-type-options")
+                .expect("nosniff")
+                .to_str()
+                .expect("ascii"),
+            "nosniff"
+        );
     }
 
     /// HTML entry pages carry `Cache-Control: no-cache` (on the 200 body and
