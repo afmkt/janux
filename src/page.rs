@@ -283,10 +283,10 @@ pub async fn page_css(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     // A missing/empty name, no ServerState, no tenant, or no stored branding all
     // degrade to the shipped defaults — a page with no branding still gets a
     // valid stylesheet.
-    let name = req.query::<String>("name").filter(|s| !s.is_empty()).map(String::from);
+    let name = req.query::<String>("name").filter(|s| !s.is_empty());
     let branding = match name {
         Some(name) => match depot.get_typed::<crate::server::ServerState>() {
-            Ok(state) => load_envelope(&state, req, &name).await.and_then(|env| env.branding),
+            Ok(state) => load_envelope(state, req, &name).await.and_then(|env| env.branding),
             // No ServerState (a misconfigured server, not a tenant issue): the
             // page still gets a valid stylesheet — the components.css defaults.
             Err(_) => None,
