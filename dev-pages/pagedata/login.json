@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "catalog": "1",
+  "page": {
+    "root": "root",
+    "components": [
+      {
+        "id": "root",
+        "component": "Stack",
+        "gap": "md",
+        "children": ["heading", "subtitle", "login-form"]
+      },
+      {
+        "id": "heading",
+        "component": "Heading",
+        "text": "Sign in",
+        "level": 2
+      },
+      {
+        "id": "subtitle",
+        "component": "Text",
+        "text": "Sign in or create an account — same flow."
+      },
+      {
+        "id": "login-form",
+        "component": "janux-login-form",
+        "submitLabel": "Sign in"
+      }
+    ]
+  }
+}

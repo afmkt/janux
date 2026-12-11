@@ -14,6 +14,10 @@ janux.toml
 __pycache__/
 *.pyc
 
+# JS tooling (pages-kit, editor, frontend build artifacts)
+node_modules/
+dist/
+
 # ── examples/ is fully tracked ────────────────────────────────────────────────
 # The demo fixtures (compose, Caddy, the working janux.toml, templates) are
 # committed. The per-run/secret patterns above (notably `janux.toml`) must not
