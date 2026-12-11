@@ -99,6 +99,9 @@ mod seed;
 #[path = "../domain.rs"]
 mod domain;
 
+#[path = "../page.rs"]
+mod page;
+
 #[path = "../pages.rs"]
 mod pages;
 

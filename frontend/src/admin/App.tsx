@@ -16,6 +16,7 @@ import { useMediaQuery } from '@mantine/hooks'
 import '@mantine/core/styles.css'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession } from '../shared/session'
+import { linkBrandingCss } from '../shared/page/branding-link'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
 import { useWhoami, type SessionMe } from './common'
 import { WhoamiProvider } from './whoami'
@@ -444,6 +445,9 @@ function RedirectToLogin() {
 }
 
 function App() {
+  // M8 (§8): the per-tenant branding as a CSP-safe external stylesheet, layered
+  // after the static theme.css so the tenant's accent wins the cascade.
+  useEffect(() => linkBrandingCss('admin'), [])
   return (
     <ThemeProvider>
       {authed ? (

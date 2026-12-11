@@ -1,0 +1,77 @@
+/*
+ * Static styles for the page-builder component library (docs/page-builder.md §3
+ * artifact 1). Shipped in the hashed CSS bundle so the registry renders CSP-safe:
+ * the hosted pages carry `style-src 'self'` with no `unsafe-inline`, which blocks
+ * runtime <style> injection AND inline `style` attributes — so every primitive is
+ * a class, never an inline style (§2). The editor's canvas runs under a relaxed
+ * `style-src 'self' 'unsafe-inline'`, but the primitives use classes here so the
+ * canvas renders identically to production (§6 dependency 1: "editor preview ==
+ * what end users get").
+ *
+ * Branding (color / logo / font / radius) rides the :root CSS variables below;
+ * a per-tenant stylesheet (a later milestone) overrides just these. The defaults
+ * track the shared Mantine theme (theme.css) so the two stay in sync.
+ */
+:root {
+  --janux-primary: var(--mantine-primary-color-filled, #a733aa);
+  --janux-font: var(--mantine-font-family, system-ui, sans-serif);
+  --janux-radius: 8px;
+}
+
+/* ── Presentational primitives ────────────────────────────────────────── */
+
+.jx-stack {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--janux-font);
+}
+/* Gap / align are bounded preset classes: a CSP-safe stand-in for a per-instance
+   inline value the strict CSP forbids. The editor (M5) offers these presets. */
+.jx-gap-4 { gap: 4px; }
+.jx-gap-8 { gap: 8px; }
+.jx-gap-16 { gap: 16px; }
+.jx-gap-24 { gap: 24px; }
+.jx-align-stretch { align-items: stretch; }
+.jx-align-center { align-items: center; }
+.jx-align-start { align-items: flex-start; }
+
+.jx-card {
+  border: 1px solid #d0d0d0;
+  border-radius: var(--janux-radius);
+  padding: 16px;
+  font-family: var(--janux-font);
+}
+
+.jx-h1 { font-size: 2em; font-weight: 700; margin: 0; font-family: var(--janux-font); }
+.jx-h2 { font-size: 1.5em; font-weight: 700; margin: 0; font-family: var(--janux-font); }
+.jx-h3 { font-size: 1.17em; font-weight: 700; margin: 0; font-family: var(--janux-font); }
+
+.jx-text { margin: 0; font-family: var(--janux-font); }
+
+.jx-button {
+  background: var(--janux-primary);
+  color: #fff;
+  border: none;
+  border-radius: var(--janux-radius);
+  padding: 8px 16px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.jx-logo { max-width: 100%; height: auto; }
+
+.jx-spacer-4 { height: 4px; }
+.jx-spacer-8 { height: 8px; }
+.jx-spacer-16 { height: 16px; }
+.jx-spacer-24 { height: 24px; }
+.jx-spacer-32 { height: 32px; }
+
+/* Renderer fallback box (placeholder.tsx): shown where a node can't render. */
+.jx-missing {
+  border: 1px dashed #c0392b;
+  color: #c0392b;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+}

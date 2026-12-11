@@ -19,6 +19,7 @@ mod oidc;
 mod oidc_ext;
 mod ops;
 mod otp;
+mod page;
 mod pages;
 mod passkey;
 mod policy;

@@ -388,6 +388,81 @@ export type OpenapiOtpReqRequest = {
     name: string;
 };
 
+/**
+ * The per-tenant branding tokens (docs/page-builder.md §3, §8) — the visual
+ * knobs that make a page read as the tenant's product instead of a framework
+ * default. Carried *inside* the stored page envelope (§3: "branding tokens are
+ * one of the things the page JSON carries"), so composition + branding are one
+ * artifact. Delivered to the client as a CSP-safe, server-rendered per-tenant
+ * stylesheet ([`page_css`]) — never a runtime `<style>` (the hosted CSP blocks
+ * it, §2), which is what replaces the global static `theme.css`'s branding role.
+ *
+ * Field names are camelCase to mirror the frontend `Branding` contract
+ * (frontend/src/shared/page/branding.ts), which the composed SPA links.
+ */
+export type OpenapiPageBranding = {
+    /**
+     * Font stack. → `--janux-font`.
+     */
+    font?: string | null;
+    /**
+     * Default logo image URL — the Logo primitive's default `src`.
+     */
+    logo?: string | null;
+    /**
+     * Accent color — any CSS color value. → `--janux-primary` + the Mantine
+     * primary the existing console reads.
+     */
+    primaryColor?: string | null;
+    /**
+     * Corner radius in px. → `--janux-radius`.
+     */
+    radius?: number | null;
+};
+
+/**
+ * The versioned page envelope the editor emits and the renderer consumes (§5):
+ * `{"schema": 1, "page": {...}}`, so the inner shape can change later without a
+ * key change — the renderer validates `schema` first and falls back on a mismatch.
+ */
+export type OpenapiPagePageEnvelope = {
+    branding?: (null | OpenapiPageBranding) & unknown;
+    page: OpenapiPagePageNode;
+    schema: number;
+};
+
+/**
+ * One node in a page tree: `type` names a library component, `props` are its
+ * tokens, `children` nest. Mirrors the frontend `PageNode` (schema.ts) — the
+ * shared data contract the editor emits and the renderer consumes.
+ */
+export type OpenapiPagePageNode = {
+    /**
+     * Nested nodes. A leaf omits it.
+     */
+    children?: Array<OpenapiPagePageNode> | null;
+    /**
+     * The component's tokens. Absent in the source means "no props"; an empty
+     * object is carried verbatim (the editor writes `{}` for prop-less nodes).
+     */
+    props?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * The registry key the renderer resolves. `type` is a Rust keyword, so the
+     * field is named `kind` and serialized as `"type"`.
+     */
+    type: string;
+};
+
+/**
+ * The POST body for saving a page: which page (`name`) and its envelope.
+ */
+export type OpenapiPageSavePage = {
+    envelope: OpenapiPagePageEnvelope;
+    name: string;
+};
+
 export type OpenapiPasskeyPasskeyRequest = string;
 
 /**
@@ -739,6 +814,11 @@ export type OpenapiUtilsApiResponse_openapiApikeyApiKeyData_ = {
 
 export type OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_ = {
     data: OpenapiOidcExtOidcTenantConfig;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiPagePageEnvelope_ = {
+    data: OpenapiPagePageEnvelope;
     ok: boolean;
 };
 
@@ -1758,6 +1838,65 @@ export type OpenapiOidcExtSetOidcConfigResponses = {
 };
 
 export type OpenapiOidcExtSetOidcConfigResponse = OpenapiOidcExtSetOidcConfigResponses[keyof OpenapiOidcExtSetOidcConfigResponses];
+
+export type OpenapiPageGetPageData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Page name, e.g. login
+         */
+        name: string;
+    };
+    url: '/api/v1/admin/page/get';
+};
+
+export type OpenapiPageGetPageErrors = {
+    /**
+     * No page stored, or a stale schema
+     */
+    404: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiPageGetPageError = OpenapiPageGetPageErrors[keyof OpenapiPageGetPageErrors];
+
+export type OpenapiPageGetPageResponses = {
+    /**
+     * The stored page envelope
+     */
+    200: OpenapiUtilsApiResponse_openapiPagePageEnvelope_;
+};
+
+export type OpenapiPageGetPageResponse = OpenapiPageGetPageResponses[keyof OpenapiPageGetPageResponses];
+
+export type OpenapiPageSavePageData = {
+    body: OpenapiPageSavePage;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/page/save';
+};
+
+export type OpenapiPageSavePageErrors = {
+    /**
+     * No tenant for this domain
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Invalid or stale-schema page JSON
+     */
+    422: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiPageSavePageError = OpenapiPageSavePageErrors[keyof OpenapiPageSavePageErrors];
+
+export type OpenapiPageSavePageResponses = {
+    /**
+     * Page saved
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiPageSavePageResponse = OpenapiPageSavePageResponses[keyof OpenapiPageSavePageResponses];
 
 export type OpenapiPasskeyDeactivateData = {
     body: OpenapiPasskeyRemovePasskeyRequest;

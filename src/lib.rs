@@ -62,6 +62,8 @@ pub mod cors;
 pub mod ops;
 #[path = "otp.rs"]
 pub mod otp;
+#[path = "page.rs"]
+pub mod page;
 #[path = "pages.rs"]
 pub mod pages;
 #[path = "passkey.rs"]

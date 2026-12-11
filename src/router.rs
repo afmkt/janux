@@ -61,6 +61,18 @@ async fn admin_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     serve_page(req, depot, res, "admin.html").await;
 }
 
+// M8 "sit-alongside" mount (docs/page-builder.md §6): a composed page route that
+// serves the page-builder renderer SPA (`composed.html`) for a parallel URL the
+// operator can compare head-to-head against the hand-written page it mirrors
+// (`/login1` ↔ `/login`, `/admin1` ↔ `/admin`). The renderer derives the page
+// name from its own path, fetches the tenant's stored JSON (the public
+// `/page/get`), and renders it through the shared library — falling back to the
+// bundled template on any missing/malformed JSON (§6 dependency 2).
+#[handler]
+async fn composed_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    serve_page(req, depot, res, "composed.html").await;
+}
+
 #[handler]
 async fn editor_page(req: &mut Request, res: &mut Response) {
     crate::pages::serve_editor(req, res).await;
@@ -83,6 +95,10 @@ pub fn pages() -> Router {
         .push(Router::with_path("consent").get(consent_page))
         .push(Router::with_path("device-login").get(device_login_page))
         .push(Router::with_path("admin").get(admin_page))
+        // M8: the composed-page mounts sit alongside the hand-written pages they
+        // mirror, so an operator compares both head-to-head.
+        .push(Router::with_path("login1").get(composed_page))
+        .push(Router::with_path("admin1").get(composed_page))
         .push(Router::with_path("editor").get(editor_page))
 }
 
@@ -663,6 +679,21 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::oidc_ext::set_oidc_config),
                 )
+                // page builder (M7) — per-domain page JSON in the tenant Config
+                // store (`pagedata.<domain>.<name>`, docs/page-builder.md §5).
+                // Admin self-service; `save` is audited. `get` is not mutated,
+                // so it carries no audit hoop.
+                .push(
+                    Router::with_path("page/get")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::page::get_page),
+                )
+                .push(
+                    Router::with_path("page/save")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::page::save_page),
+                )
                 // observability (process-global telemetry, admin-gated)
                 .push(
                     Router::with_path("metrics")
@@ -695,6 +726,17 @@ pub fn public_routes(disable_rate_limits: bool) -> Router {
         .hoop(crate::ops::metrics_hoop)
         .push(Router::with_path(".well-known/openid-configuration").get(crate::oidc::well_known))
         .push(Router::with_path(".well-known/jwks.json").get(crate::key::jwks_endpoint))
+        // ── Page-builder render surface (M8) — public, domain-scoped ────────
+        // The composed page SPA (/login1, /admin1) fetches the tenant's stored
+        // page JSON + per-tenant branding CSS here. Public: /login is
+        // unauthenticated and the JSON is layout+branding (non-secret), so a
+        // public read is no worse than serving the HTML itself. The editor's
+        // authenticated round-trip stays on the admin-gated /api/v1/admin/page/*
+        // (the write is the privilege boundary, §5). Exempt from the per-IP
+        // limiter like the discovery docs: cheap, cacheable GETs the SPA fetches
+        // on every page load.
+        .push(Router::with_path("page/get").get(crate::page::public_get_page))
+        .push(Router::with_path("page/css").get(crate::page::page_css))
         .push(
             Router::new()
                 .hoop(limiter)
