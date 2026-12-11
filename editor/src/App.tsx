@@ -12,7 +12,7 @@ import {
   type PageDocument,
   type PropSchemaT,
   type ValidationIssue,
-} from "@janux/pages-kit";
+} from "../pages-kit/src/index";
 import {
   FileModeFS,
   isValidPageName,

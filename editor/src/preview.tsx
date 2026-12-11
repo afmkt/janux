@@ -1,4 +1,4 @@
-import type { ComponentSpec, PageDocument } from "@janux/pages-kit";
+import type { ComponentSpec, PageDocument } from "../pages-kit/src/index";
 import type { ReactNode } from "react";
 
 const GAP_PX: Record<string, number> = { sm: 8, md: 16, lg: 24 };
