@@ -30,6 +30,14 @@
 # also moves ecdsa to 0.17.1 and elliptic-curve to 0.14.3, clearing the
 # yanked warnings on ecdsa 0.17.0 / p521 0.14.0).
 #
+# Also fixed in place (2026-12-11 batch): lettre >=0.11.26
+# (RUSTSEC-2026-0665..-0669: FileTransport path traversal, quadratic line-ending
+# conversion DoS, predictable MIME boundaries on wasm32-unknown-unknown, CR/LF
+# custom-header-name injection, and SMTP command-argument line-break injection),
+# plus the yanked-lockfile bumps serde/serde_core/serde_derive 1.0.229 -> 1.0.230
+# and pin-project-lite 0.2.17 -> 0.2.19 (their 1.0.229 / 0.2.17 releases were
+# yanked on the index).
+#
 # Three advisories remain as *allowed* cargo-audit warnings (they do not fail CI
 # and are unfixable in place): lru 0.16.4 (RUSTSEC-2026-0253, a panic-unsafety
 # use-after-free in LruCache::pop, pinned by tantivy 0.26.2 on the turso path —
