@@ -65,15 +65,6 @@ ignore = [
    # it "no fix available." Reached transitively via certon (ACME) +
    # openidconnect token crypto.
     "RUSTSEC-2023-0071",
-    # ── hickory-proto 0.25.2 ──────────────────────────────────────────────
-   # DNS protocol crate reached only via certon -> hickory-resolver (DNS for
-   # ACME challenge validation).
-   # 2026-0118: no fixed version exists in the stack certon/salvo-acme can use.
-   # 2026-0119: O(n^2) fix only in hickory-proto >=0.26, blocked by the
-   #         certon 0.1 -> hickory-resolver 0.25 pin chain.
-   # Hostile-DNS DoS is not reachable through our trusted ACME resolver path.
-    "RUSTSEC-2026-0118",
-    "RUSTSEC-2026-0119",
    #
    # ── postgres-protocol 0.6.11 / tokio-postgres 0.7.17 ─────────────────
    # Fixed in postgres-protocol >=0.6.12 / tokio-postgres >=0.7.18, but those
