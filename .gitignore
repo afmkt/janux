@@ -19,4 +19,4 @@ __pycache__/
 # committed. The per-run/secret patterns above (notably `janux.toml`) must not
 # swallow them — only the root janux.toml stays ignored.
 !examples/
-!examples/**
+!examples/**.stale-data-backup/

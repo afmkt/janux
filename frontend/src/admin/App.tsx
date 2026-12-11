@@ -16,7 +16,6 @@ import { useMediaQuery } from '@mantine/hooks'
 import '@mantine/core/styles.css'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession } from '../shared/session'
-import { linkBrandingCss } from '../shared/page/branding-link'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
 import { useWhoami, type SessionMe } from './common'
 import { WhoamiProvider } from './whoami'
@@ -59,14 +58,9 @@ type Section =
   | 'account'
 
 interface NavEntry {
+  section: Section
   label: string
   group: string
-  /** Internal section this entry activates. Absent for external-link entries. */
-  section?: Section
-  /** When present, the entry navigates to this separate route (full-page)
-   *  instead of activating a section — the page-builder editor lives on its
-   *  own route with its own CSP, so it is a link, not a section. */
-  href?: string
 }
 
 const NAV: NavEntry[] = [
@@ -80,7 +74,6 @@ const NAV: NavEntry[] = [
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
   { section: 'account', label: 'My account', group: 'Account' },
-  { label: 'Page builder', group: 'Setup', href: '/editor' },
 ]
 
 const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
@@ -197,13 +190,10 @@ function Sidebar({
               <Stack gap="xs" pt="xs">
                 {items.map((item) => (
                   <Button
-                    key={item.href ?? item.section ?? item.label}
+                    key={item.section}
                     fullWidth
                     variant={section === item.section ? 'filled' : 'subtle'}
-                    onClick={() => {
-                      if (item.href) window.location.assign(item.href)
-                      else if (item.section) onNavigate(item.section)
-                    }}
+                    onClick={() => onNavigate(item.section)}
                   >
                     {item.label}
                   </Button>
@@ -445,9 +435,6 @@ function RedirectToLogin() {
 }
 
 function App() {
-  // M8 (§8): the per-tenant branding as a CSP-safe external stylesheet, layered
-  // after the static theme.css so the tenant's accent wins the cascade.
-  useEffect(() => linkBrandingCss('admin'), [])
   return (
     <ThemeProvider>
       {authed ? (
