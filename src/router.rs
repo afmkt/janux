@@ -42,6 +42,11 @@ async fn static_asset(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 }
 
 #[handler]
+async fn editor_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    serve_page(req, depot, res, "editor.html").await;
+}
+
+#[handler]
 async fn login_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     serve_page(req, depot, res, "login.html").await;
 }
@@ -73,6 +78,7 @@ fn root_redirect(res: &mut Response) {
 pub fn pages() -> Router {
     Router::new()
         .push(Router::new().get(root_redirect))
+        .push(Router::with_path("editor").get(editor_page))
         .push(Router::with_path("login").get(login_page))
         .push(Router::with_path("signup").get(login_page))
         .push(Router::with_path("consent").get(consent_page))
@@ -298,7 +304,7 @@ pub fn api(disable_rate_limits: bool) -> Router {
                             Router::with_path("totp/verify")
                                 .hoop(crate::audit::audit)
                                 .post(crate::totp::verify),
-                        )
+                        ),
                 ),
         )
         .push(

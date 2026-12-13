@@ -18,6 +18,7 @@ export default defineConfig({
         consent: resolve(__dirname, 'consent.html'),
         device: resolve(__dirname, 'device.html'),
         admin: resolve(__dirname, 'admin.html'),
+        editor: resolve(__dirname, 'editor.html'),
       },
     },
   },
