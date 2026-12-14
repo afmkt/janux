@@ -10,10 +10,6 @@
 # + Secure, so the browser only re-sends it to the SAME host that set it --
 # which is the one Caddy forwards both /login and /app to.
 #
-# Network: a fixed bridge subnet (172.28.0.0/16) lets trusted_proxies pin
-# Caddy's source IP so janux honors X-Forwarded-* without a "proxy IP not
-# trusted" boot warning (G-149).
-#
 # TLS: the Secure cookie needs https, and Caddy auto-redirects localhost
 # http->https. TLS is a per-site `tls internal` directive in the Caddyfile
 # (caddy's local CA). NOTE: this caddy build ignores the CADDY_TLS env var and
@@ -120,15 +116,9 @@ services:
     networks:
       - default
 
-# 172.28.0.0/16 so config/janux.toml's trusted_proxies pin Caddy's bridge source (also
-# avoids the G-149 boot warning).
 networks:
   default:
     driver: bridge
-    ipam:
-      driver: default
-      config:
-        - subnet: 172.28.0.0/16
 
 # Named volumes are per-project (name: janux) so they don't collide with other
 # docker compose projects on the same host.

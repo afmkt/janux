@@ -1570,7 +1570,7 @@ mod tests {
             // fixture user must already own her credential.
             tenant.mobile_create("alice", MOBILE).await.expect("mobile");
         }
-        let state = crate::server::ServerState::create_with(storage, false, &[], false)
+        let state = crate::server::ServerState::create_with(storage, false, false)
             .await
             .expect("server state");
         (state, tmp)
@@ -2287,7 +2287,7 @@ mod tests {
                     .expect("config");
             }
         }
-        let state = crate::server::ServerState::create_with(storage, false, &[], false)
+        let state = crate::server::ServerState::create_with(storage, false, false)
             .await
             .expect("server state");
         (state, tmp)

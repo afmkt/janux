@@ -1183,7 +1183,7 @@ mod tests {
                 .expect("signing key");
             tenant.user_create("alice").await.expect("user");
         }
-        let state = crate::server::ServerState::create_with(storage, false, &[], false)
+        let state = crate::server::ServerState::create_with(storage, false, false)
             .await
             .expect("server state");
         (state, tmp)

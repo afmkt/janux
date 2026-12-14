@@ -479,8 +479,8 @@ mod tests {
             let storage = crate::db::Storage::init(tmp.path())
                 .await
                 .expect("storage init");
-            // trust forwarded headers, no proxy allow-list (trust all), toggle flag
-            let state = crate::server::ServerState::create_with(storage, true, &[], wants)
+            // trust forwarded headers, toggle flag
+            let state = crate::server::ServerState::create_with(storage, true, wants)
                 .await
                 .expect("state");
             let _ = tmp; // keep the data dir alive for the test's duration

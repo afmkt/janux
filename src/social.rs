@@ -2428,7 +2428,7 @@ mod tests {
                 .await
                 .expect("provider");
         }
-        let state = crate::server::ServerState::create_with(storage, false, &[], false)
+        let state = crate::server::ServerState::create_with(storage, false, false)
             .await
             .expect("server state");
         (state, tmp)

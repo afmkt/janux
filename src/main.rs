@@ -172,31 +172,6 @@ async fn main() {
         }
     }
 
-    // G-149: trusting X-Forwarded-* hands tenant resolution and every
-    // per-IP limiter to whoever can set those headers. Restricting header
-    // supply to a `trusted_proxies` allow-list is what makes `true` safe on
-    // a directly reachable port; say so loudly, flag the (spoofable) case
-    // where the list is empty.
-    if server_config.trust_forwarded_headers {
-        if server_config.trusted_proxies.is_empty() {
-            tracing::warn!(
-                "trust_forwarded_headers is on with NO trusted_proxies allow-list: every \
-                   network peer may forge X-Forwarded-Host/Uri/Method/For to pick the tenant/ \
-                   issuer context and bypass the per-IP rate limiters, so a directly reachable \
-                   server can be tenant-spoofed and limiter-bypassed — set trusted_proxies to \
-                   your reverse-proxy address(es) to restrict header authority (G-149)."
-            );
-        } else {
-            let n = server_config.trusted_proxies.len();
-            tracing::warn!(
-                "trust_forwarded_headers is on, restricted to {n} trusted proxy peer(s) \
-                       (G-149): only requests from a listed IP/CIDR may supply X-Forwarded-* for \
-                       tenant selection and per-IP rate limiting; other sources fall back to the \
-                       raw connection."
-            );
-        }
-    }
-
     // G-150: the example key is public knowledge — accepting it silently
     // would mean at-rest encryption protects nothing.
     if server_config.encryption_key.as_deref()
@@ -314,7 +289,6 @@ async fn main() {
     let state = ServerState::create_with(
         db,
         server_config.trust_forwarded_headers,
-        &server_config.trusted_proxies,
         server_config.forward_auth_redirect,
     )
     .await

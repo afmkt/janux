@@ -23,8 +23,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO_ROOT / "examples"
 
-SINGLE_SUBNET = "172.28.0.0/16"
-
 
 def die(msg: str, code: int = 1) -> None:
     print(f"error: {msg}", file=sys.stderr)
@@ -67,7 +65,6 @@ def load_answers(args: argparse.Namespace) -> dict:
         die("tls must be internal or acme")
 
     backend = pick("backend", args.backend, "app:80")
-    trusted = pick("trusted_proxies", args.trusted_proxies, SINGLE_SUBNET)
     image = pick("image", args.image, "ghcr.io/afmkt/janux:latest")
     resend_key = pick("resend_key", args.resend_key)
     resend_from = pick("resend_from", args.resend_from, f"no-reply@{domain}")
@@ -88,7 +85,6 @@ def load_answers(args: argparse.Namespace) -> dict:
         "admin_email": admin_email,
         "tls": tls,
         "backend": backend,
-        "trusted_proxies": trusted,
         "image": image,
         "resend_key": resend_key,
         "resend_from": resend_from,
@@ -155,7 +151,6 @@ verify_url = \"{a['verify_url']}\"
 data_dir = \"./data\"
 encryption_key = \"{a['encryption_key']}\"
 trust_forwarded_headers = true
-trusted_proxies = [\"{a['trusted_proxies']}\"]
 forward_auth_redirect = true
 
 [bind]
@@ -276,7 +271,6 @@ def main() -> None:
     ap.add_argument("--admin-email", default=None)
     ap.add_argument("--tls", choices=("internal", "acme"))
     ap.add_argument("--backend", default=None)
-    ap.add_argument("--trusted-proxies", default=None)
     ap.add_argument("--image", default=None)
     ap.add_argument("--resend-key", default=None)
     ap.add_argument("--resend-from", default=None)

@@ -809,7 +809,7 @@ mod tests {
             router: dashmap::DashMap::new(),
             topology: tokio::sync::Mutex::new(()),
         };
-        crate::server::ServerState::create_with(storage, false, &[], false)
+        crate::server::ServerState::create_with(storage, false, false)
             .await
             .expect("server state")
     }
