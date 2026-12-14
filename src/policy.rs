@@ -6,10 +6,10 @@ use crate::db::PolicyCache;
 use crate::db::Tenant;
 use crate::domain::Domain;
 use crate::role::Role;
+use crate::tenant::TenantRecord;
 use anyhow::Result;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
-
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -168,12 +168,14 @@ impl PolicyDTO {
 ///
 /// See [`Policy::can_access`] for concrete evaluation examples.
 #[derive(Debug, toasty::Model, Clone)]
-#[unique(resource, domain_id, role_id, action)]
+#[unique(tenant_id, resource, domain_id, role_id, action)]
 pub struct Policy {
     #[key]
     #[auto]
     pub id: uuid::Uuid,
 
+    #[index]
+    pub tenant_id: String,
     /// Tenant-scoped domain this policy applies to. Must equal the request's
     /// `Host` header (and the JWT issuer domain) for the policy to match.
     #[index]
@@ -212,6 +214,9 @@ pub struct Policy {
 
     #[belongs_to(key = role_id, references = id)]
     pub role: Deferred<Role>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 /// Outcome of evaluating a single applicable policy via [`Policy::can_access`].

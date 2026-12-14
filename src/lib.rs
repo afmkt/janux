@@ -5,7 +5,6 @@
 //
 // The binary targets (src/main.rs, src/bin/) still work — main.rs imports
 // through the library just like before.
-
 #[path = "cache.rs"]
 pub mod cache;
 #[path = "crypto.rs"]
@@ -40,6 +39,8 @@ pub mod role;
 pub mod seed;
 #[path = "social.rs"]
 pub mod social;
+#[path = "tenant.rs"]
+pub mod tenant;
 #[path = "utils.rs"]
 pub mod utils;
 

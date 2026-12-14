@@ -1,11 +1,15 @@
 use crate::db::Tenant;
+use crate::tenant::TenantRecord;
 use crate::utils::{ApiProblem, ApiResponse};
 use anyhow::Result;
 use salvo::oapi::ToSchema;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
+use toasty::Deferred;
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Config {
+    #[key]
+    pub tenant_id: String,
     #[key]
     pub id: String,
 
@@ -15,6 +19,9 @@ pub struct Config {
     pub created_at: jiff::Timestamp,
     #[auto]
     pub updated_at: jiff::Timestamp,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 impl Tenant {
@@ -24,7 +31,7 @@ impl Tenant {
             return Err(anyhow::anyhow!("Failed to serialize config data to JSON"));
         }
         let json = jsonx.unwrap();
-        match Config::get_by_id(&mut self.database, name).await {
+        match Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name).await {
             Ok(mut record) => {
                 record
                     .update()
@@ -46,7 +53,7 @@ impl Tenant {
 
     /// Get a config entry by type and name.
     pub async fn config_get(&mut self, name: &str) -> Option<serde_json::Value> {
-        Config::get_by_id(&mut self.database, name)
+        Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name)
             .await
             .ok()
             .and_then(|r| serde_json::from_str(&r.value).ok())
@@ -56,10 +63,13 @@ impl Tenant {
     /// error — declarative seeding (e.g. `pages_dir` removed from the seed
     /// config) must succeed on tenants that never carried the key.
     pub async fn config_delete(&mut self, name: &str) -> Result<()> {
-        if Config::get_by_id(&mut self.database, name).await.is_err() {
+        if Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name)
+            .await
+            .is_err()
+        {
             return Ok(());
         }
-        Config::delete_by_id(&mut self.database, name)
+        Config::delete_by_tenant_id_and_id(&mut self.database, &self.name, name)
             .await
             .map(|_| ())
             .map_err(Into::into)
@@ -385,10 +395,10 @@ impl ZonemailDTO {
         let verify_url = tenant.config_get(ZONEMAIL_VERIFY_URL).await?;
         // Optional bearer — a send-capable credential, encrypted at rest like
         // the Resend key, with the legacy fallback for pre-encryption values.
-        let api_token = tenant.config_get(ZONEMAIL_API_TOKEN).await.and_then(|v| {
-            v.as_str()
-                .map(crate::crypto::decrypt_secret_or_legacy)
-        });
+        let api_token = tenant
+            .config_get(ZONEMAIL_API_TOKEN)
+            .await
+            .and_then(|v| v.as_str().map(crate::crypto::decrypt_secret_or_legacy));
         Some(Self {
             base_url: base_url.as_str()?.to_string(),
             from: from.as_str()?.to_string(),
@@ -482,10 +492,10 @@ impl SmtpRelayDTO {
             .await
             .and_then(|v| v.as_str().map(str::to_string));
         // Send-capable credential, encrypted at rest with the legacy fallback.
-        let password = tenant.config_get(SMTP_PASSWORD).await.and_then(|v| {
-            v.as_str()
-                .map(crate::crypto::decrypt_secret_or_legacy)
-        });
+        let password = tenant
+            .config_get(SMTP_PASSWORD)
+            .await
+            .and_then(|v| v.as_str().map(crate::crypto::decrypt_secret_or_legacy));
         let tls = match tenant.config_get(SMTP_TLS).await {
             Some(v) => v.as_str().and_then(SmtpTls::parse).unwrap_or_default(),
             None => SmtpTls::default(),
@@ -642,7 +652,9 @@ impl SocialDTO {
                     &p.client_secret,
                     &p.issuer_url,
                     &p.redirect_uri,
-                    p.scopes.clone().unwrap_or_else(crate::social::default_scopes),
+                    p.scopes
+                        .clone()
+                        .unwrap_or_else(crate::social::default_scopes),
                     p.oauth2
                         .clone()
                         .map(|c| serde_json::to_string(&c).unwrap_or_default())

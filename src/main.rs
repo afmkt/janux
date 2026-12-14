@@ -28,6 +28,7 @@ mod scim;
 mod seed;
 mod server;
 mod social;
+mod tenant;
 mod totp;
 mod user;
 mod utils;

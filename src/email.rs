@@ -9,6 +9,7 @@ use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 
 use crate::mailer::{MailCommon, Mailer, build_mailer};
+use crate::tenant::TenantRecord;
 use crate::utils::extract;
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
@@ -24,6 +25,8 @@ use url::Url;
 
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Email {
+    #[key]
+    pub tenant_id: String,
     #[key]
     pub id: String,
 
@@ -45,6 +48,9 @@ pub struct Email {
 
     #[belongs_to(key = user_id, references = id)]
     pub user: Deferred<User>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 /// Module-level cache for magic link login (token -> username).
@@ -158,7 +164,7 @@ impl Tenant {
         // so there is no syntax policing here.
         let email = email.trim().to_lowercase();
         let user = self.user(user_name).await?;
-        match Email::get_by_id(&mut self.database, &email).await {
+        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
             Ok(e) => {
                 if e.user_id != user.id {
                     Err(anyhow::anyhow!("Email already exist"))
@@ -190,8 +196,8 @@ impl Tenant {
         // G-105: fold so a mixed-case ceremony email converges the
         // canonically-stored row.
         let email = email.trim().to_lowercase();
-        match Email::get_by_id(&mut self.database, &email).await {
-            Ok(e) if !e.verified => Email::update_by_id(&email)
+        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
+            Ok(e) if !e.verified => Email::update_by_tenant_id_and_id(&self.name, &email)
                 .verified(true)
                 .exec(&mut self.database)
                 .await
@@ -212,13 +218,15 @@ impl Tenant {
         email: &str,
     ) -> Result<()> {
         let email = email.trim().to_lowercase(); // G-105
-        match Email::get_by_id(&mut self.database, &email).await {
-            Ok(e) if e.user_id == user_id && !e.verified => Email::update_by_id(&email)
-                .verified(true)
-                .exec(&mut self.database)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
+        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
+            Ok(e) if e.user_id == user_id && !e.verified => {
+                Email::update_by_tenant_id_and_id(&self.name, &email)
+                    .verified(true)
+                    .exec(&mut self.database)
+                    .await
+                    .map(|_| ())
+                    .map_err(Into::into)
+            }
             _ => Ok(()),
         }
     }
@@ -785,7 +793,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
     let Some(req_request) = extract::<RemoveSelfRequest>(req, None).await else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error("Invalid request")));
@@ -830,7 +840,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Failed to remove email address")));
+            res.render(Json(ApiProblem::validation_error(
+                "Failed to remove email address",
+            )));
         }
     }
 }
@@ -1005,8 +1017,9 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 crate::utils::render_admin_error(res, e);
                 return;
             }
-            if let Ok(page) =
-                tenant.emails_page(Some(target_name.as_str()), limit, offset).await
+            if let Ok(page) = tenant
+                .emails_page(Some(target_name.as_str()), limit, offset)
+                .await
             {
                 let owner = target.name.clone();
                 let page = page.map(|a| EmailEntry {
@@ -2827,9 +2840,11 @@ mod tests {
         session: impl salvo::Handler,
     ) -> Service {
         Service::new(
-            Router::new()
-                .hoop(salvo::affix_state::inject(state))
-                .push(Router::with_path("email/remove").hoop(session).post(remove_self)),
+            Router::new().hoop(salvo::affix_state::inject(state)).push(
+                Router::with_path("email/remove")
+                    .hoop(session)
+                    .post(remove_self),
+            ),
         )
     }
 

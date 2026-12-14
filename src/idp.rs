@@ -7,7 +7,6 @@ use rsa::rand_core::OsRng;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use toasty::*;
-
 /// OAuth2/OIDC Client registration — tenant-scoped
 /// Implements RFC 6749 §2 + §4.1.1 client management.
 #[derive(Debug, toasty::Model, Clone)]

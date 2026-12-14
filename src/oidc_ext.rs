@@ -23,9 +23,10 @@
 //! Extended client metadata (logout URIs, client name, provenance) lives
 //! in the tenant `Config` store, not the `OAuth2Client` table — see
 //! [`crate::idp::ClientMeta`] for why.
-
 use crate::db::Tenant;
 use crate::idp::ClientMeta;
+use crate::tenant::TenantRecord;
+
 use crate::utils::{ApiProblem, ApiResponse};
 use base64::Engine;
 use jiff::ToSpan;
@@ -33,6 +34,7 @@ use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+use toasty::Deferred;
 
 /// Back-Channel Logout 1.0 §2.4 — the `events` claim value marking a JWT
 /// as a logout token.
@@ -883,6 +885,8 @@ pub async fn backchannel_logout_targets(
 #[derive(Debug, toasty::Model, Clone)]
 pub struct BackchannelTask {
     #[key]
+    pub tenant_id: String,
+    #[key]
     pub id: String,
     /// Where to POST the logout token.
     pub uri: String,
@@ -899,6 +903,8 @@ pub struct BackchannelTask {
     pub next_attempt_at: jiff::Timestamp,
     #[auto]
     pub created_at: jiff::Timestamp,
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 /// Wakeup for the back-channel worker: queued deliveries are attempted
@@ -920,6 +926,7 @@ pub async fn queue_backchannel_deliveries(
     for (uri, client_id) in targets {
         if let Err(e) = toasty::create!(BackchannelTask {
             id: uuid::Uuid::now_v7().to_string(),
+            tenant_id: tenant.name.clone(),
             uri,
             issuer: issuer.to_string(),
             domain_id: domain.to_string(),
@@ -1011,9 +1018,13 @@ async fn deliver_backchannel_task(
         Err(_) => false,
     };
     if delivered {
-        BackchannelTask::delete_by_id(&mut tenant.database, task.id.as_str())
-            .await
-            .ok();
+        BackchannelTask::delete_by_tenant_id_and_id(
+            &mut tenant.database,
+            &tenant.name,
+            task.id.as_str(),
+        )
+        .await
+        .ok();
         tracing::info!(
             target: "auth::oidc",
             uri = %task.uri,
@@ -1025,9 +1036,13 @@ async fn deliver_backchannel_task(
     }
     let attempts = task.attempts + 1;
     if attempts >= BACKCHANNEL_MAX_ATTEMPTS {
-        BackchannelTask::delete_by_id(&mut tenant.database, task.id.as_str())
-            .await
-            .ok();
+        BackchannelTask::delete_by_tenant_id_and_id(
+            &mut tenant.database,
+            &tenant.name,
+            task.id.as_str(),
+        )
+        .await
+        .ok();
         tracing::warn!(
             target: "auth::oidc",
             uri = %task.uri,
@@ -1042,7 +1057,7 @@ async fn deliver_backchannel_task(
     // ~5 hours of coverage for an RP outage, bounded per attempt.
     let backoff_secs = (1i64 << attempts.min(6)) * 60;
     let next = now.checked_add(backoff_secs.seconds()).unwrap_or(now);
-    BackchannelTask::update_by_id(task.id.as_str())
+    BackchannelTask::update_by_tenant_id_and_id(&tenant.name, task.id.as_str())
         .attempts(attempts)
         .next_attempt_at(next)
         .exec(&mut tenant.database)
@@ -1463,11 +1478,13 @@ mod tests {
         let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("keygen");
         crate::key::Key {
             id: "test-key".to_string(),
+            tenant_id: "test-tenant".to_string(),
             public: kp.public_key_pem().into_bytes(),
             private: kp.serialize_pem().into_bytes(),
             domain_id: "example.com".to_string(),
             retired: false,
             domain: Default::default(),
+            tenant_record: Default::default(),
         }
     }
 
@@ -1808,13 +1825,14 @@ mod tests {
             let past = jiff::Timestamp::now()
                 .checked_sub(1.minutes())
                 .expect("past");
-            BackchannelTask::update_by_id(task_id.as_str())
+            BackchannelTask::update_by_tenant_id_and_id(&tenant.name, task_id.as_str())
                 .attempts(BACKCHANNEL_MAX_ATTEMPTS - 1)
                 .next_attempt_at(past)
                 .exec(&mut tenant.database)
                 .await
                 .expect("force due");
         }
+
         backchannel_pass(&storage).await;
         {
             let mut tenant = storage.tenant_by_id(tenant_name).expect("tenant");

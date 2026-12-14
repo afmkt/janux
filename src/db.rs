@@ -1307,7 +1307,7 @@ pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyR
                 Err(_) => (p.client_secret.clone(), true),
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
-            crate::social::SocialProvider::update_by_id(p.id.as_str())
+            crate::social::SocialProvider::update_by_id(&p.id)
                 .client_secret(ct)
                 .exec(&mut tenant.database)
                 .await?;
@@ -1719,11 +1719,13 @@ mod tests {
         let pem = kp.serialize_pem();
         let key = crate::key::Key {
             id: "legacy-key".to_string(),
+            tenant_id: "test-tenant".to_string(),
             public: kp.public_key_pem().into_bytes(),
             private: pem.clone().into_bytes(),
             domain_id: DOMAIN.to_string(),
             retired: false,
             domain: Default::default(),
+            tenant_record: Default::default(),
         };
         assert_eq!(
             key.private_pem().expect("legacy fallback"),
@@ -3673,7 +3675,10 @@ mod tests {
         assert_eq!(live.claims.data.typ.as_deref(), Some(API_KEY_TYP));
 
         // The page returns the owner's key, non-secret and not yet revoked.
-        let page = tenant.api_keys_page(alice.id, DOMAIN, 50, 0).await.expect("list");
+        let page = tenant
+            .api_keys_page(alice.id, DOMAIN, 50, 0)
+            .await
+            .expect("list");
         assert_eq!(page.items.len(), 1, "exactly one key recorded");
         assert_eq!(page.items[0].id, id);
         assert_eq!(page.items[0].label, "ci-bot");
@@ -3705,7 +3710,10 @@ mod tests {
         );
         // Idempotent: revoking again is a clean no-op success.
         assert!(
-            tenant.revoke_api_key(alice.id, id).await.expect("revoke again"),
+            tenant
+                .revoke_api_key(alice.id, id)
+                .await
+                .expect("revoke again"),
             "revoke is idempotent"
         );
         // Owner-scoped: a caller who does not own the key reaches no key, and
@@ -3744,10 +3752,7 @@ mod tests {
         {
             let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
             storage.new_tenant("legacy").await.expect("tenant");
-            storage
-                .add_domain(DOMAIN, "legacy")
-                .await
-                .expect("domain");
+            storage.add_domain(DOMAIN, "legacy").await.expect("domain");
             let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
             tenant.user_create("alice").await.expect("user");
         }

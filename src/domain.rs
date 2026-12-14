@@ -5,9 +5,10 @@ use crate::key::Key;
 
 use crate::policy::Policy;
 
+use crate::tenant::TenantRecord;
+
 use crate::totp::Totp;
 use crate::utils::Page;
-
 use anyhow::Result;
 use serde::Deserialize;
 use toasty::*;
@@ -96,6 +97,9 @@ pub struct Domain {
     #[key]
     pub id: String,
 
+    #[index]
+    pub tenant_id: String,
+
     // vec@([]) -> Forbid CORS
     // vec!(["tenant"]) -> Allow domains within the same tenant
     // vec!([...]) -> Explicit allow list
@@ -117,6 +121,9 @@ pub struct Domain {
 
     #[has_many]
     pub oauth2_clients: Deferred<Vec<OAuth2Client>>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 impl Tenant {

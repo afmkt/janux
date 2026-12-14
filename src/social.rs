@@ -5,6 +5,7 @@ use crate::crypto::{decrypt_secret, encrypt_secret};
 use crate::db::JwtVerify;
 use crate::db::Tenant;
 use crate::server::ServerState;
+
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 use toasty::*;
@@ -50,7 +51,7 @@ use openidconnect::core::{
     CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenResponse,
 };
 use openidconnect::{
-    AccessToken, AccessTokenHash, AuthenticationFlow, AuthUrl, Client, ClientId, ClientSecret,
+    AccessToken, AccessTokenHash, AuthUrl, AuthenticationFlow, Client, ClientId, ClientSecret,
     EmptyAdditionalClaims, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, JsonWebKeySet,
     Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, Scope,
     StandardErrorResponse, TokenResponse, TokenUrl,
@@ -124,8 +125,7 @@ pub struct LoginCodeEntry {
 
 pub struct OAuth2 {
     #[key]
-    #[index]
-    pub provider_id: String,
+    pub provider_id: uuid::Uuid,
     #[key]
     pub provider_user_id: String,
 
@@ -144,11 +144,17 @@ pub struct OAuth2 {
     pub user: Deferred<User>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, toasty::Model, ToSchema)]
-#[unique(client_id, issuer_url)]
+#[derive(Debug, Clone, toasty::Model, ToSchema, Serialize, Deserialize)]
+#[unique(tenant_id, client_id, issuer_url)]
 pub struct SocialProvider {
     #[key]
-    pub id: String,
+    #[auto]
+    pub id: uuid::Uuid,
+
+    pub name: String,
+    #[index]
+    pub tenant_id: String,
+
     pub client_id: String,
     pub client_secret: String,
     pub issuer_url: String,
@@ -295,7 +301,7 @@ pub struct ProviderEntry {
 impl From<&SocialProvider> for ProviderEntry {
     fn from(p: &SocialProvider) -> Self {
         ProviderEntry {
-            id: p.id.clone(),
+            id: p.id.to_string(),
             client_id: p.client_id.clone(),
             issuer_url: p.issuer_url.clone(),
             redirect_uri: p.redirect_uri.clone(),
@@ -402,7 +408,7 @@ impl Tenant {
     #[allow(clippy::too_many_arguments)]
     pub async fn provider_create(
         &mut self,
-        id: &str,
+        name: &str,
         client_id: &str,
         client_secret: &str,
         issuer_url: &str,
@@ -418,7 +424,7 @@ impl Tenant {
         let redirect_uri = self.validate_provider_redirect_uri(redirect_uri).await?;
         let encrypted = encrypt_secret(client_secret)?;
         toasty::create!(SocialProvider {
-            id,
+            name,
             client_id,
             client_secret: encrypted,
             issuer_url,
@@ -449,7 +455,15 @@ impl Tenant {
         scopes: Vec<String>,
         oauth2_config: String,
     ) -> Result<()> {
-        if SocialProvider::get_by_id(&mut self.database, id).await.is_ok() {
+        if SocialProvider::get_by_tenant_id_and_client_id_and_issuer_url(
+            &mut self.database,
+            &self.name,
+            client_id,
+            issuer_url,
+        )
+        .await
+        .is_ok()
+        {
             return Ok(());
         }
         self.provider_create(
@@ -470,10 +484,7 @@ impl Tenant {
     /// domains. A foreign host would let the IdP hand the auth code to someone
     /// else; an empty value means the provider predates the column and is not
     /// usable yet.
-    async fn validate_provider_redirect_uri(
-        &mut self,
-        redirect_uri: &str,
-    ) -> Result<String> {
+    async fn validate_provider_redirect_uri(&mut self, redirect_uri: &str) -> Result<String> {
         let trimmed = redirect_uri.trim();
         if trimmed.is_empty() {
             return Err(anyhow!("redirect_uri is required for social login"));
@@ -504,7 +515,7 @@ impl Tenant {
         Ok(trimmed.to_string())
     }
 
-    pub async fn provider_delete(&mut self, id: &str) -> Result<()> {
+    pub async fn provider_delete(&mut self, id: &uuid::Uuid) -> Result<()> {
         SocialProvider::delete_by_id(&mut self.database, id)
             .await
             .map_err(Into::into)
@@ -530,7 +541,7 @@ impl Tenant {
     /// logins.
     pub async fn oauth2_by_subject(
         &mut self,
-        provider_id: &str,
+        provider_id: &uuid::Uuid,
         provider_user_id: &str,
     ) -> Result<OAuth2> {
         let mut rows: Vec<OAuth2> = OAuth2::filter(
@@ -549,7 +560,7 @@ impl Tenant {
     pub async fn oauth2_create(
         &mut self,
         user_name: &str,
-        provider_id: String,
+        provider_id: &uuid::Uuid,
         provider_user_id: String,
     ) -> Result<OAuth2> {
         let user = self.user(user_name).await?;
@@ -566,7 +577,7 @@ impl Tenant {
     pub async fn oauth2_delete(
         &mut self,
         user_name: &str,
-        provider: &str,
+        provider: &uuid::Uuid,
         provider_user_id: &str,
     ) -> Result<()> {
         let user = self.user(user_name).await?;
@@ -589,7 +600,7 @@ impl Tenant {
     pub async fn oauth2_delete_by_provider(
         &mut self,
         user_name: &str,
-        provider: &str,
+        provider: &uuid::Uuid,
     ) -> Result<()> {
         let user = self.user(user_name).await?;
         OAuth2::filter(
@@ -688,7 +699,7 @@ fn refuse_marker(refuse: &SocialRefuse) -> &'static str {
 /// nameless dance never provisions an opaque UUID (Q2).
 pub async fn resolve_or_onboard_social(
     tenant: &mut Tenant,
-    provider_id: &str,
+    provider_id: &uuid::Uuid,
     subject: &str,
     email: Option<&str>,
     name: Option<&str>,
@@ -715,7 +726,10 @@ pub async fn resolve_or_onboard_social(
                 // only — an address owned by another user is never touched (M3).
                 Ok(binding) if binding.user_id == existing.id => {
                     if let Some(email) = email {
-                        tenant.email_mark_verified_for(existing.id, email).await.ok();
+                        tenant
+                            .email_mark_verified_for(existing.id, email)
+                            .await
+                            .ok();
                     }
                     Ok(ResolveResult::User(existing.name))
                 }
@@ -754,7 +768,7 @@ pub async fn resolve_or_onboard_social(
                 }
             }
             if let Err(e) = tenant
-                .oauth2_create(&uid, provider_id.to_string(), subject.to_string())
+                .oauth2_create(&uid, provider_id, subject.to_string())
                 .await
             {
                 if email_attached {
@@ -785,7 +799,7 @@ pub async fn resolve_or_onboard_social(
 pub async fn link_user_from_social(
     tenant: &mut Tenant,
     link_user: &str,
-    provider_id: &str,
+    provider_id: &uuid::Uuid,
     subject: &str,
     email: Option<&str>,
 ) -> Result<()> {
@@ -796,7 +810,7 @@ pub async fn link_user_from_social(
         Err(_) => {}
     }
     tenant
-        .oauth2_create(link_user, provider_id.to_string(), subject.to_string())
+        .oauth2_create(link_user, provider_id, subject.to_string())
         .await?;
     if let Some(email) = email {
         // Fails (and is skipped) when another user already owns the
@@ -811,7 +825,7 @@ pub async fn link_user_from_social(
 // ── 3. Client registry ─────────────────────────────────────────────────────
 
 pub struct SocialLoginRegistry {
-    entries: DashMap<String, SocialLoginEntry>,
+    entries: DashMap<uuid::Uuid, SocialLoginEntry>,
 }
 
 /// Build a registry from pre-fetched provider rows. Pure network work
@@ -899,7 +913,7 @@ impl SocialLoginRegistry {
     /// before redirecting — see [`SocialAuthSession`].
     pub fn authorization_url(
         &self,
-        provider_id: &str,
+        provider_id: &uuid::Uuid,
     ) -> Option<(String, PkceCodeVerifier, CsrfToken, Nonce)> {
         let entry = self.entries.get(provider_id)?;
 
@@ -976,7 +990,7 @@ impl SocialLoginRegistry {
     /// Call this method afer CSRF checking
     pub async fn exchange_code(
         &self,
-        provider_id: &str,
+        provider_id: &uuid::Uuid,
         auth_code: AuthorizationCode,
         pkce_verifier: PkceCodeVerifier,
         nonce: &Nonce,
@@ -1122,7 +1136,10 @@ async fn resolve_oauth2_identity(
 async fn fetch_json(http: &HttpClient, url: &str, token: &str) -> Result<serde_json::Value> {
     let body = http
         .get(url.trim())
-        .header(oauth2::reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            oauth2::reqwest::header::AUTHORIZATION,
+            format!("Bearer {token}"),
+        )
         .send()
         .await
         .map_err(|e| anyhow!("http request failed: {e}"))?
@@ -1187,7 +1204,7 @@ fn pick_primary_verified_email(emails: &serde_json::Value) -> Option<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SocialAuthSession {
     /// Provider id (matches callback path segment).
-    pub provider: String,
+    pub provider: uuid::Uuid,
     /// CSRF state token — validated against the IdP's `state` query param.
     pub csrf_token: String,
     /// PKCE code *verifier* secret (not the challenge) — needed for `/token`.
@@ -1264,8 +1281,9 @@ fn same_origin_path(target: &str) -> bool {
 /// `redirect_uri` (e.g. `/admin`) with a `social_linked` (success) or
 /// `social_link_failed` marker the SPA surfaces; with no target it falls back
 /// to the login page.
-fn link_landing_url(session: &SocialAuthSession, marker: &str, provider: &str) -> String {
-    let p = urlencoding::encode(provider);
+fn link_landing_url(session: &SocialAuthSession, marker: &str, provider: &uuid::Uuid) -> String {
+    let provider_str = provider.to_string();
+    let p = urlencoding::encode(&provider_str);
     let q = format!("{marker}={p}");
     match &session.redirect_uri {
         Some(target) => {
@@ -1330,18 +1348,21 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 /// the sign-in/sign-up decision key (the callback [`verify`] branches on
 /// whether it already exists); a nameless dance is refused rather than
 /// provisioning an opaque UUID (Q2).
-async fn start_social_dance(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-) {
+async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = depot
         .get_typed::<ServerState>()
         .expect("ServerState not found");
 
     // The route segment is `{id}` (see router.rs) — reading any other name
     // silently yields an empty provider id and a 400 for every request.
-    let provider_id = req.param::<String>("id").unwrap_or_default();
+
+    let provider_id = match req.param::<uuid::Uuid>("id") {
+        Some(id) => id,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            return res.render(Json(ApiProblem::validation_error("invalid provider id")));
+        }
+    };
 
     // 1. Grab the tenant so we can query SocialProvider records from DB.
     let domain = crate::utils::get_domain(req, state)
@@ -1366,8 +1387,7 @@ async fn start_social_dance(
     let registry = registry_from_providers(&providers).await;
 
     // 3. Generate auth URL + fresh PKCE challenge + nonce.
-    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id)
-    {
+    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id) {
         Some(tuple) => tuple,
         None => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1464,7 +1484,14 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = depot
         .get_typed::<ServerState>()
         .expect("ServerState not found");
-    let provider_id = req.param::<String>("id").unwrap_or_default();
+
+    let provider_id = match req.param::<uuid::Uuid>("id") {
+        Some(id) => id,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            return res.render(Json(ApiProblem::validation_error("invalid provider id")));
+        }
+    };
     crate::audit::record_target_detail(
         res,
         "credential",
@@ -1489,8 +1516,7 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     drop(tenant);
     let registry = registry_from_providers(&providers).await;
 
-    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id)
-    {
+    let (auth_url, pkce_verifier, csrf, nonce) = match registry.authorization_url(&provider_id) {
         Some(tuple) => tuple,
         None => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1710,7 +1736,10 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         {
             Ok(()) => {
                 // The caller keeps its existing session — nothing to redeem.
-                redirect_to(res, &link_landing_url(&session, "social_linked", &session.provider));
+                redirect_to(
+                    res,
+                    &link_landing_url(&session, "social_linked", &session.provider),
+                );
             }
             // A failed link (e.g. the subject is already bound to another
             // account) returns to the same landing with a failure marker
@@ -1915,7 +1944,7 @@ pub async fn redeem(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemoveOAuth2 {
     pub name: String,
-    pub provider: String,
+    pub provider: uuid::Uuid,
     pub provider_user_id: String,
 }
 
@@ -1978,7 +2007,7 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct UnlinkSelfRequest {
-    pub provider: String,
+    pub provider: uuid::Uuid,
 }
 
 #[endpoint(
@@ -2010,14 +2039,16 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
     let Some(req_request) = crate::utils::extract::<UnlinkSelfRequest>(req, None).await else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error("Invalid request")));
         return;
     };
-    let provider = req_request.provider.trim().to_string();
-    if provider.is_empty() {
+    let provider = req_request.provider;
+    if provider.is_nil() {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error("Provider is required")));
         return;
@@ -2055,7 +2086,9 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Failed to unlink provider")));
+            res.render(Json(ApiProblem::validation_error(
+                "Failed to unlink provider",
+            )));
         }
     }
 }
@@ -2067,7 +2100,7 @@ struct AllIdentityRequest {
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct IdentityEntry {
     pub name: String,
-    pub provider: String,
+    pub provider: uuid::Uuid,
     pub provider_user_id: String,
 }
 
@@ -2112,7 +2145,9 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
             "list",
             &format!("user={},flow=list", target_name),
         );
-        if !target_name.is_empty() && let Ok(target) = tenant.user(&target_name).await {
+        if !target_name.is_empty()
+            && let Ok(target) = tenant.user(&target_name).await
+        {
             if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
                 crate::utils::render_admin_error(res, e);
                 return;
@@ -2277,7 +2312,7 @@ pub async fn social_presets(req: &mut Request, depot: &mut Depot, res: &mut Resp
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemoveProvider {
-    pub name: String,
+    pub id: uuid::Uuid,
 }
 
 #[endpoint(
@@ -2294,11 +2329,10 @@ pub async fn remove_provider(req: &mut Request, depot: &mut Depot, res: &mut Res
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = crate::utils::extract::<RemoveProvider>(req, None).await
-        && !req_request.name.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && tenant.provider_delete(&req_request.name).await.is_ok()
+        && tenant.provider_delete(&req_request.id).await.is_ok()
     {
-        crate::audit::record_target_detail(res, "provider", &req_request.name, "delete");
+        crate::audit::record_target_detail(res, "provider", &req_request.id.to_string(), "delete");
         // Invalidate TTL-based social providers cache so next login uses fresh discovery
         let _ = tenant.invalidate_social_cache(domain.as_ref()).await;
         let resp = ApiResponse::ok(());
@@ -2471,12 +2505,15 @@ mod tests {
     #[handler]
     async fn mock_authorize(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
         let query = req.uri().query().unwrap_or("");
-        let has_redirect_uri = query
-            .split('&')
-            .any(|pair| pair.split_once('=').is_some_and(|(k, _)| k == "redirect_uri"));
+        let has_redirect_uri = query.split('&').any(|pair| {
+            pair.split_once('=')
+                .is_some_and(|(k, _)| k == "redirect_uri")
+        });
         if !has_redirect_uri {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(serde_json::json!({ "error": "redirect_uri required" })));
+            res.render(Json(
+                serde_json::json!({ "error": "redirect_uri required" }),
+            ));
             return;
         }
         res.render(Json(serde_json::json!({ "ok": true })));
@@ -2768,7 +2805,15 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         assert!(
             tenant
-                .provider_create("p_empty", "c1", "s1", &issuer, "", default_scopes(), "".to_string())
+                .provider_create(
+                    "p_empty",
+                    "c1",
+                    "s1",
+                    &issuer,
+                    "",
+                    default_scopes(),
+                    "".to_string()
+                )
                 .await
                 .is_err(),
             "empty redirect_uri must be rejected"
@@ -2833,16 +2878,35 @@ mod tests {
             .await
             .expect("storage init");
         storage.new_tenant("seed-p").await.expect("tenant");
-        storage.add_domain("seed-p.test", "seed-p").await.expect("domain");
+        storage
+            .add_domain("seed-p.test", "seed-p")
+            .await
+            .expect("domain");
         let mut tenant = storage.tenant_by_id("seed-p").expect("tenant");
         let cb = "https://seed-p.test/api/v1/auth/social/google/verify";
         tenant
-            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb, default_scopes(), "".to_string())
+            .provider_seed(
+                "google",
+                "cid",
+                "csecret",
+                "https://accounts.google.com",
+                cb,
+                default_scopes(),
+                "".to_string(),
+            )
             .await
             .expect("seed");
         // A reboot re-seeds the same id: a no-op, not a duplicate.
         tenant
-            .provider_seed("google", "cid", "csecret", "https://accounts.google.com", cb, default_scopes(), "".to_string())
+            .provider_seed(
+                "google",
+                "cid",
+                "csecret",
+                "https://accounts.google.com",
+                cb,
+                default_scopes(),
+                "".to_string(),
+            )
             .await
             .expect("re-seed");
         let providers = tenant.all_providers().await;
@@ -2889,7 +2953,10 @@ mod tests {
 
         // Regression guard: the same mock rejects an authorize request that
         // omits redirect_uri — exactly what a future un-pinning would send.
-        let no_cb = format!("{}/authorize?client_id=rp-1&state=s&response_type=code", issuer);
+        let no_cb = format!(
+            "{}/authorize?client_id=rp-1&state=s&response_type=code",
+            issuer
+        );
         let bad = reqwest::get(&no_cb).await.expect("upstream authorize");
         assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
     }
@@ -2964,10 +3031,15 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid =
-            onboard_user(&mut tenant, "mockp", "sub-1", Some("alice@example.com"), "alice")
-                .await
-                .expect("onboard user");
+        let uid = onboard_user(
+            &mut tenant,
+            "mockp",
+            "sub-1",
+            Some("alice@example.com"),
+            "alice",
+        )
+        .await
+        .expect("onboard user");
 
         let by_email = tenant
             .user_by_email("alice@example.com")
@@ -2976,10 +3048,15 @@ mod tests {
         assert_eq!(by_email.name, uid);
         assert!(tenant.user("mockp").await.is_err());
 
-        let again =
-            login_user(&mut tenant, "mockp", "sub-1", Some("alice@example.com"), "alice")
-                .await
-                .expect("second login with same subject");
+        let again = login_user(
+            &mut tenant,
+            "mockp",
+            "sub-1",
+            Some("alice@example.com"),
+            "alice",
+        )
+        .await
+        .expect("second login with same subject");
         assert_eq!(again, uid);
     }
 
@@ -2994,15 +3071,25 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid =
-            onboard_user(&mut tenant, "mockp", "sub-1", Some("alice@example.com"), "alice")
-                .await
-                .expect("first login");
+        let uid = onboard_user(
+            &mut tenant,
+            "mockp",
+            "sub-1",
+            Some("alice@example.com"),
+            "alice",
+        )
+        .await
+        .expect("first login");
 
-        let again =
-            login_user(&mut tenant, "mockp", "sub-1", Some("other@example.com"), "alice")
-                .await
-                .expect("repeat login, changed email");
+        let again = login_user(
+            &mut tenant,
+            "mockp",
+            "sub-1",
+            Some("other@example.com"),
+            "alice",
+        )
+        .await
+        .expect("repeat login, changed email");
         assert_eq!(again, uid, "subject binding must win over email");
         assert!(
             tenant.user_by_email("other@example.com").await.is_err(),
@@ -3027,10 +3114,15 @@ mod tests {
             .await
             .expect("bob email");
 
-        let uid =
-            onboard_user(&mut tenant, "mockp", "sub-9", Some("bob@example.com"), "carol")
-                .await
-                .expect("social login");
+        let uid = onboard_user(
+            &mut tenant,
+            "mockp",
+            "sub-9",
+            Some("bob@example.com"),
+            "carol",
+        )
+        .await
+        .expect("social login");
         assert_ne!(uid, "bob", "must not merge into the email owner's account");
         assert_eq!(
             tenant
@@ -3042,10 +3134,15 @@ mod tests {
         );
 
         // The binding makes the new account stable across logins.
-        let again =
-            login_user(&mut tenant, "mockp", "sub-9", Some("bob@example.com"), "carol")
-                .await
-                .expect("repeat login");
+        let again = login_user(
+            &mut tenant,
+            "mockp",
+            "sub-9",
+            Some("bob@example.com"),
+            "carol",
+        )
+        .await
+        .expect("repeat login");
         assert_eq!(again, uid);
     }
 
@@ -3130,7 +3227,10 @@ mod tests {
         let uid = onboard_user(&mut tenant, "mockp", "sub-new", None, "newbie")
             .await
             .expect("onboard");
-        assert_eq!(uid, "newbie", "onboard names the account after the typed name");
+        assert_eq!(
+            uid, "newbie",
+            "onboard names the account after the typed name"
+        );
         let binding = tenant
             .oauth2_by_subject("mockp", "sub-new")
             .await
@@ -3141,7 +3241,9 @@ mod tests {
         );
         // A repeat login with the same subject resolves to the same user.
         assert_eq!(
-            login_user(&mut tenant, "mockp", "sub-new", None, "newbie").await.expect("login"),
+            login_user(&mut tenant, "mockp", "sub-new", None, "newbie")
+                .await
+                .expect("login"),
             "newbie"
         );
     }
@@ -3157,10 +3259,9 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant.user_create("taken").await.expect("taken");
 
-        let outcome =
-            resolve_or_onboard_social(&mut tenant, "mockp", "sub-y", None, Some("taken"))
-                .await
-                .expect("resolve");
+        let outcome = resolve_or_onboard_social(&mut tenant, "mockp", "sub-y", None, Some("taken"))
+            .await
+            .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
         assert!(
             tenant.oauth2_by_subject("mockp", "sub-y").await.is_err(),
@@ -3176,17 +3277,22 @@ mod tests {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        let _ =
-            onboard_user(&mut tenant, "mockp", "sub-bound", None, "first")
-                .await
-                .expect("first onboard");
+        let _ = onboard_user(&mut tenant, "mockp", "sub-bound", None, "first")
+            .await
+            .expect("first onboard");
 
         let outcome =
             resolve_or_onboard_social(&mut tenant, "mockp", "sub-bound", None, Some("second"))
                 .await
                 .expect("resolve");
-        assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::LinkedElsewhere));
-        assert!(tenant.user("second").await.is_err(), "no second account created");
+        assert_eq!(
+            outcome,
+            ResolveResult::Refuse(SocialRefuse::LinkedElsewhere)
+        );
+        assert!(
+            tenant.user("second").await.is_err(),
+            "no second account created"
+        );
     }
 
     /// A nameless dance is refused rather than provisioning an opaque UUID
@@ -3673,8 +3779,9 @@ mod tests {
         };
 
         let registry = registry_from_providers(std::slice::from_ref(&provider)).await;
-        let (auth_url, pkce, _csrf, nonce) =
-            registry.authorization_url("ghp").expect("auth url for OAuth2 provider");
+        let (auth_url, pkce, _csrf, nonce) = registry
+            .authorization_url("ghp")
+            .expect("auth url for OAuth2 provider");
         assert!(
             auth_url.contains("/authorize") && auth_url.contains("code_challenge="),
             "the OAuth2 authorize URL must carry the PKCE challenge: {auth_url}"
@@ -3757,7 +3864,11 @@ mod tests {
         let service = Service::new(
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
-                .push(Router::with_path("social/list").hoop(inject_alice_id_session).post(all_oauth2)),
+                .push(
+                    Router::with_path("social/list")
+                        .hoop(inject_alice_id_session)
+                        .post(all_oauth2),
+                ),
         );
         let res = salvo::test::TestClient::post("http://localhost/social/list")
             .add_header("Host", DOMAIN, true)
@@ -3780,7 +3891,11 @@ mod tests {
         let service = Service::new(
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
-                .push(Router::with_path("social/list").hoop(inject_alice_session).post(all_oauth2)),
+                .push(
+                    Router::with_path("social/list")
+                        .hoop(inject_alice_session)
+                        .post(all_oauth2),
+                ),
         );
         let res = salvo::test::TestClient::post("http://localhost/social/list")
             .add_header("Host", DOMAIN, true)

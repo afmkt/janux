@@ -10,6 +10,7 @@
 use crate::db::{API_KEY_TYP, JwtData, JwtVerify, Tenant};
 use crate::role::Caller;
 use crate::server::ServerState;
+use crate::tenant::TenantRecord;
 use crate::utils::{
     ApiProblem, ApiResponse, Page, caller_from_depot, extract, get_domain, get_issuer, page_bounds,
     page_params,
@@ -19,6 +20,7 @@ use salvo::oapi::ToSchema;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use toasty::*;
 
 /// Request body for `POST /api/v1/auth/api-key`.
 #[derive(Deserialize, Debug, ToSchema)]
@@ -71,6 +73,7 @@ pub struct ApiKeyData {
 /// bearer-equivalent (a holder can authenticate), so it is treated like a
 /// TOTP secret or a signing key. Only the revocation path decrypts it; every
 /// other read returns [`ApiKeyEntry`], which omits it.
+
 #[derive(Debug, toasty::Model, Clone)]
 pub struct ApiKey {
     /// Registry identity (UUID), returned to the caller and used to select a
@@ -78,6 +81,8 @@ pub struct ApiKey {
     #[key]
     pub id: uuid::Uuid,
 
+    #[index]
+    pub tenant_id: String,
     /// The owner's `User.id`. The `list`/`revoke` handlers scope every query
     /// by this, so a caller manages only its own keys.
     #[index]
@@ -109,6 +114,9 @@ pub struct ApiKey {
     pub created_at: jiff::Timestamp,
     #[auto]
     pub updated_at: jiff::Timestamp,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 /// The non-secret projection of an [`ApiKey`] returned by `list`. The token
@@ -379,7 +387,13 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     //    with no durable handle would reopen exactly the gap this registry
     //    closes (the token is shown once, so it could never be retired).
     let (jwt, secs) = match tenant
-        .mint_api_key(&issuer, &domain, &identity, body.lifetime_seconds, roles.clone())
+        .mint_api_key(
+            &issuer,
+            &domain,
+            &identity,
+            body.lifetime_seconds,
+            roles.clone(),
+        )
         .await
     {
         Ok(ok) => ok,
@@ -398,7 +412,9 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         Ok(id) => id,
         Err(_) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(Json(ApiProblem::server_error("session subject is not a user id")));
+            res.render(Json(ApiProblem::server_error(
+                "session subject is not a user id",
+            )));
             return;
         }
     };
@@ -406,9 +422,17 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // computes it) so the stored `expires_at` and the revocation window agree
     // with what actually verifies.
     let now = jiff::Timestamp::now();
-    let expires_at = jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+    let expires_at =
+        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
     let key = match tenant
-        .record_api_key(user_id, &domain, &jwt, &roles, body.label.as_deref(), expires_at)
+        .record_api_key(
+            user_id,
+            &domain,
+            &jwt,
+            &roles,
+            body.label.as_deref(),
+            expires_at,
+        )
         .await
     {
         Ok(key) => key,
@@ -692,13 +716,11 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
         Some(t) => t,
         None => return,
     };
-    crate::audit::record_target_detail(
-        res,
-        "credential",
-        "list",
-        &format!("user={}", target.name),
-    );
-    match tenant.api_keys_page(target.id, &domain, limit, offset).await {
+    crate::audit::record_target_detail(res, "credential", "list", &format!("user={}", target.name));
+    match tenant
+        .api_keys_page(target.id, &domain, limit, offset)
+        .await
+    {
         Ok(page) => {
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(page.map(ApiKeyEntry::from_row))));
@@ -812,17 +834,18 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
         roles: roles.clone(),
         typ: None,
     };
-    crate::audit::record_target_detail(
-        res,
-        "credential",
-        "mint",
-        &format!("user={}", target.name),
-    );
+    crate::audit::record_target_detail(res, "credential", "mint", &format!("user={}", target.name));
     // 5. Mint + persist (mirrors the self `mint` epilogue): a registry failure
     //    fails the mint, since a token with no durable handle could never be
     //    retired and the key is shown only once.
     let (jwt, secs) = match tenant
-        .mint_api_key(&issuer, &domain, &identity, body.lifetime_seconds, roles.clone())
+        .mint_api_key(
+            &issuer,
+            &domain,
+            &identity,
+            body.lifetime_seconds,
+            roles.clone(),
+        )
         .await
     {
         Ok(ok) => ok,
@@ -843,7 +866,14 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
     let expires_at =
         jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
     let key = match tenant
-        .record_api_key(target.id, &domain, &jwt, &roles, body.label.as_deref(), expires_at)
+        .record_api_key(
+            target.id,
+            &domain,
+            &jwt,
+            &roles,
+            body.label.as_deref(),
+            expires_at,
+        )
         .await
     {
         Ok(key) => key,
@@ -929,12 +959,7 @@ pub async fn admin_revoke(req: &mut Request, depot: &mut Depot, res: &mut Respon
     };
     // Record which key was retired in the audit trail (the `audit` hoop on the
     // parent router captures the route; this names the target).
-    crate::audit::record_target_detail(
-        res,
-        "credential",
-        &format!("api-key:{}", key_id),
-        "revoke",
-    );
+    crate::audit::record_target_detail(res, "credential", &format!("api-key:{}", key_id), "revoke");
     match tenant.revoke_api_key(target.id, key_id).await {
         Ok(true) => {
             res.status_code(StatusCode::OK);

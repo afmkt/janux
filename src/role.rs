@@ -1,6 +1,7 @@
 use crate::db::JwtData;
 use crate::db::Tenant;
 use crate::policy::Policy;
+use crate::tenant::TenantRecord;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 use salvo::prelude::*;
@@ -82,6 +83,8 @@ impl std::error::Error for AdminError {}
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Role {
     #[key]
+    pub tenant_id: String,
+    #[key]
     pub id: String,
 
     /// Privilege rank used by the gate: a caller may only administer
@@ -102,10 +105,15 @@ pub struct Role {
 
     #[has_many]
     pub policies: Deferred<Vec<Policy>>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 #[derive(Debug, toasty::Model, Clone)]
 pub struct UserRole {
+    #[key]
+    pub tenant_id: String,
     #[key]
     #[index]
     pub user_id: uuid::Uuid,
@@ -122,6 +130,9 @@ pub struct UserRole {
 
     #[belongs_to(key = role_id, references = id)]
     pub role: Deferred<Role>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 impl Tenant {
@@ -332,22 +343,23 @@ impl Tenant {
             .exec(&mut self.database)
             .await?;
         for m in &memberships {
-            UserRole::delete_by_user_id_and_role_id(
+            UserRole::delete_by_tenant_id_and_user_id_and_role_id(
                 &mut self.database,
+                &self.name,
                 m.user_id,
                 m.role_id.clone(),
             )
             .await?;
         }
 
-        Role::delete_by_id(&mut self.database, name)
+        Role::delete_by_tenant_id_and_id(&mut self.database, &self.name, name)
             .await
             .map(|_| ())
             .map_err(Into::into)
     }
 
     pub async fn role(&mut self, name: &str) -> Result<Role> {
-        Role::get_by_id(&mut self.database, name).await
+        Role::get_by_tenant_id_and_id(&mut self.database, &self.name, name).await
     }
 }
 

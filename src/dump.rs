@@ -572,7 +572,7 @@ async fn load_social_providers(
         .await
         .into_iter()
         .map(|p| SocialProviderEntry {
-            id: p.id,
+            id: p.id.to_string(),
             client_id: p.client_id,
             issuer_url: p.issuer_url,
             scopes: p.scopes,
@@ -790,7 +790,7 @@ async fn collect_social_bindings(
         .into_iter()
         .filter(|o| o.user_id == user_id)
         .map(|o| SocialBinding {
-            provider_id: o.provider_id,
+            provider_id: o.provider_id.to_string(),
             provider_user_id: o.provider_user_id,
             status: Class::Repro,
             created_at: o.created_at,

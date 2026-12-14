@@ -11,8 +11,8 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, CommonParameters, Jwk, JwkSet, PublicKeyUse, RSAKeyParameters, RSAKeyType,
 };
 
+use crate::tenant::TenantRecord;
 use rsa::RsaPublicKey;
-
 use rsa::traits::PublicKeyParts;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,8 @@ use toasty::*;
 pub struct Key {
     #[key]
     pub id: String,
-
+    #[key]
+    pub tenant_id: String,
     pub public: Vec<u8>,
     pub private: Vec<u8>,
     #[index]
@@ -37,6 +38,8 @@ pub struct Key {
     pub retired: bool,
     #[belongs_to(key = domain_id, references = id)]
     pub domain: Deferred<Domain>,
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 impl Key {
     pub fn public_pem(&self) -> Result<String> {

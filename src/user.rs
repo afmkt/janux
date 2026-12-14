@@ -1,7 +1,7 @@
 use crate::db::Tenant;
 use crate::email::Email;
-
 use crate::otp::OTP;
+use crate::tenant::TenantRecord;
 
 use crate::passkey::Passkey;
 
@@ -95,6 +95,8 @@ impl UserDTO {
 }
 
 #[derive(Debug, toasty::Model, Clone)]
+#[unique(tenant_id, name)]
+#[unique(tenant_id, external_id)]
 pub struct User {
     /// Opaque surrogate key (UUIDv7, auto-assigned). SCIM `id`, JWT `sub`,
     /// and every FK reference this — never the mutable `name`.
@@ -102,16 +104,16 @@ pub struct User {
     #[auto]
     pub id: uuid::Uuid,
 
+    #[index]
+    pub tenant_id: String,
     /// The login name (SCIM `userName`): unique and mutable; lookups at the
     /// wire boundary resolve name -> id.
-    #[unique]
     pub name: String,
 
     /// IdP-side join key (SCIM `externalId`): the identifier the
     /// provisioning system uses for this account. Unique so a sync source
     /// cannot bind two accounts to the same external identity; NULL for
     /// accounts not provisioned externally.
-    #[unique]
     #[default(None)]
     pub external_id: Option<String>,
 
@@ -136,6 +138,9 @@ pub struct User {
 
     #[has_many]
     pub totp: Deferred<Vec<Totp>>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 impl User {
@@ -435,7 +440,7 @@ impl Tenant {
         // the attach paths store — so "Alice@X.com" resolves the
         // credential registered as "alice@x.com" and vice versa.
         let key = email.trim().to_lowercase();
-        let email = Email::get_by_id(&mut self.database, &key).await?;
+        let email = Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &key).await?;
         email
             .user()
             .exec(&mut self.database)
@@ -522,10 +527,15 @@ impl Tenant {
         let user = self.user(user_name).await?;
         let role = self.role(role_name).await?;
         self.require_below(caller, &role).await?;
-        UserRole::delete_by_user_id_and_role_id(&mut self.database, user.id, role.id)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        UserRole::delete_by_tenant_id_and_user_id_and_role_id(
+            &mut self.database,
+            &self.name,
+            user.id,
+            role.id,
+        )
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
     }
 }
 
@@ -2192,12 +2202,8 @@ mod tests {
                 .expect("email");
         }
         let service = list_service(state, inject_admin_session);
-        let (status, body) = post_list(
-            &service,
-            "email/list",
-            serde_json::json!({ "name": "bob" }),
-        )
-        .await;
+        let (status, body) =
+            post_list(&service, "email/list", serde_json::json!({ "name": "bob" })).await;
         assert_eq!(
             status,
             StatusCode::OK,

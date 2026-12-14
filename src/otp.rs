@@ -7,6 +7,7 @@ use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 
+use crate::tenant::TenantRecord;
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
 use salvo::http::cookie::{Cookie, SameSite};
@@ -14,13 +15,13 @@ use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use toasty::*;
-
 #[derive(Debug, toasty::Model, Clone)]
 #[allow(clippy::upper_case_acronyms)] // OTP is a domain acronym
 pub struct OTP {
     #[key]
     pub id: String,
-
+    #[key]
+    pub tenant_id: String,
     #[index]
     pub user_id: uuid::Uuid,
 
@@ -31,6 +32,9 @@ pub struct OTP {
 
     #[belongs_to(key = user_id, references = id)]
     pub user: Deferred<User>,
+
+    #[belongs_to(key = tenant_id, references = id)]
+    pub tenant_record: Deferred<TenantRecord>,
 }
 
 /// Module-level cache for OTP verification codes (flow handle -> 6-digit code).
@@ -724,7 +728,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
     let Some(req_request) = crate::utils::extract::<RemoveSelfRequest>(req, None).await else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error("Invalid request")));
@@ -769,7 +775,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Failed to remove mobile number")));
+            res.render(Json(ApiProblem::validation_error(
+                "Failed to remove mobile number",
+            )));
         }
     }
 }
@@ -843,8 +851,9 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 crate::utils::render_admin_error(res, e);
                 return;
             }
-            if let Ok(page) =
-                tenant.mobiles_page(Some(target_name.as_str()), limit, offset).await
+            if let Ok(page) = tenant
+                .mobiles_page(Some(target_name.as_str()), limit, offset)
+                .await
             {
                 let owner = target.name.clone();
                 let page = page.map(|a| MobileEntry {
@@ -1452,12 +1461,7 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         crate::utils::render_admin_error(res, e);
         return;
     }
-    crate::audit::record_target_detail(
-        res,
-        "auth",
-        &verify_request.name,
-        "factor=otp,flow=attach",
-    );
+    crate::audit::record_target_detail(res, "auth", &verify_request.name, "factor=otp,flow=attach");
     // One-shot code from the `attach` step, bound to the target's token.
     let stored = OTP_CODE_CACHE
         .get_one_shot(&format!("otp_attach:{}:{}", domain, verify_request.token))
@@ -2687,9 +2691,11 @@ mod tests {
         session: impl salvo::Handler,
     ) -> Service {
         Service::new(
-            Router::new()
-                .hoop(salvo::affix_state::inject(state))
-                .push(Router::with_path("otp/remove").hoop(session).post(remove_self)),
+            Router::new().hoop(salvo::affix_state::inject(state)).push(
+                Router::with_path("otp/remove")
+                    .hoop(session)
+                    .post(remove_self),
+            ),
         )
     }
 

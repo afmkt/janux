@@ -5,6 +5,9 @@
 
 use salvo::oapi::OpenApi;
 
+#[path = "../tenant.rs"]
+pub mod tenant;
+
 #[path = "../db.rs"]
 pub mod db;
 
