@@ -273,6 +273,7 @@ impl Tenant {
             }
             return toasty::create!(Role {
                 id: name,
+                tenant_id: self.name.clone(),
                 level: catalog_level,
                 builtin: true,
             })
@@ -294,6 +295,7 @@ impl Tenant {
         }
         toasty::create!(Role {
             id: name,
+            tenant_id: self.name.clone(),
             level,
             builtin: false,
         })

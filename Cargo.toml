@@ -10,6 +10,7 @@ toasty = { version = "*", features = ["turso", "postgresql", "jiff"] }
 turso = "0.7.2"
 toasty-driver-turso = "*"
 toasty-cli = "*"
+toasty-sql = "0.11"
 anyhow = "*"
 tokio = { version = "*", features = ["full"] }
 tracing = { version = "*" }

@@ -116,11 +116,13 @@ fn test_key() -> Key {
     let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("keygen");
     Key {
         id: "test-key".to_string(),
+        tenant_id: "test-tenant".to_string(),
         public: kp.public_key_pem().into_bytes(),
         private: kp.serialize_pem().into_bytes(),
         domain_id: "example.com".to_string(),
         retired: false,
         domain: Default::default(),
+        tenant_record: Default::default(),
     }
 }
 

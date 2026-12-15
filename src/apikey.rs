@@ -169,6 +169,7 @@ impl Tenant {
         let token = crate::crypto::encrypt_secret(token)?;
         toasty::create!(ApiKey {
             id: uuid::Uuid::new_v4(),
+            tenant_id: self.name.clone(),
             user_id,
             domain_id: domain.to_string(),
             token,

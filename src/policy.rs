@@ -419,6 +419,7 @@ impl Tenant {
         self.require_below(caller, &role).await?;
         let ret = toasty::create!(Policy {
             domain_id: domain.to_string(),
+            tenant_id: self.name.clone(),
             action,
             mfa,
             resource: resource_str,

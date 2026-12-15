@@ -104,6 +104,7 @@ impl Tenant {
 
         toasty::create!(Key {
             id: name,
+            tenant_id: self.name.clone(),
             public,
             private,
             domain_id: domain,

@@ -425,6 +425,7 @@ impl Tenant {
         let encrypted = encrypt_secret(client_secret)?;
         toasty::create!(SocialProvider {
             name,
+            tenant_id: self.name.clone(),
             client_id,
             client_secret: encrypted,
             issuer_url,
@@ -837,7 +838,7 @@ pub async fn registry_from_providers(providers: &[SocialProvider]) -> SocialLogi
     for p in providers {
         if let Ok(client) = p.build().await {
             entries.insert(
-                p.id.clone(),
+                p.id,
                 SocialLoginEntry {
                     scopes: p.scopes.clone(),
                     client,
@@ -1404,7 +1405,7 @@ async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Resp
     // the callback knows where to send the user afterwards — the
     // external IdP only ever sees our opaque CSRF `state`.
     let session = SocialAuthSession {
-        provider: provider_id.clone(),
+        provider: provider_id,
         csrf_token: csrf.secret().to_string(),
         pkce_verifier_secret: pkce_verifier.secret().to_string(),
         nonce,
@@ -1534,7 +1535,7 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // `/admin`); it must be a same-origin path so a crafted value cannot
     // bounce the just-authenticated user off site.
     let session = SocialAuthSession {
-        provider: provider_id.clone(),
+        provider: provider_id,
         csrf_token: csrf.secret().to_string(),
         pkce_verifier_secret: pkce_verifier.secret().to_string(),
         nonce,
@@ -2156,7 +2157,7 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
                 let tmp: Vec<IdentityEntry> = data
                     .iter()
                     .map(|a| IdentityEntry {
-                        provider: a.provider_id.clone(),
+                        provider: a.provider_id,
                         provider_user_id: a.provider_user_id.clone(),
                         name: target.name.clone(),
                     })
@@ -2360,6 +2361,18 @@ mod tests {
     // the `SocialRefuse` (which the refuse tests assert directly). Both
     // delegate to `resolve_or_onboard_social` — sign-in and sign-up are the
     // same path, chosen by whether the username already exists.
+    /// Resolves a seeded provider's name to its UUID row id. Test call sites
+    /// name providers ("mockp"); the lib API keys on `SocialProvider.id`.
+    async fn provider_id(tenant: &mut Tenant, name: &str) -> uuid::Uuid {
+        tenant
+            .all_providers()
+            .await
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("provider '{name}' is not registered"))
+            .id
+    }
+
     async fn onboard_user(
         tenant: &mut Tenant,
         provider: &str,
@@ -2367,7 +2380,8 @@ mod tests {
         email: Option<&str>,
         name: &str,
     ) -> Result<String, SocialRefuse> {
-        match resolve_or_onboard_social(tenant, provider, subject, email, Some(name))
+        let id = provider_id(tenant, provider).await;
+        match resolve_or_onboard_social(tenant, &id, subject, email, Some(name))
             .await
             .expect("onboard")
         {
@@ -2383,7 +2397,8 @@ mod tests {
         email: Option<&str>,
         name: &str,
     ) -> Result<String, SocialRefuse> {
-        match resolve_or_onboard_social(tenant, provider, subject, email, Some(name))
+        let id = provider_id(tenant, provider).await;
+        match resolve_or_onboard_social(tenant, &id, subject, email, Some(name))
             .await
             .expect("login")
         {
@@ -2590,7 +2605,7 @@ mod tests {
 
     fn session_with_context() -> SocialAuthSession {
         SocialAuthSession {
-            provider: "mockp".to_string(),
+            provider: uuid::Uuid::new_v4(),
             csrf_token: "csrf".to_string(),
             pkce_verifier_secret: "verifier".to_string(),
             nonce: Nonce::new("n".to_string()),
@@ -2606,7 +2621,7 @@ mod tests {
     #[test]
     fn landing_url_without_context_is_plain_login() {
         let session = SocialAuthSession {
-            provider: "mockp".to_string(),
+            provider: uuid::Uuid::new_v4(),
             csrf_token: "csrf".to_string(),
             pkce_verifier_secret: "verifier".to_string(),
             nonce: Nonce::new("n".to_string()),
@@ -2754,9 +2769,16 @@ mod tests {
                 .push(Router::with_path("social/{id}/request").get(request)),
         );
 
-        let res = salvo::test::TestClient::get(
-            "http://social.test/social/mockp/request?client_id=rp-1&state=parked-1&redirect_uri=https%3A%2F%2Fapp%2Fafter",
-        )
+        // The route segment is a UUID: resolve the seeded provider's row id
+        // (scoped so the tenant write guard is dropped before the request).
+        let mockp = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            provider_id(&mut tenant, "mockp").await
+        };
+
+        let res = salvo::test::TestClient::get(format!(
+            "http://social.test/social/{mockp}/request?client_id=rp-1&state=parked-1&redirect_uri=https%3A%2F%2Fapp%2Fafter",
+        ))
         .add_header("Host", DOMAIN, true)
         .send(&service)
         .await;
@@ -2788,7 +2810,7 @@ mod tests {
             .get(&format!("{}:oauth2:{}", DOMAIN, csrf))
             .await
             .expect("cached session");
-        assert_eq!(session.provider, "mockp");
+        assert_eq!(session.provider, mockp);
         assert_eq!(session.oidc_client_id.as_deref(), Some("rp-1"));
         assert_eq!(session.oidc_state.as_deref(), Some("parked-1"));
         assert_eq!(session.redirect_uri.as_deref(), Some("https://app/after"));
@@ -2911,7 +2933,7 @@ mod tests {
             .expect("re-seed");
         let providers = tenant.all_providers().await;
         assert_eq!(providers.len(), 1, "the re-seed must not duplicate the row");
-        assert_eq!(providers[0].id, "google");
+        assert_eq!(providers[0].name, "google");
     }
 
     /// End-to-end: the `request` handler must hand the provider's REGISTERED
@@ -2932,9 +2954,16 @@ mod tests {
                 .push(Router::with_path("social/{id}/request").get(request)),
         );
 
-        let res = salvo::test::TestClient::get(
-            "http://upstream.cb.test/social/mockp/request?client_id=rp-1&state=parked-1&redirect_uri=https%3A%2F%2Fapp%2Fafter",
-        )
+        // The route segment is a UUID: resolve the seeded provider's row id
+        // (scoped so the tenant write guard is dropped before the request).
+        let mockp = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            provider_id(&mut tenant, "mockp").await
+        };
+
+        let res = salvo::test::TestClient::get(format!(
+            "http://upstream.cb.test/social/{mockp}/request?client_id=rp-1&state=parked-1&redirect_uri=https%3A%2F%2Fapp%2Fafter",
+        ))
         .add_header("Host", "upstream.cb.test", true)
         .send(&service)
         .await;
@@ -3004,12 +3033,18 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         });
 
-        let registry = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (registry, mockp) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let providers = SOCIAL_PROVIDERS_CACHE
                 .get("callback.guard.test")
                 .await
                 .expect("cached providers");
-            registry_from_providers(&providers).await
+            let mockp = providers
+                .iter()
+                .find(|p| p.name == "mockp")
+                .expect("mockp provider")
+                .id;
+            let registry = registry_from_providers(&providers).await;
+            (registry, mockp)
         })
         .await
         .expect("registry build must not block on the held tenant guard");
@@ -3017,7 +3052,7 @@ mod tests {
 
         // The provider was discovered without the guard ever being needed.
         assert!(
-            registry.entries.contains_key("mockp"),
+            registry.entries.contains_key(&mockp),
             "registry built guard-free"
         );
     }
@@ -3204,14 +3239,14 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant.user_create("lonely").await.expect("lonely");
-
+        let mockp = provider_id(&mut tenant, "mockp").await;
         let outcome =
-            resolve_or_onboard_social(&mut tenant, "mockp", "sub-x", None, Some("lonely"))
+            resolve_or_onboard_social(&mut tenant, &mockp, "sub-x", None, Some("lonely"))
                 .await
                 .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
         // Nothing was provisioned: the binding and any new account are absent.
-        assert!(tenant.oauth2_by_subject("mockp", "sub-x").await.is_err());
+        assert!(tenant.oauth2_by_subject(&mockp, "sub-x").await.is_err());
         assert!(tenant.user("sub-x").await.is_err());
     }
 
@@ -3231,8 +3266,9 @@ mod tests {
             uid, "newbie",
             "onboard names the account after the typed name"
         );
+        let mockp = provider_id(&mut tenant, "mockp").await;
         let binding = tenant
-            .oauth2_by_subject("mockp", "sub-new")
+            .oauth2_by_subject(&mockp, "sub-new")
             .await
             .expect("binding");
         assert_eq!(
@@ -3259,12 +3295,14 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant.user_create("taken").await.expect("taken");
 
-        let outcome = resolve_or_onboard_social(&mut tenant, "mockp", "sub-y", None, Some("taken"))
-            .await
-            .expect("resolve");
+        let mockp = provider_id(&mut tenant, "mockp").await;
+        let outcome =
+            resolve_or_onboard_social(&mut tenant, &mockp, "sub-y", None, Some("taken"))
+                .await
+                .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
         assert!(
-            tenant.oauth2_by_subject("mockp", "sub-y").await.is_err(),
+            tenant.oauth2_by_subject(&mockp, "sub-y").await.is_err(),
             "no binding is attached on a refuse"
         );
     }
@@ -3281,8 +3319,9 @@ mod tests {
             .await
             .expect("first onboard");
 
+        let mockp = provider_id(&mut tenant, "mockp").await;
         let outcome =
-            resolve_or_onboard_social(&mut tenant, "mockp", "sub-bound", None, Some("second"))
+            resolve_or_onboard_social(&mut tenant, &mockp, "sub-bound", None, Some("second"))
                 .await
                 .expect("resolve");
         assert_eq!(
@@ -3303,11 +3342,12 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let outcome = resolve_or_onboard_social(&mut tenant, "mockp", "sub-z", None, None)
+        let mockp = provider_id(&mut tenant, "mockp").await;
+        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-z", None, None)
             .await
             .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::MissingName));
-        assert!(tenant.oauth2_by_subject("mockp", "sub-z").await.is_err());
+        assert!(tenant.oauth2_by_subject(&mockp, "sub-z").await.is_err());
     }
 
     // ── regression tests (explicit identity link) ─────────────────────
@@ -3321,11 +3361,11 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant.user_create("alice").await.expect("alice");
-
+        let mockp = provider_id(&mut tenant, "mockp").await;
         link_user_from_social(
             &mut tenant,
             "alice",
-            "mockp",
+            &mockp,
             "sub-link",
             Some("alice@example.com"),
         )
@@ -3334,7 +3374,7 @@ mod tests {
         let alice = tenant.user("alice").await.expect("alice");
         assert_eq!(
             tenant
-                .oauth2_by_subject("mockp", "sub-link")
+                .oauth2_by_subject(&mockp, "sub-link")
                 .await
                 .expect("binding")
                 .user_id,
@@ -3350,7 +3390,7 @@ mod tests {
         );
 
         // Idempotent re-link.
-        link_user_from_social(&mut tenant, "alice", "mockp", "sub-link", None)
+        link_user_from_social(&mut tenant, "alice", &mockp, "sub-link", None)
             .await
             .expect("re-link");
 
@@ -3375,13 +3415,14 @@ mod tests {
             .email_create("bob", "bob@example.com")
             .await
             .expect("bob email");
+        let mockp = provider_id(&mut tenant, "mockp").await;
 
         // bob's identity cannot be re-linked to alice.
-        link_user_from_social(&mut tenant, "bob", "mockp", "sub-bob", None)
+        link_user_from_social(&mut tenant, "bob", &mockp, "sub-bob", None)
             .await
             .expect("bob links");
         assert!(
-            link_user_from_social(&mut tenant, "alice", "mockp", "sub-bob", None)
+            link_user_from_social(&mut tenant, "alice", &mockp, "sub-bob", None)
                 .await
                 .is_err(),
             "a binding owned by another user must be refused"
@@ -3392,7 +3433,7 @@ mod tests {
         link_user_from_social(
             &mut tenant,
             "alice",
-            "mockp",
+            &mockp,
             "sub-a2",
             Some("bob@example.com"),
         )
@@ -3566,7 +3607,16 @@ mod tests {
                 .push(Router::with_path("social/{id}/link-anon").get(link)),
         );
 
-        let res = salvo::test::TestClient::get("http://social.test/social/mockp/link")
+        // The route segment is a UUID: resolve the seeded provider's row id
+        // (scoped so the tenant write guard is dropped before the request).
+        let mockp = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            provider_id(&mut tenant, "mockp").await
+        };
+
+        let res = salvo::test::TestClient::get(format!(
+            "http://social.test/social/{mockp}/link",
+        ))
             .add_header("Host", LINK_DOMAIN, true)
             .send(&service)
             .await;
@@ -3695,7 +3745,9 @@ mod tests {
     async fn oauth2_provider_builds_from_config_without_discovery() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let provider = SocialProvider {
-            id: "ghp".to_string(),
+            id: uuid::Uuid::new_v4(),
+            name: "ghp".to_string(),
+            tenant_id: uuid::Uuid::new_v4().to_string(),
             client_id: "gh-client".to_string(),
             client_secret: crate::crypto::encrypt_secret("gh-secret").expect("encrypt"),
             issuer_url: "https://github.com".to_string(),
@@ -3762,7 +3814,9 @@ mod tests {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let base = spawn_mock_oauth2().await;
         let provider = SocialProvider {
-            id: "ghp".to_string(),
+            id: uuid::Uuid::new_v4(),
+            name: "ghp".to_string(),
+            tenant_id: uuid::Uuid::new_v4().to_string(),
             client_id: "gh-client".to_string(),
             client_secret: crate::crypto::encrypt_secret("gh-secret").expect("encrypt"),
             issuer_url: "https://github.com".to_string(),
@@ -3780,7 +3834,7 @@ mod tests {
 
         let registry = registry_from_providers(std::slice::from_ref(&provider)).await;
         let (auth_url, pkce, _csrf, nonce) = registry
-            .authorization_url("ghp")
+            .authorization_url(&provider.id)
             .expect("auth url for OAuth2 provider");
         assert!(
             auth_url.contains("/authorize") && auth_url.contains("code_challenge="),
@@ -3791,7 +3845,7 @@ mod tests {
         // returns a bare access token.
         let result = registry
             .exchange_code(
-                "ghp",
+                &provider.id,
                 oauth2::AuthorizationCode::new("auth-code".to_string()),
                 pkce,
                 &nonce,
@@ -3856,8 +3910,9 @@ mod tests {
         {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
             tenant.user_create("alice").await.expect("alice");
+            let mockp = provider_id(&mut tenant, "mockp").await;
             tenant
-                .oauth2_create("alice", "mockp".to_string(), "subject-1".to_string())
+                .oauth2_create("alice", &mockp, "subject-1".to_string())
                 .await
                 .expect("binding");
         }

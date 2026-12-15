@@ -3057,6 +3057,7 @@ dependencies = [
  "toasty",
  "toasty-cli",
  "toasty-driver-turso",
+ "toasty-sql",
  "tokio",
  "toml",
  "totp-rs",

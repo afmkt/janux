@@ -96,7 +96,6 @@ impl UserDTO {
 
 #[derive(Debug, toasty::Model, Clone)]
 #[unique(tenant_id, name)]
-#[unique(tenant_id, external_id)]
 pub struct User {
     /// Opaque surrogate key (UUIDv7, auto-assigned). SCIM `id`, JWT `sub`,
     /// and every FK reference this — never the mutable `name`.
@@ -222,6 +221,7 @@ impl Tenant {
         }
         toasty::create!(User {
             name: name.to_lowercase(),
+            tenant_id: self.name.clone(),
             active: true
         })
         .exec(&mut self.database)
@@ -506,6 +506,7 @@ impl Tenant {
         self.require_below(caller, &role).await?;
         toasty::create!(UserRole {
             user_id: user.id,
+            tenant_id: self.name.clone(),
             role_id: role.id,
         })
         .exec(&mut self.database)
@@ -1996,7 +1997,7 @@ mod tests {
                 "otp/remove",
             ),
             (
-                post_json(service, "social/remove", serde_json::json!({ "name": target, "provider": "github", "provider_user_id": "1" })).await,
+                post_json(service, "social/remove", serde_json::json!({ "name": target, "provider": uuid::Uuid::new_v4().to_string(), "provider_user_id": "1" })).await,
                 "social/remove",
             ),
             (

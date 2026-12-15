@@ -43,6 +43,7 @@ impl Tenant {
             }
             Err(_) => toasty::create!(Config {
                 id: name.to_string(),
+                tenant_id: self.name.clone(),
                 value: json,
             })
             .exec(&mut self.database)

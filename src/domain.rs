@@ -139,6 +139,7 @@ impl Tenant {
     ) -> Result<Domain> {
         toasty::create!(Domain {
             id: name,
+            tenant_id: self.name.clone(),
             cors,
             acme_email,
             key,

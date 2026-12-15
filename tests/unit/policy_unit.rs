@@ -17,6 +17,7 @@ fn make_policy(
 ) -> Policy {
     Policy {
         id: uuid::Uuid::nil(),
+        tenant_id: "test-tenant".to_string(),
         domain_id: domain.to_string(),
         action,
         resource: resource.join("/"),
@@ -29,6 +30,7 @@ fn make_policy(
         updated_at: jiff::Timestamp::now(),
         domain: Default::default(),
         role: Default::default(),
+        tenant_record: Default::default(),
     }
 }
 

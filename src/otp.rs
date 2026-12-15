@@ -138,6 +138,7 @@ impl Tenant {
             }
             Err(_) => toasty::create!(OTP {
                 id: mobile,
+                tenant_id: self.name.clone(),
                 user_id: user.id,
             })
             .exec(&mut self.database)

@@ -760,6 +760,16 @@ async fn migrate_social_oauth2(path: &Path) {
 /// uncreated — exactly why `GET /api/v1/auth/api-key` fails with
 /// "no such table: api_keys".
 ///
+/// Re-running `push_schema` cannot repair this: the `ApiKey` model's
+/// `belongs_to` drags `tenant_records` into the batch, and on a legacy DB that
+/// table already exists, so the batch rolls back again and `api_keys` is still
+/// never created. Instead, derive the `api_keys` DDL straight from the live
+/// schema — mirroring the turso driver's own `create_table_stmts` (one
+/// `CREATE TABLE`, then a `CREATE INDEX` per non-primary-key index) — and run
+/// only that table's statements, leaving the already-present `tenant_records`
+/// untouched. Deriving from the schema (rather than pinning a hand-written
+/// `CREATE TABLE`) keeps the DDL in lockstep with the `ApiKey` model.
+///
 /// The table must be created on a toasty `concurrent_writes()` (MVCC)
 /// connection — the same journal the list/revoke queries use. A table written
 /// by a plain `new_local` connection lands in a different journal and the query
@@ -767,27 +777,54 @@ async fn migrate_social_oauth2(path: &Path) {
 /// leaves the MVCC connection reporting "no such table"). We create it only
 /// *after* the all-models `push_schema` has already failed on "already exists"
 /// (i.e. a legacy DB), so a *fresh* DB — where the atomic batch succeeds and
-/// creates the whole schema including `api_keys` — is never touched, avoiding a
-/// rollback that would drop the just-created `users`/`emails`/`keys`. Tolerate
+/// creates the whole schema including `api_keys` — is never touched. Tolerate
 /// "already exists" so a re-migration (the table already present from a prior
 /// boot) is a no-op.
 async fn ensure_api_keys_table(path: &Path) -> toasty::Result<()> {
     let driver = toasty_driver_turso::Turso::file(path).concurrent_writes();
-    let db = toasty::Db::builder()
+    let mut db = toasty::Db::builder()
         .models(toasty::models!(crate::apikey::ApiKey))
         .build(driver)
         .await?;
-    match db.push_schema().await {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("table") && msg.contains("already exists") {
-                Ok(())
-            } else {
-                Err(e)
+
+    // Derive the `api_keys` DDL from the live schema exactly as the turso
+    // driver does when it creates a table (`create_table_stmts`): one
+    // `CREATE TABLE`, then a `CREATE INDEX` per non-primary-key index. Scoped
+    // so the schema/serializer borrows end before the executor takes `db`
+    // mutably below.
+    let ddls: Vec<String> = {
+        let schema = db.schema();
+        let serializer = toasty_sql::Serializer::sqlite(&schema.db);
+        let table = schema
+            .db
+            .tables
+            .iter()
+            .find(|t| t.name == "api_keys")
+            .expect("api_keys table present in the ApiKey schema");
+        let mut stmts = vec![serializer.serialize(&toasty_sql::Statement::create_table(
+            table,
+            &toasty::Capability::SQLITE,
+        ))];
+        for index in &table.indices {
+            if index.primary_key {
+                continue;
+            }
+            stmts.push(serializer.serialize(&toasty_sql::Statement::create_index(index)));
+        }
+        stmts
+    };
+
+    for ddl in ddls {
+        if let Err(e) = toasty::sql::statement(ddl).exec(&mut db).await {
+            // Idempotent: the table/index already exists (a re-migration, or a
+            // prior boot that created it first). Anything else is a real
+            // failure and must surface.
+            if !e.to_string().contains("already exists") {
+                return Err(e);
             }
         }
     }
+    Ok(())
 }
 
 async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
@@ -1307,7 +1344,7 @@ pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyR
                 Err(_) => (p.client_secret.clone(), true),
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
-            crate::social::SocialProvider::update_by_id(&p.id)
+            crate::social::SocialProvider::update_by_id(p.id)
                 .client_secret(ct)
                 .exec(&mut tenant.database)
                 .await?;
