@@ -1,11 +1,11 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readState, latestMagicLink } from './support/harness'
 
-// Admin "OAuth2 clients" tab — the directory + create-detail redesign: the list
-// renders with a Create button, the button opens an in-page create form whose
-// Client ID / Secret are pre-filled with generated values, Regenerate re-rolls
-// them, and submitting reveals the credentials once in a modal. Drives the real
-// janux server + magic-link login the same way admin.spec.ts does.
+// Admin "OAuth2 clients" tab — the directory + collapsible create section: the
+// list renders under a "Create client" accordion whose panel holds the create
+// form (Client ID / Secret pre-filled with generated values, Regenerate
+// re-rolls them); submitting reveals the credentials once in a modal. Drives
+// the real janux server + magic-link login the same way admin.spec.ts does.
 
 const ADMIN = { name: 'admin', email: 'admin@example.com' }
 
@@ -27,16 +27,19 @@ async function signIn(page: Page): Promise<void> {
 }
 
 test.describe('OAuth2 clients tab', () => {
-  test('lists clients and creates one through the detail form', async ({ page }) => {
+  test('lists clients and creates one through the collapsible section', async ({ page }) => {
     const { baseURL } = readState()
     await signIn(page)
     await page.goto(`${baseURL}/admin#clients`)
 
-    // The directory renders with the Create entry point.
+    // The directory renders with the Create section (accordion control).
     const createButton = page.getByRole('button', { name: 'Create client' })
     await expect(createButton).toBeVisible({ timeout: 15_000 })
 
-    // Open the in-page create surface.
+    // A fresh directory shows the empty-state hint pointing at the section.
+    await expect(page.getByText(/No registered clients yet/i)).toBeVisible()
+
+    // Open the collapsible create section.
     await createButton.click()
     await expect(page.getByRole('heading', { name: /Create OAuth2 client/i })).toBeVisible()
 
@@ -51,10 +54,14 @@ test.describe('OAuth2 clients tab', () => {
     await page.getByRole('button', { name: /Regenerate/ }).click()
     await expect(clientId).not.toHaveValue(firstId)
 
-    // Supply a loopback redirect URI + a client name, then create.
-    await page.getByLabel(/^Redirect URIs/).fill('http://localhost:3000/callback')
-    await page.getByLabel(/^Client name/).fill('E2E Test Client')
-    await page.getByRole('button', { name: 'Create client' }).click()
+    // Supply a loopback redirect URI + a client name, then create. The list
+    // stays rendered while the panel is open, and its "Set extended metadata"
+    // section carries same-named labels/buttons, so every interaction is scoped
+    // to the open panel (role=region).
+    const panel = page.getByRole('region')
+    await panel.getByLabel(/^Redirect URIs/).fill('http://localhost:3000/callback')
+    await panel.getByLabel(/^Client name/).fill('E2E Test Client')
+    await panel.getByRole('button', { name: 'Create client' }).click()
 
     // The credentials are revealed once, with per-field copy buttons. (The
     // clipboard write itself is not exercised — headless Chromium may not grant

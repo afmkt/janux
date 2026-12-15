@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import {
+  Accordion,
   Alert,
   Badge,
   Button,
@@ -52,8 +53,9 @@ function ClientsTab() {
   const { items: clients, error, busy, run, load } = useCrud<ClientRow>((query) =>
     openapiIdpListOauth2Clients({ query }),
   )
-  // In-page view: the list (table + Create) or the create detail surface.
-  const [detail, setDetail] = useState(false)
+  // The create surface lives in a collapsible section above the list: open it
+  // to register a client, closed to browse the directory.
+  const [createOpen, setCreateOpen] = useState(false)
   const [createdCreds, setCreatedCreds] = useState<CreatedCreds | null>(null)
   const [copied, setCopied] = useState<'id' | 'secret' | null>(null)
 
@@ -138,7 +140,7 @@ function ClientsTab() {
           'The client was created, but its extended metadata was not saved — re-set it from the form below.'
     }
     setCreatedCreds({ id, secret: sec, metaWarning })
-    setDetail(false)
+    setCreateOpen(false)
     void load()
   }
 
@@ -195,25 +197,29 @@ function ClientsTab() {
     setCopied(null)
   }
 
-  if (detail) {
-    return (
-      <ClientForm
-        busy={busy}
-        scopeOptions={scopeOptions}
-        onSubmit={create}
-        onCancel={() => setDetail(false)}
-      />
-    )
-  }
-
   return (
     <Stack gap="md">
       <ErrorAlert error={error} />
-      <Group>
-        <Button onClick={() => setDetail(true)} disabled={busy}>
-          Create client
-        </Button>
-      </Group>
+      <Accordion
+        variant="separator"
+        chevronPosition="right"
+        value={createOpen ? 'create' : null}
+        onChange={(v) => setCreateOpen(v === 'create')}
+      >
+        <Accordion.Item value="create">
+          <Accordion.Control>
+            <Text fw={500}>Create client</Text>
+          </Accordion.Control>
+          <Accordion.Panel>
+            <ClientForm
+              busy={busy}
+              scopeOptions={scopeOptions}
+              onSubmit={create}
+              onCancel={() => setCreateOpen(false)}
+            />
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
       <Table>
         <Table.Thead>
           <Table.Tr>
@@ -226,6 +232,16 @@ function ClientsTab() {
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
+          {clients.length === 0 && !busy && !error && (
+            <Table.Tr>
+              <Table.Td colSpan={6}>
+                <Text c="dimmed" size="sm" ta="center" py="lg">
+                  No registered clients yet &mdash; open the &ldquo;Create client&rdquo;
+                  section above to register one.
+                </Text>
+              </Table.Td>
+            </Table.Tr>
+          )}
           {clients.map((c) => (
             <Table.Tr key={c.id}>
               <Table.Td>{c.id}</Table.Td>
