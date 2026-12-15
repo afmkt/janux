@@ -351,11 +351,31 @@ async fn admin_create_provider_and_delete() {
         .expect("provider create request");
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
+    // Delete keys on the provider's UUID (RemoveProvider { id } — same
+    // contract as the generated frontend SDK); resolve it via the list
+    // endpoint, matching the unique client_id just created.
+    let list: serde_json::Value = client
+        .get(format!("{}/api/v1/admin/provider/list", env.base_url()))
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .expect("provider list request")
+        .json()
+        .await
+        .expect("provider list body");
+    let provider_id = list["data"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|p| p["client_id"] == "test-client-id"))
+        .and_then(|p| p["id"].as_str())
+        .expect("created provider must appear in provider/list")
+        .to_string();
+
     let resp = client
         .post(format!("{}/api/v1/admin/provider/delete", env.base_url()))
         .header("Host", "localhost")
         .header("Authorization", &auth)
-        .json(&json!({ "name": "google-oauth2-test" }))
+        .json(&json!({ "id": provider_id }))
         .send()
         .await
         .expect("provider delete request");

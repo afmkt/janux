@@ -363,6 +363,13 @@ fn spawn_server(config_path: &std::path::Path) -> Result<Child, String> {
         });
     let child = std::process::Command::new("./target/debug/janux")
         .args(["--config", config_path.to_str().unwrap()])
+        // The repo root carries a dev `janux.toml`, and the binary layers it
+        // in as the default config BEFORE `--config`. Its [[seed]] block
+        // (tenant "localhost") would leak into the test data dir and collide
+        // with the provisioned `test-tenant` domain. A nonexistent JANUX_CONFIG_FILE
+        // name makes the optional default a clean no-op, so the server sees
+        // only the generated test config.
+        .env("JANUX_CONFIG_FILE", "janux-test-no-default")
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::from(err_file))
