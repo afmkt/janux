@@ -135,6 +135,11 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
   content-hashed bundle — the trap that made a freshly built frontend appear
   unchanged. Hashed static assets get no `Cache-Control`, so the browser keeps
   caching them by their content-hash name.
+- **OAuth2 clients page** (`frontend/src/admin/tabs/ClientsTab.tsx`): the
+  standalone "Dynamic" page (`OidcConfigTab`, hash `#oidc`) is removed — its
+  single control, the tenant Dynamic Client Registration (RFC 7591) switch,
+  now lives on the OAuth2 clients page, which is where client registration is
+  managed.
 
 ### Security
 - **Social login `redirect_uri` is now stored and pinned** (`src/social.rs`,

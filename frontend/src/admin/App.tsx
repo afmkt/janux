@@ -27,7 +27,6 @@ import ClientsTab from './tabs/ClientsTab'
 import ProvidersTab from './tabs/ProvidersTab'
 import KeysTab from './tabs/KeysTab'
 import TenantsSection from './tabs/TenantsSection'
-import OidcConfigTab from './tabs/OidcConfigTab'
 import MetricsTab from './tabs/MetricsTab'
 import AccountTab from './tabs/AccountTab'
 
@@ -51,7 +50,6 @@ type Section =
   | 'policies'
   | 'tenants'
   | 'providers'
-  | 'oidc'
   | 'keys'
   | 'clients'
   | 'metrics'
@@ -70,7 +68,6 @@ const NAV: NavEntry[] = [
   { section: 'tenants', label: 'Domains', group: 'Tenants' },
   { section: 'providers', label: 'Social providers', group: 'OAuth' },
   { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
-  { section: 'oidc', label: 'Dynamic', group: 'OAuth' },
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
   { section: 'account', label: 'My account', group: 'Account' },
@@ -139,8 +136,6 @@ function SectionContent({
       return <TenantsSection />
     case 'providers':
       return <ProvidersTab />
-    case 'oidc':
-      return <OidcConfigTab />
     case 'keys':
       return <KeysTab />
     case 'clients':

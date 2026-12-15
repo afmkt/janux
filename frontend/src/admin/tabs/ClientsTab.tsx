@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -8,6 +8,7 @@ import {
   Modal,
   Select,
   Stack,
+  Switch,
   Table,
   Text,
   TextInput,
@@ -17,10 +18,14 @@ import {
   openapiIdpDeleteOauth2Client,
   openapiIdpListOauth2Clients,
   openapiIdpNewOauth2Client,
+  openapiOidcExtOidcConfig,
   openapiOidcExtSetClientMeta,
+  openapiOidcExtSetOidcConfig,
+  type OpenapiOidcExtOidcTenantConfig,
 } from '../../api'
+import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
-import { useCrud } from '../common'
+import { useCrud, useMount } from '../common'
 import ClientForm, { type ClientFormValues } from './ClientForm'
 
 interface ClientRow {
@@ -58,6 +63,29 @@ function ClientsTab() {
   const [metaClientName, setMetaClientName] = useState('')
   const [metaLogoutUri, setMetaLogoutUri] = useState('')
   const [metaPostLogoutUris, setMetaPostLogoutUris] = useState('')
+
+  // Tenant Dynamic Client Registration switch (G-163, formerly the standalone
+  // "Dynamic" page): on, any caller may self-register an OAuth2 client via
+  // RFC 7591 with no admin involvement.
+  const [dcrEnabled, setDcrEnabled] = useState<boolean | null>(null)
+  const [dcrNotice, setDcrNotice] = useState<string | null>(null)
+
+  const loadOidcConfig = useCallback(async () => {
+    const { ok, data } = await run(() => openapiOidcExtOidcConfig())
+    if (!ok) return
+    setDcrEnabled(envelope<OpenapiOidcExtOidcTenantConfig>(data).data?.dcr_enabled ?? false)
+  }, [run])
+
+  useMount(loadOidcConfig)
+
+  const saveDcr = async (dcr_enabled: boolean) => {
+    if (dcr_enabled === dcrEnabled) return
+    setDcrNotice(null)
+    const { ok } = await run(() => openapiOidcExtSetOidcConfig({ body: { dcr_enabled } }))
+    if (!ok) return
+    setDcrEnabled(dcr_enabled)
+    setDcrNotice(`Dynamic client registration is now ${dcr_enabled ? 'enabled' : 'disabled'}.`)
+  }
 
   // Existing scopes already registered on the loaded clients — offered as
   // dropdown suggestions; the operator may also type a new scope (TagsInput
@@ -256,6 +284,28 @@ function ClientsTab() {
           Save metadata
         </Button>
       </Group>
+
+      <Title order={4}>Dynamic client registration</Title>
+      <Text size="xs" c="dimmed">
+        Dynamic Client Registration (RFC 7591/7592): when on, any caller may
+        self-register a new OAuth2 client with no admin involvement. This is an
+        open surface -- enable it only for trusted networks.
+      </Text>
+      {dcrNotice && <Alert color="green" withCloseButton onClose={() => setDcrNotice(null)}>{dcrNotice}</Alert>}
+      <Group align="center">
+        <Switch
+          label="Dynamic Client Registration"
+          labelPosition="left"
+          checked={dcrEnabled ?? false}
+          onChange={(e) => void saveDcr(e.currentTarget.checked)}
+          disabled={busy || dcrEnabled === null}
+        />
+      </Group>
+      <Text size="xs" c="dimmed">
+        {dcrEnabled
+          ? 'Enabled -- self-service client registration is open for this tenant.'
+          : 'Disabled -- new clients must be created by an admin.'}
+      </Text>
 
       <Modal
         opened={!!createdCreds}
