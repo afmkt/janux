@@ -595,7 +595,7 @@ export type OpenapiSocialRedeemRequest = {
 };
 
 export type OpenapiSocialRemoveProvider = {
-    name: string;
+    id: string;
 };
 
 export type OpenapiSocialUnlinkSelfRequest = {

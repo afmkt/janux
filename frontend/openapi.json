@@ -1180,6 +1180,7 @@
             "type": "string"
           },
           "provider": {
+            "format": "uuid",
             "type": "string"
           },
           "provider_user_id": {
@@ -1285,18 +1286,20 @@
       },
       "openapi.social.RemoveProvider": {
         "properties": {
-          "name": {
+          "id": {
+            "format": "uuid",
             "type": "string"
           }
         },
         "required": [
-          "name"
+          "id"
         ],
         "type": "object"
       },
       "openapi.social.UnlinkSelfRequest": {
         "properties": {
           "provider": {
+            "format": "uuid",
             "type": "string"
           }
         },

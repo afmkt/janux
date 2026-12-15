@@ -143,9 +143,9 @@ function ProvidersTab() {
     void load()
   }
 
-  const remove = async (n: string) => {
-    if (!window.confirm(`Remove social provider "${n}"?`)) return
-    const { ok } = await run(() => openapiSocialRemoveProvider({ body: { name: n } }))
+  const remove = async (id: string) => {
+    if (!window.confirm(`Remove social provider "${id}"?`)) return
+    const { ok } = await run(() => openapiSocialRemoveProvider({ body: { id } }))
     if (!ok) return
     void load()
   }
