@@ -423,6 +423,10 @@ function App() {
                 value={username}
                 onChange={(e) => setUsername(e.currentTarget.value)}
                 disabled={busy}
+                // Standard autofill tokens: let the browser remember and
+                // suggest previously used user names (like it does for email).
+                name="username"
+                autoComplete="username"
               />
 
               {/* Every factor signs a user up OR in — the server decides from
@@ -453,6 +457,8 @@ function App() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') void submitEmail()
                             }}
+                            name="email"
+                            autoComplete="email"
                           />
                           <Button fullWidth onClick={submitEmail} loading={busy}>
                             Send link
@@ -478,6 +484,8 @@ function App() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') void submitOtpRequest()
                             }}
+                            name="tel"
+                            autoComplete="tel"
                           />
                           <Button fullWidth onClick={submitOtpRequest} loading={busy}>
                             Send code

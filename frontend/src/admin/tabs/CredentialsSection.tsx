@@ -480,6 +480,8 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
               value={email}
               onChange={(e) => setEmail(e.currentTarget.value)}
               disabled={busy || (!isSelf && !manageable)}
+              name="email"
+              autoComplete="email"
             />
             <Button
               onClick={addEmail}
@@ -541,6 +543,8 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                 value={mobile}
                 onChange={(e) => setMobile(e.currentTarget.value)}
                 disabled={busy || (!isSelf && !manageable)}
+                name="tel"
+                autoComplete="tel"
               />
               <Button
                 onClick={addMobile}
