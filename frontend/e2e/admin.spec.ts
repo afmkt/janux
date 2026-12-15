@@ -58,5 +58,28 @@ test.describe('admin SPA', () => {
       await expect(page.getByRole('row', { name: /admin/i }).first()).toBeVisible({
          timeout: 15_000,
          })
-      })
-})
+       })
+
+   test('lands a non-admin on the account page', async ({ page }) => {
+      const { baseURL, mockUrl } = readState()
+      await page.goto(`${baseURL}/login`)
+      await page.getByLabel(/Username/i).fill('user')
+      // The email factor is collapsed behind an accordion — open it first.
+      await page.getByRole('button', { name: /Email link/i }).click()
+      await page.getByLabel(/Email address/i).fill('user@example.com')
+      await page.getByRole('button', { name: /^Send link$/i }).click()
+      await expect(page.getByText(/Check your inbox/i)).toBeVisible()
+      // The mock keeps only the last link — narrow to this ceremony's mail so
+      // an earlier test's admin link cannot leak in.
+      const link = await latestMagicLink(mockUrl, 10_000, 'user')
+      await page.goto(`${baseURL}/login?${link}`)
+      // Post-auth routes to /admin, whose default landing is the users
+      // directory; the console's role guard must bounce this non-admin
+      // session to its own account page instead of a protect_admin 403.
+      await expect(page).toHaveURL(/\/admin#account/)
+      await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
+      await expect(page.getByText(/^My account$/).first()).toBeVisible()
+      // The admin-only Users directory must not render for this session.
+      await expect(page.getByText(/^Users$/)).toHaveCount(0)
+   })
+ })

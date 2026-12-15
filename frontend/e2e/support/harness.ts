@@ -193,6 +193,9 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
         'data_dir = "' + dataDir + '"',
         'encryption_key = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"',
         'trust_forwarded_headers = false',
+        // Test-only knob (same as tests/common.rs): the suite fires several
+        // magic links per minute from one IP, past the 6/min auth quota.
+        'disable_rate_limits = true',
         '',
         '[bind]',
         'address = "127.0.0.1"',
@@ -207,7 +210,7 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
         ']',
         'users = [',
         '     { name = "admin", active = true, roles = ["root","admin","user"], email = "admin@example.com" },',
-        '     { name = "user", active = true, roles = ["user"] }',
+        '     { name = "user", active = true, roles = ["user"], email = "user@example.com" }',
         ']',
         '',
         '[seed.resend]',
@@ -326,14 +329,24 @@ export function readState(): EnvUrls {
    return JSON.parse(readFileSync(join(REPO_ROOT, 'frontend', 'e2e', '.state.json'), 'utf-8')) as EnvUrls;
 }
 
-export async function latestMagicLink(mockUrl: string, timeoutMs = 10_000): Promise<string> {
+export async function latestMagicLink(
+   mockUrl: string,
+   timeoutMs = 10_000,
+   username?: string,
+): Promise<string> {
    const deadline = Date.now() + timeoutMs;
    let sawLink = false;
    while (Date.now() <= deadline) {
-      const link = await getLink(mockUrl);
-      sawLink = link.length > 0;
-      if (link.includes('token=')) return link;
-      await new Promise((r) => setTimeout(r, 100));
-        }
+     const link = await getLink(mockUrl);
+     sawLink = link.length > 0;
+     // The mock keeps only the LAST link, so a later test must not pick up an
+     // earlier test's stale one: `username` narrows to this ceremony's mail.
+     if (
+       link.includes('token=') &&
+       (!username || new RegExp('[?&]username=' + username + '(&|$)').test(link))
+     )
+       return link;
+     await new Promise((r) => setTimeout(r, 100));
+   }
    throw new Error('never received a magic link' + (sawLink ? ' (got a token-less link)' : ''));
 }

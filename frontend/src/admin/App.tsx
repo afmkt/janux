@@ -17,7 +17,7 @@ import '@mantine/core/styles.css'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession } from '../shared/session'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
-import { useWhoami, type SessionMe } from './common'
+import { isAdmin, useWhoami, type SessionMe } from './common'
 import { WhoamiProvider } from './whoami'
 import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
@@ -163,11 +163,15 @@ function Sidebar({
   openGroup,
   onToggleGroup,
   onNavigate,
+  items,
 }: {
   section: Section
   openGroup: string | null
   onToggleGroup: (group: string | null) => void
   onNavigate: (section: Section) => void
+  /** Nav entries the current session may open — admins see everything,
+   *  everyone else only the self-service `account` panel. */
+  items: NavEntry[]
 }) {
   return (
     <Accordion
@@ -177,8 +181,8 @@ function Sidebar({
       onChange={onToggleGroup}
     >
       {GROUPS.map((group) => {
-        const items = NAV.filter((n) => n.group === group)
-        if (items.length === 0) return null
+        const groupItems = items.filter((n) => n.group === group)
+        if (groupItems.length === 0) return null
         return (
           <Accordion.Item key={group} value={group}>
             <Accordion.Control>
@@ -188,7 +192,7 @@ function Sidebar({
             </Accordion.Control>
             <Accordion.Panel>
               <Stack gap="xs" pt="xs">
-                {items.map((item) => (
+                {groupItems.map((item) => (
                   <Button
                     key={item.section}
                     fullWidth
@@ -322,6 +326,20 @@ function Console() {
     setOpened(false)
   }
 
+  // Every section except `account` sits behind the server's `protect_admin`
+  // guard, and the default landing (empty hash) is the users directory — so a
+  // non-admin session would 403 the moment it lands. Bounce non-admins (and
+  // deep-links into admin sections) to their own account page instead. The
+  // hashchange listener above turns the new hash into route/accordion state.
+  useEffect(() => {
+    if (!me || isAdmin(me)) return
+    if (route.section !== 'account') window.location.hash = hashFor('account')
+  }, [me, route.section])
+
+  // While whoami is in flight the role is unknown, so keep the full nav to
+  // avoid a flash; once resolved, a non-admin only gets the Account group.
+  const navItems = me === null || isAdmin(me) ? NAV : NAV.filter((n) => n.section === 'account')
+
   const selectUser = (username: string | null) => {
     window.location.hash = hashFor('users', username)
     setRoute({ section: 'users', user: username })
@@ -375,6 +393,7 @@ function Console() {
             openGroup={openGroup}
             onToggleGroup={setOpenGroup}
             onNavigate={navigate}
+            items={navItems}
           />
         </aside>
 
