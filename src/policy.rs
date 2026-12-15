@@ -807,7 +807,7 @@ mod snippet_tests {
     #[test]
     fn minimal_policy_omits_defaulted_fields() {
         let dto = minimal();
-        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        let text = crate::utils::toml_snippet("policies", std::slice::from_ref(&dto)).unwrap();
         assert!(text.starts_with("policies = [\n"), "got:\n{text}");
         assert!(text.ends_with(']'), "got:\n{text}");
         // Defaulted fields stay out — compact house style, as in the example file.
@@ -835,7 +835,7 @@ mod snippet_tests {
             mfa: true,
             allowed: false,
         };
-        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        let text = crate::utils::toml_snippet("policies", std::slice::from_ref(&dto)).unwrap();
         assert!(text.contains(r#"action = "GET""#), "got:\n{text}");
         assert!(text.contains("mfa = true"), "got:\n{text}");
         assert!(text.contains("allowed = false"), "got:\n{text}");
@@ -854,7 +854,7 @@ mod snippet_tests {
             allowed: false,
             ..minimal()
         };
-        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        let text = crate::utils::toml_snippet("policies", std::slice::from_ref(&dto)).unwrap();
         assert!(text.contains("allowed = false"), "got:\n{text}");
         let doc: PoliciesDoc = toml::from_str(&text).unwrap();
         assert_eq!(doc.policies, vec![dto]);

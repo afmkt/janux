@@ -717,7 +717,7 @@ mod snippet_tests {
     #[test]
     fn provider_snippet_round_trips_and_includes_secret() {
         let dto = github();
-        let text = crate::utils::toml_snippet("providers", &[dto.clone()]).unwrap();
+        let text = crate::utils::toml_snippet("providers", std::slice::from_ref(&dto)).unwrap();
         assert!(text.starts_with("providers = [\n"), "got:\n{text}");
         // The seed file is the secret's home: the snippet must carry it.
         assert!(text.contains(r#"client_secret = "s3cr3t""#), "got:\n{text}");
@@ -746,7 +746,7 @@ mod snippet_tests {
             scopes: None,
             oauth2: None,
         };
-        let text = crate::utils::toml_snippet("providers", &[dto.clone()]).unwrap();
+        let text = crate::utils::toml_snippet("providers", std::slice::from_ref(&dto)).unwrap();
         assert!(!text.contains("scopes"), "got:\n{text}");
         assert!(!text.contains("oauth2"), "got:\n{text}");
         let doc: SocialDTO = toml::from_str(&text).unwrap();
