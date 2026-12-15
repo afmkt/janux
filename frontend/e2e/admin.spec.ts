@@ -51,10 +51,12 @@ test.describe('admin SPA', () => {
        // console renders and its admin APIs authorize against the live server.
       await page.goto(`${baseURL}/admin`)
       await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
-      await expect(page.getByText(/^Users$/)).toBeVisible()
-      // The users list loads the seeded admin from the real API; assert the row
-      // itself (not a bare /admin/ match, which also hits the "First admin"
-      // label and the roles column).
+      // The default landing (empty hash) is the account page for every role.
+      await expect(page.getByText(/^My account$/).first()).toBeVisible()
+      // An admin can still open the users directory; it loads the seeded admin
+      // from the real API — assert the row itself (not a bare /admin/ match,
+      // which also hits the "First admin" label and the roles column).
+      await page.goto(`${baseURL}/admin#users`)
       await expect(page.getByRole('row', { name: /admin/i }).first()).toBeVisible({
          timeout: 15_000,
          })
@@ -73,10 +75,10 @@ test.describe('admin SPA', () => {
       // an earlier test's admin link cannot leak in.
       const link = await latestMagicLink(mockUrl, 10_000, 'user')
       await page.goto(`${baseURL}/login?${link}`)
-      // Post-auth routes to /admin, whose default landing is the users
-      // directory; the console's role guard must bounce this non-admin
-      // session to its own account page instead of a protect_admin 403.
-      await expect(page).toHaveURL(/\/admin#account/)
+      // Post-auth routes to /admin, whose default landing is the account page
+      // for every role — a non-admin session must never hit a protect_admin
+      // 403 on arrival (the role guard bounces deep links into admin sections).
+      await expect(page).toHaveURL(/\/admin/)
       await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
       await expect(page.getByText(/^My account$/).first()).toBeVisible()
       // The admin-only Users directory must not render for this session.

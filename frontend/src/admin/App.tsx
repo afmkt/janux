@@ -67,10 +67,10 @@ const NAV: NavEntry[] = [
   { section: 'users', label: 'Users', group: 'Identity' },
   { section: 'roles', label: 'Roles', group: 'Identity' },
   { section: 'policies', label: 'Policies', group: 'Identity' },
-  { section: 'tenants', label: 'Tenants & Domains', group: 'Tenants' },
+  { section: 'tenants', label: 'Domains', group: 'Tenants' },
   { section: 'providers', label: 'Social providers', group: 'OAuth' },
   { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
-  { section: 'oidc', label: 'Dynamic registration', group: 'OAuth' },
+  { section: 'oidc', label: 'Dynamic', group: 'OAuth' },
   { section: 'keys', label: 'Signing keys', group: 'Setup' },
   { section: 'metrics', label: 'Metrics', group: 'Setup' },
   { section: 'account', label: 'My account', group: 'Account' },
@@ -95,9 +95,11 @@ interface RouteState {
 //   #roles, #account → top-level sections
 // A hash keeps deep-links and back/forward working without a new server route
 // — the catch-all serves admin.html and the hash never reaches janux.
+// Empty/unknown hashes land on `account` — the one section every role may
+// see, so no session 403s on arrival.
 function routeFromHash(): RouteState {
   const raw = window.location.hash.replace(/^#/, '')
-  if (!raw) return { section: 'users', user: null }
+  if (!raw) return { section: 'account', user: null }
 
   // #users/<name> — name is path-segment encoded
   if (raw === 'users' || raw.startsWith('users/')) {
@@ -111,7 +113,7 @@ function routeFromHash(): RouteState {
   if (NAV.some((n) => n.section === raw)) {
     return { section: raw as Section, user: null }
   }
-  return { section: 'users', user: null }
+  return { section: 'account', user: null }
 }
 
 function hashFor(section: Section, user: string | null = null): string {
@@ -327,10 +329,10 @@ function Console() {
   }
 
   // Every section except `account` sits behind the server's `protect_admin`
-  // guard, and the default landing (empty hash) is the users directory — so a
-  // non-admin session would 403 the moment it lands. Bounce non-admins (and
-  // deep-links into admin sections) to their own account page instead. The
-  // hashchange listener above turns the new hash into route/accordion state.
+  // guard. The default landing (empty hash) is now `account` for every role,
+  // but a non-admin can still deep-link into an admin section — bounce them
+  // back to their own account page instead of a 403. The hashchange listener
+  // above turns the new hash into route/accordion state.
   useEffect(() => {
     if (!me || isAdmin(me)) return
     if (route.section !== 'account') window.location.hash = hashFor('account')

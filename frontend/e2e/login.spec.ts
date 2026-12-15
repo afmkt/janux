@@ -58,8 +58,9 @@ test.describe('login SPA', () => {
       await page.getByRole('button', { name: /Email link/i }).click()
       await page.getByLabel(/Email address/i).fill(ADMIN.email)
 
-       // 2. "Send link" fires the real POST /api/v1/auth/email/request.
-      await page.getByRole('button', { name: /^Send link$/i }).click()
+       // 2. Enter in the email input fires the real POST
+      //    /api/v1/auth/email/request (the click path is covered by admin.spec).
+      await page.getByLabel(/Email address/i).press('Enter')
       await expect(page.getByText(/Check your inbox/i)).toBeVisible()
 
        // 3. Pull the genuine ceremony link out of the captured email and follow

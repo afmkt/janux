@@ -450,6 +450,9 @@ function App() {
                             value={emailIdentifier}
                             onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
                             disabled={busy}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void submitEmail()
+                            }}
                           />
                           <Button fullWidth onClick={submitEmail} loading={busy}>
                             Send link
@@ -472,6 +475,9 @@ function App() {
                             value={otpIdentifier}
                             onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
                             disabled={busy}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void submitOtpRequest()
+                            }}
                           />
                           <Button fullWidth onClick={submitOtpRequest} loading={busy}>
                             Send code
@@ -630,6 +636,9 @@ function App() {
                 disabled={busy}
                 inputMode="numeric"
                 autoComplete="one-time-code"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void submitOtpVerify()
+                }}
               />
               <Button fullWidth onClick={submitOtpVerify} loading={busy}>
                 Verify
