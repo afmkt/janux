@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Autocomplete,
   Button,
@@ -15,6 +15,7 @@ import {
 import {
   openapiSocialAddProvider,
   openapiSocialAllProviders,
+  openapiSocialProviderSnippet,
   openapiSocialRemoveProvider,
   openapiSocialSocialPresets,
   type OpenapiConfigProviderPreset,
@@ -41,6 +42,18 @@ function ProvidersTab() {
   const [clientSecret, setClientSecret] = useState('')
   const [redirectUri, setRedirectUri] = useState('')
   const [copied, setCopied] = useState(false)
+  const [snippet, setSnippet] = useState<string | null>(null)
+  const [snippetCopied, setSnippetCopied] = useState(false)
+  const snippetReq = useRef(0)
+
+  // All five required fields filled: gates the live snippet fetch and the
+  // snippet box, replacing the create guard's inline trim conjunction.
+  const complete =
+    name.trim() !== '' &&
+    issuerUrl.trim() !== '' &&
+    clientId.trim() !== '' &&
+    clientSecret.trim() !== '' &&
+    redirectUri.trim() !== ''
 
   // Preset issuers the operator can pick from, seeded via janux.toml
   // `[seed.social]`; a tenant with none shows free text only.
@@ -120,8 +133,48 @@ function ProvidersTab() {
     setRedirectUri(suggestedRedirect)
   }
 
+  // Live janux.toml snippet for the form being typed: rendered server-side
+  // from the seeder's own SocialProviderDTO, so it can never drift from the
+  // [seed.social] schema. Debounced 300 ms; stale responses are dropped via
+  // the request counter; only complete forms are sent. Failures stay silent —
+  // Create surfaces real errors. The snippet carries the client_secret: its
+  // destination is the operator's own config file, and the server never logs
+  // request bodies on this route.
+  useEffect(() => {
+    if (!complete) return
+    const id = ++snippetReq.current
+    const t = window.setTimeout(async () => {
+      const { data, response } = await openapiSocialProviderSnippet({
+        body: {
+          name: name.trim(),
+          issuer_url: issuerUrl.trim(),
+          client_id: clientId.trim(),
+          client_secret: clientSecret.trim(),
+          redirect_uri: redirectUri.trim(),
+          ...(presetOAuth2 ? { oauth2: presetOAuth2 } : {}),
+        },
+      })
+      if (id !== snippetReq.current || !response?.ok) return
+      setSnippet(envelope<string>(data).data ?? null)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [name, issuerUrl, clientId, clientSecret, redirectUri, presetOAuth2, complete])
+
+  // The snippet is paste-ready janux.toml; clipboard failures (non-secure
+  // context) leave the box visible for manual copy, as with the redirect URL.
+  const copySnippet = async () => {
+    if (!snippet) return
+    try {
+      await navigator.clipboard.writeText(snippet)
+      setSnippetCopied(true)
+      window.setTimeout(() => setSnippetCopied(false), 1500)
+    } catch {
+      // non-secure context: the snippet stays visible for manual selection
+    }
+  }
+
   const create = async () => {
-    if (!name.trim() || !issuerUrl.trim() || !clientId.trim() || !clientSecret.trim() || !redirectUri.trim()) return
+    if (!complete) return
     const { ok } = await run(() =>
       openapiSocialAddProvider({
         body: {
@@ -243,6 +296,20 @@ function ProvidersTab() {
           Create
         </Button>
       </Group>
+      {snippet && complete ? (
+        <Stack gap="xs">
+          <Group justify="space-between">
+            <Text size="xs" c="dimmed">
+              janux.toml seed snippet — add it to your config to persist this
+              provider across restarts
+            </Text>
+            <Button size="xs" variant="subtle" onClick={copySnippet}>
+              {snippetCopied ? 'Copied' : 'Copy'}
+            </Button>
+          </Group>
+          <Code block>{snippet}</Code>
+        </Stack>
+      ) : null}
       <Table>
         <Table.Thead>
           <Table.Tr>

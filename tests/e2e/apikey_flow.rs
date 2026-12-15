@@ -107,7 +107,9 @@ async fn list_and_revoke_a_minted_key() {
         .expect("mint request");
     assert_eq!(mint.status(), reqwest::StatusCode::OK, "mint the key");
     let mint_body: serde_json::Value = mint.json().await.expect("mint json body");
-    let key_id = mint_body["data"]["id"].as_str().expect("mint returns a registry id");
+    let key_id = mint_body["data"]["id"]
+        .as_str()
+        .expect("mint returns a registry id");
 
     // 2. List: the key appears, non-secret (no token field), active.
     let list = client
@@ -117,7 +119,11 @@ async fn list_and_revoke_a_minted_key() {
         .send()
         .await
         .expect("list request");
-    assert_eq!(list.status(), reqwest::StatusCode::OK, "a session may list its own keys");
+    assert_eq!(
+        list.status(),
+        reqwest::StatusCode::OK,
+        "a session may list its own keys"
+    );
     let list_body: serde_json::Value = list.json().await.expect("list json body");
     let items = list_body["data"]["items"].as_array().expect("items array");
     let mine = items
@@ -198,7 +204,9 @@ async fn api_key_cannot_manage_keys() {
         .await
         .expect("mint request");
     let mint_body: serde_json::Value = mint.json().await.expect("mint json body");
-    let api_key = mint_body["data"]["access_token"].as_str().expect("a minted token");
+    let api_key = mint_body["data"]["access_token"]
+        .as_str()
+        .expect("a minted token");
 
     // Both management verbs refuse an API-key presenter.
     let list = client
@@ -270,7 +278,9 @@ async fn admin_manages_a_target_users_api_keys() {
         Some("api_key+jwt"),
         "the target key carries the api_key+jwt marker"
     );
-    let key_id = mint_body["data"]["id"].as_str().expect("admin mint returns a registry id");
+    let key_id = mint_body["data"]["id"]
+        .as_str()
+        .expect("admin mint returns a registry id");
 
     // 3. List the target's keys through the admin endpoint (name-targeted).
     let list = client

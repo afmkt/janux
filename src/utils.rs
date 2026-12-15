@@ -155,6 +155,56 @@ pub fn render_admin_error(res: &mut Response, err: anyhow::Error) {
     }
 }
 
+/// Render seed-ready inline TOML — `key = [\n  { … },\n]` — from the very
+/// same structs the seeder parses ([`crate::policy::PolicyDTO`],
+/// [`crate::config::SocialProviderDTO`]), so the admin "copy snippet" boxes
+/// can never drift from the `[seed]` schema they target.
+///
+/// `toml::to_string` emits expanded `[[key]]`-style tables; this reparses
+/// into a [`toml::Table`] and re-emits each row as one inline table, matching
+/// the compact style of `examples/janux.example.toml`. Fields carrying
+/// `skip_serializing_if` at their defaults are omitted. Keys sort
+/// alphabetically (`toml::Table` is a `BTreeMap`); values travel through
+/// serde, so externally tagged enums (`source = "User"`,
+/// `target = { FromPath = { pname = "id" } }`) format with no schema
+/// knowledge here.
+pub fn toml_snippet<T: Serialize>(key: &str, items: &[T]) -> anyhow::Result<String> {
+    let mut out = format!("{key} = [\n");
+    for item in items {
+        let table: toml::Table = toml::from_str(&toml::to_string(item)?)?;
+        let fields: Vec<String> = table
+            .iter()
+            .map(|(k, v)| format!("{k} = {}", inline_toml(v)))
+            .collect();
+        out.push_str(&format!("  {{ {} }},\n", fields.join(", ")));
+    }
+    out.push(']');
+    Ok(out)
+}
+
+/// One TOML value as inline syntax: scalars via their `Display`/`Debug`
+/// form, arrays and tables recursively inlined (`[a, b]` / `{ k = v }`).
+fn inline_toml(v: &toml::Value) -> String {
+    match v {
+        toml::Value::String(s) => format!("{s:?}"),
+        toml::Value::Integer(i) => i.to_string(),
+        toml::Value::Float(f) => f.to_string(),
+        toml::Value::Boolean(b) => b.to_string(),
+        toml::Value::Array(a) => {
+            let parts: Vec<String> = a.iter().map(inline_toml).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        toml::Value::Table(t) => {
+            let parts: Vec<String> = t
+                .iter()
+                .map(|(k, v)| format!("{k} = {}", inline_toml(v)))
+                .collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApiResponse<T> {
     pub ok: bool,
@@ -2352,11 +2402,15 @@ mod tests {
         assert!(ApiProblem::unauthorized().detail.is_none());
         assert!(ApiProblem::forbidden().detail.is_none());
         assert!(
-            ApiProblem::unauthorized_reason("token is revoked").detail.is_none(),
+            ApiProblem::unauthorized_reason("token is revoked")
+                .detail
+                .is_none(),
             "a rejected-token reason must not leak in production"
         );
         assert!(
-            ApiProblem::forbidden_reason("missing role 'admin'").detail.is_none(),
+            ApiProblem::forbidden_reason("missing role 'admin'")
+                .detail
+                .is_none(),
             "a missing-role reason must not leak in production"
         );
         // The client-caused / non-secret errors are never gated.
@@ -2383,11 +2437,15 @@ mod tests {
             Some("no valid session")
         );
         assert_eq!(
-            ApiProblem::unauthorized_reason("token is revoked").detail.as_deref(),
+            ApiProblem::unauthorized_reason("token is revoked")
+                .detail
+                .as_deref(),
             Some("token is revoked")
         );
         assert_eq!(
-            ApiProblem::forbidden_reason("missing role 'admin'").detail.as_deref(),
+            ApiProblem::forbidden_reason("missing role 'admin'")
+                .detail
+                .as_deref(),
             Some("missing role 'admin'")
         );
         // Non-gated errors keep their detail regardless of the flag.

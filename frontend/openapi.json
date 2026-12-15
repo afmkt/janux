@@ -3807,6 +3807,45 @@
         "summary": "List all policies in a tenant"
       }
     },
+    "/api/v1/admin/policy/snippet": {
+      "post": {
+        "description": "The `domain` is the request's tenant domain (same `Host` resolution as\n[`add_policy`]); an unresolvable `Host` falls back to the body's `domain`,\nthen to a `<domain>` placeholder for the operator to replace.\n\nNo target detail is recorded: the route is hit live while typing, and the\nrouter's `audit` hoop already logs method/path/status/actor without ever\ntouching request or response bodies.",
+        "operationId": "openapi.policy.snippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.policy.PolicyEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                }
+              }
+            },
+            "description": "Success — `policies = [...]` TOML snippet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Render a janux.toml policies snippet for a policy form (no DB write)"
+      }
+    },
     "/api/v1/admin/provider/create": {
       "post": {
         "operationId": "openapi.social.add_provider",
@@ -3959,6 +3998,45 @@
           }
         },
         "summary": "List social provider presets (issuer-URL picker data)"
+      }
+    },
+    "/api/v1/admin/provider/snippet": {
+      "post": {
+        "description": "`client_secret` IS rendered — the snippet's destination is the operator's\nown `janux.toml`, the secret's home — but it is never logged: the router's\n`audit` hoop records method/path/status/actor only, and this handler\nrecords no target detail (the route is hit live while typing).",
+        "operationId": "openapi.social.provider_snippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.social.AddProvider"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                }
+              }
+            },
+            "description": "Success — `providers = [...]` TOML snippet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Render a janux.toml providers snippet for a provider form (no DB write)"
       }
     },
     "/api/v1/admin/role/create": {

@@ -585,7 +585,7 @@ pub struct ProviderPreset {
 /// `admin/provider/create` shape: `client_secret` is encrypted at rest like
 /// every other stored secret, and `redirect_uri` is validated fail-closed
 /// against the tenant's own domains at seed time.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Clone)]
 pub struct SocialProviderDTO {
     /// The provider's id — the label on the login page's button.
     pub id: String,
@@ -599,12 +599,12 @@ pub struct SocialProviderDTO {
     /// Optional scope list; defaults to the OIDC `openid email profile` set.
     /// OAuth2-only providers should set their own (e.g. `read:user`,
     /// `user:email`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
     /// OAuth2-only endpoint/identity config. When present the provider is
     /// OAuth2-only (no `/.well-known` discovery) and `issuer_url` is a display
     /// / dedup key only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth2: Option<crate::social::OAuth2Config>,
 }
 
@@ -688,4 +688,68 @@ pub async fn all_configs(req: &mut Request, depot: &mut Depot, res: &mut Respons
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::*;
+    use crate::social::OAuth2Config;
+
+    fn github() -> SocialProviderDTO {
+        SocialProviderDTO {
+            id: "github".to_string(),
+            client_id: "Iv1.abc".to_string(),
+            client_secret: "s3cr3t".to_string(),
+            issuer_url: "https://github.com".to_string(),
+            redirect_uri: "https://tenant.test/api/v1/auth/social/github/verify".to_string(),
+            scopes: Some(vec!["read:user".to_string(), "user:email".to_string()]),
+            oauth2: Some(OAuth2Config {
+                auth_uri: "https://github.com/login/oauth/authorize".to_string(),
+                token_uri: "https://github.com/login/oauth/access_token".to_string(),
+                user_uri: "https://api.github.com/user".to_string(),
+                subject: "id".to_string(),
+                email: None,
+                email_uri: Some("https://api.github.com/user/emails".to_string()),
+            }),
+        }
+    }
+
+    #[test]
+    fn provider_snippet_round_trips_and_includes_secret() {
+        let dto = github();
+        let text = crate::utils::toml_snippet("providers", &[dto.clone()]).unwrap();
+        assert!(text.starts_with("providers = [\n"), "got:\n{text}");
+        // The seed file is the secret's home: the snippet must carry it.
+        assert!(text.contains(r#"client_secret = "s3cr3t""#), "got:\n{text}");
+        assert!(
+            text.contains(r#"scopes = ["read:user", "user:email"]"#),
+            "got:\n{text}"
+        );
+        assert!(
+            text.contains(r#"oauth2 = { auth_uri = "https://github.com/login/oauth/authorize""#),
+            "got:\n{text}"
+        );
+        // Parses back as the seeder's own `SocialDTO` — the drift alarm.
+        let doc: SocialDTO = toml::from_str(&text).unwrap();
+        assert_eq!(doc.providers, vec![dto]);
+        assert!(doc.presets.is_empty());
+    }
+
+    #[test]
+    fn minimal_provider_omits_optional_blocks() {
+        let dto = SocialProviderDTO {
+            id: "google".to_string(),
+            client_id: "gid".to_string(),
+            client_secret: "gsec".to_string(),
+            issuer_url: "https://accounts.google.com".to_string(),
+            redirect_uri: "https://tenant.test/api/v1/auth/social/google/verify".to_string(),
+            scopes: None,
+            oauth2: None,
+        };
+        let text = crate::utils::toml_snippet("providers", &[dto.clone()]).unwrap();
+        assert!(!text.contains("scopes"), "got:\n{text}");
+        assert!(!text.contains("oauth2"), "got:\n{text}");
+        let doc: SocialDTO = toml::from_str(&text).unwrap();
+        assert_eq!(doc.providers, vec![dto]);
+    }
 }

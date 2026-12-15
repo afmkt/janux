@@ -537,7 +537,9 @@ pub struct OnboardTotpRequest {
 )]
 pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
     if let Some(body) = extract::<OnboardTotpRequest>(req, None).await {
         crate::audit::record_target_detail(res, "auth", &body.username, "factor=totp");
         if !body.username.is_empty()
@@ -563,8 +565,7 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
                 Some(domain.clone()),
                 body.username.clone(),
-            )
-            && let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url())
+            ) && let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url())
             {
                 TOTP_ONBOARD_CACHE
                     .insert(format!("{}:{}", domain, token), secret)
@@ -643,8 +644,9 @@ async fn verify_totp(
             // Onboard tokens are UUIDs and enroll tokens are JWTs, so the two
             // caches can never collide.
             if let Some(token) = verify_reqest.token.as_deref()
-                && let Some(secret) =
-                    TOTP_ONBOARD_CACHE.get_one_shot(&format!("{}:{}", domain, token)).await
+                && let Some(secret) = TOTP_ONBOARD_CACHE
+                    .get_one_shot(&format!("{}:{}", domain, token))
+                    .await
             {
                 // ── sign-up completion ──
                 // Confirm the code against the cached secret BEFORE provisioning.
@@ -942,7 +944,9 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
             "list",
             &format!("user={},flow=list", target_name),
         );
-        if !target_name.is_empty() && let Ok(target) = tenant.user(&target_name).await {
+        if !target_name.is_empty()
+            && let Ok(target) = tenant.user(&target_name).await
+        {
             if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
                 crate::utils::render_admin_error(res, e);
                 return;
@@ -1067,7 +1071,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
-    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
     let Some(req_request) = crate::utils::extract::<RemoveSelfRequest>(req, None).await else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error("Invalid request")));
@@ -1112,7 +1118,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::validation_error("Failed to remove TOTP credential")));
+            res.render(Json(ApiProblem::validation_error(
+                "Failed to remove TOTP credential",
+            )));
         }
     }
 }
@@ -2075,9 +2083,11 @@ mod tests {
         session: impl salvo::Handler,
     ) -> Service {
         Service::new(
-            Router::new()
-                .hoop(salvo::affix_state::inject(state))
-                .push(Router::with_path("totp/remove").hoop(session).post(remove_self)),
+            Router::new().hoop(salvo::affix_state::inject(state)).push(
+                Router::with_path("totp/remove")
+                    .hoop(session)
+                    .post(remove_self),
+            ),
         )
     }
 
@@ -2182,7 +2192,11 @@ mod tests {
         let service = Service::new(
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
-                .push(Router::with_path("totp/list").hoop(inject_alice_id_session).post(list_totp)),
+                .push(
+                    Router::with_path("totp/list")
+                        .hoop(inject_alice_id_session)
+                        .post(list_totp),
+                ),
         );
         let res = salvo::test::TestClient::post("http://localhost/totp/list")
             .add_header("Host", DOMAIN, true)
@@ -2204,7 +2218,11 @@ mod tests {
         let service = Service::new(
             Router::new()
                 .hoop(salvo::affix_state::inject(state.clone()))
-                .push(Router::with_path("totp/list").hoop(inject_alice_session).post(list_totp)),
+                .push(
+                    Router::with_path("totp/list")
+                        .hoop(inject_alice_session)
+                        .post(list_totp),
+                ),
         );
         let res = salvo::test::TestClient::post("http://localhost/totp/list")
             .add_header("Host", DOMAIN, true)

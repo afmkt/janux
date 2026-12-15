@@ -1,15 +1,27 @@
-import { useCallback, useState } from 'react'
-import { Badge, Button, Checkbox, Group, Select, Stack, Table, TextInput } from '@mantine/core'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Code,
+  Group,
+  Select,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from '@mantine/core'
 import {
   openapiPolicyAddPolicy,
   openapiPolicyAllPolicies,
   openapiPolicyDeletePolicy,
+  openapiPolicySnippet,
   openapiRoleAllRoles,
   type OpenapiDbHttpMethod,
   type OpenapiPolicyResolverSourceResolver,
   type OpenapiPolicyResolverTargetResolver,
 } from '../../api'
-import { fetchAllPages, sessionExpired } from '../api'
+import { envelope, fetchAllPages, sessionExpired } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useMount, type RoleRow } from '../common'
 
@@ -38,6 +50,14 @@ function PoliciesTab() {
   // G-163: deny policies are first-class server-side (a deny outranks
   // every allow) — the UI could neither create nor see them before.
   const [allowed, setAllowed] = useState(true)
+
+  // Live janux.toml snippet for the form being typed: rendered server-side
+  // from the seeder's own PolicyDTO, so it can never drift from the [seed]
+  // schema. Debounced 300 ms; stale responses are dropped via the request
+  // counter. Failures stay silent — Create surfaces real errors.
+  const [snippet, setSnippet] = useState<string | null>(null)
+  const [snippetCopied, setSnippetCopied] = useState(false)
+  const snippetReq = useRef(0)
 
   // Policies and the role dropdown load in parallel; a 403/401 on either
   // still routes through the shared handlers below.
@@ -83,6 +103,59 @@ function PoliciesTab() {
     if (!ok) return
     setResource('')
     void load()
+  }
+
+  // Render-scope gate: while the JSON target box is unparseable (or no role
+  // is picked) the box is hidden rather than synchronously cleared inside the
+  // effect — Create fails on the same conditions anyway.
+  const targetValid = (() => {
+    try {
+      JSON.parse(target)
+      return true
+    } catch {
+      return false
+    }
+  })()
+
+  useEffect(() => {
+    if (!role) return
+    let parsedTarget: OpenapiPolicyResolverTargetResolver
+    try {
+      parsedTarget = JSON.parse(target) as OpenapiPolicyResolverTargetResolver
+    } catch {
+      return
+    }
+    const id = ++snippetReq.current
+    const t = window.setTimeout(async () => {
+      const { data, response } = await openapiPolicySnippet({
+        body: {
+          resource: resource.trim(),
+          domain: '',
+          role,
+          action: (action ?? null) as OpenapiDbHttpMethod | null,
+          source,
+          target: parsedTarget,
+          mfa,
+          allowed,
+        },
+      })
+      if (id !== snippetReq.current || !response?.ok) return
+      setSnippet(envelope<string>(data).data ?? null)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [resource, role, action, source, target, mfa, allowed])
+
+  // The snippet is paste-ready janux.toml; clipboard failures (non-secure
+  // context) leave the box visible for manual copy, as with the redirect URL.
+  const copySnippet = async () => {
+    if (!snippet) return
+    try {
+      await navigator.clipboard.writeText(snippet)
+      setSnippetCopied(true)
+      window.setTimeout(() => setSnippetCopied(false), 1500)
+    } catch {
+      // non-secure context: the snippet stays visible for manual selection
+    }
   }
 
   const remove = async (p: PolicyRow) => {
@@ -171,6 +244,20 @@ function PoliciesTab() {
           Create
         </Button>
       </Group>
+      {snippet && role && targetValid ? (
+        <Stack gap="xs">
+          <Group justify="space-between">
+            <Text size="xs" c="dimmed">
+              janux.toml seed snippet — add it to your config to persist this
+              policy across restarts
+            </Text>
+            <Button size="xs" variant="subtle" onClick={copySnippet}>
+              {snippetCopied ? 'Copied' : 'Copy'}
+            </Button>
+          </Group>
+          <Code block>{snippet}</Code>
+        </Stack>
+      ) : null}
       <Table>
         <Table.Thead>
           <Table.Tr>

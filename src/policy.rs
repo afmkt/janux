@@ -78,21 +78,21 @@ pub enum Source {
 /// a *grant* over the default-deny baseline — write `allowed = false` for an
 /// explicit deny). `domain` and `role` stay required: they name the tenant and
 /// the grantee, so they have no safe default.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, ToSchema)]
 pub struct PolicyDTO {
     pub domain: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub resource: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<HttpMethod>,
     pub role: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_nothing_source")]
     pub source: SourceResolver,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_nothing_target")]
     pub target: TargetResolver,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub mfa: bool,
-    #[serde(default = "policy_default_allow")]
+    #[serde(default = "policy_default_allow", skip_serializing_if = "is_true")]
     pub allowed: bool,
 }
 
@@ -100,6 +100,22 @@ pub struct PolicyDTO {
 /// the default-deny baseline.
 fn policy_default_allow() -> bool {
     true
+}
+
+/// `skip_serializing_if` predicates for [`PolicyDTO`]: a seeded snippet shows
+/// only fields that deviate from the documented defaults, keeping generated
+/// `policies = [...]` rows as compact as `examples/janux.example.toml`.
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_true(v: &bool) -> bool {
+    *v
+}
+fn is_nothing_source(v: &SourceResolver) -> bool {
+    *v == SourceResolver::Nothing
+}
+fn is_nothing_target(v: &TargetResolver) -> bool {
+    *v == TargetResolver::Nothing
 }
 impl PolicyDTO {
     pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
@@ -703,4 +719,144 @@ pub async fn delete_policy(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+/// Render a seed-ready `policies = [...]` TOML snippet from the same request
+/// shape [`add_policy`] accepts — no DB write, no cache touch. The admin form
+/// shows the exact `[seed]` row that would recreate the typed policy, built
+/// from [`PolicyDTO`] itself so the snippet can never drift from the seeder's
+/// schema.
+///
+/// The `domain` is the request's tenant domain (same `Host` resolution as
+/// [`add_policy`]); an unresolvable `Host` falls back to the body's `domain`,
+/// then to a `<domain>` placeholder for the operator to replace.
+///
+/// No target detail is recorded: the route is hit live while typing, and the
+/// router's `audit` hoop already logs method/path/status/actor without ever
+/// touching request or response bodies.
+#[endpoint(
+    summary = "Render a janux.toml policies snippet for a policy form (no DB write)",
+    request_body = PolicyEntry,
+    responses(
+        (status_code = 200, description = "Success — `policies = [...]` TOML snippet", body = ApiResponse<String>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+    )
+)]
+pub async fn snippet(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some(body) = crate::utils::extract::<PolicyEntry>(req, None).await else {
+        let err = ApiProblem::validation_error("Failed to parse request body");
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(err));
+        return;
+    };
+    let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
+    let host_domain = crate::utils::get_domain(req, state).unwrap_or("");
+    let domain = if !host_domain.is_empty() {
+        host_domain.to_string()
+    } else if !body.domain.is_empty() {
+        body.domain.clone()
+    } else {
+        "<domain>".to_string()
+    };
+    let dto = PolicyDTO {
+        domain,
+        resource: body.resource,
+        action: body.action,
+        role: body.role,
+        source: body.source,
+        target: body.target,
+        mfa: body.mfa,
+        allowed: body.allowed,
+    };
+    match crate::utils::toml_snippet("policies", &[dto]) {
+        Ok(text) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(text)));
+        }
+        Err(e) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error(&e.to_string())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::*;
+
+    /// The snippet's wrapper key must stay `policies` — that is the `[seed]`
+    /// section the seeder reads.
+    #[derive(Deserialize)]
+    struct PoliciesDoc {
+        policies: Vec<PolicyDTO>,
+    }
+
+    fn minimal() -> PolicyDTO {
+        PolicyDTO {
+            domain: "tenant.test".to_string(),
+            resource: String::new(),
+            action: None,
+            role: "user".to_string(),
+            source: SourceResolver::Nothing,
+            target: TargetResolver::Nothing,
+            mfa: false,
+            allowed: true,
+        }
+    }
+
+    #[test]
+    fn minimal_policy_omits_defaulted_fields() {
+        let dto = minimal();
+        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        assert!(text.starts_with("policies = [\n"), "got:\n{text}");
+        assert!(text.ends_with(']'), "got:\n{text}");
+        // Defaulted fields stay out — compact house style, as in the example file.
+        for absent in ["resource", "action", "source", "target", "mfa", "allowed"] {
+            assert!(!text.contains(absent), "unexpected {absent} in:\n{text}");
+        }
+        assert!(text.contains(r#"domain = "tenant.test""#));
+        assert!(text.contains(r#"role = "user""#));
+        // …and it still parses back to the very same DTO.
+        let doc: PoliciesDoc = toml::from_str(&text).unwrap();
+        assert_eq!(doc.policies, vec![dto]);
+    }
+
+    #[test]
+    fn rich_policy_round_trips() {
+        let dto = PolicyDTO {
+            domain: "tenant.test".to_string(),
+            resource: "users/{username}".to_string(),
+            action: Some(HttpMethod::GET),
+            role: "user".to_string(),
+            source: SourceResolver::User,
+            target: TargetResolver::FromPath {
+                pname: "username".to_string(),
+            },
+            mfa: true,
+            allowed: false,
+        };
+        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        assert!(text.contains(r#"action = "GET""#), "got:\n{text}");
+        assert!(text.contains("mfa = true"), "got:\n{text}");
+        assert!(text.contains("allowed = false"), "got:\n{text}");
+        assert!(text.contains(r#"source = "User""#), "got:\n{text}");
+        assert!(
+            text.contains(r#"target = { FromPath = { pname = "username" } }"#),
+            "got:\n{text}"
+        );
+        let doc: PoliciesDoc = toml::from_str(&text).unwrap();
+        assert_eq!(doc.policies, vec![dto]);
+    }
+
+    #[test]
+    fn deny_policy_keeps_explicit_denial() {
+        let dto = PolicyDTO {
+            allowed: false,
+            ..minimal()
+        };
+        let text = crate::utils::toml_snippet("policies", &[dto.clone()]).unwrap();
+        assert!(text.contains("allowed = false"), "got:\n{text}");
+        let doc: PoliciesDoc = toml::from_str(&text).unwrap();
+        assert_eq!(doc.policies, vec![dto]);
+    }
 }

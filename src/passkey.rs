@@ -247,8 +247,10 @@ async fn finish_passkey_registration(
         domain: domain.to_string(),
         token,
     };
-    if let Some(PasskeyCacheRegistrationValue { state, username: issued_for }) =
-        PASSKEY_CACHE.get_one_shot(&key).await
+    if let Some(PasskeyCacheRegistrationValue {
+        state,
+        username: issued_for,
+    }) = PASSKEY_CACHE.get_one_shot(&key).await
     {
         // The ceremony is bound to the username it was started for: a flow
         // token issued for one identity can never be completed under another.

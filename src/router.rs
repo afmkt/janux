@@ -521,6 +521,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::social::add_provider),
                 )
                 .push(
+                    Router::with_path("provider/snippet")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::social::provider_snippet),
+                )
+                .push(
                     Router::with_path("provider/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
@@ -544,6 +550,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::policy::add_policy),
+                )
+                .push(
+                    Router::with_path("policy/snippet")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::policy::snippet),
                 )
                 .push(
                     Router::with_path("policy/delete")

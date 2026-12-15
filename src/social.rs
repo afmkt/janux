@@ -2252,6 +2252,51 @@ pub async fn add_provider(req: &mut Request, depot: &mut Depot, res: &mut Respon
     res.render(Json(err))
 }
 
+/// Render a seed-ready `providers = [...]` TOML snippet from the same
+/// request shape [`add_provider`] accepts — no DB write, no IdP discovery, no
+/// cache touch. Built from [`crate::config::SocialProviderDTO`] (the seeder's
+/// own row type) so the snippet can never drift from `[seed.social]`'s schema.
+///
+/// `client_secret` IS rendered — the snippet's destination is the operator's
+/// own `janux.toml`, the secret's home — but it is never logged: the router's
+/// `audit` hoop records method/path/status/actor only, and this handler
+/// records no target detail (the route is hit live while typing).
+#[endpoint(
+    summary = "Render a janux.toml providers snippet for a provider form (no DB write)",
+    request_body = AddProvider,
+    responses(
+        (status_code = 200, description = "Success — `providers = [...]` TOML snippet", body = ApiResponse<String>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+    )
+)]
+pub async fn provider_snippet(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+    let Some(body) = crate::utils::extract::<AddProvider>(req, None).await else {
+        let err = ApiProblem::validation_error("Failed to parse request body");
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(err));
+        return;
+    };
+    let dto = crate::config::SocialProviderDTO {
+        id: body.name,
+        client_id: body.client_id,
+        client_secret: body.client_secret,
+        issuer_url: body.issuer_url,
+        redirect_uri: body.redirect_uri,
+        scopes: body.scopes,
+        oauth2: body.oauth2,
+    };
+    match crate::utils::toml_snippet("providers", &[dto]) {
+        Ok(text) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(text)));
+        }
+        Err(e) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error(&e.to_string())));
+        }
+    }
+}
+
 #[endpoint(
     summary = "List all external IdPs",
     parameters(
@@ -3240,10 +3285,9 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
         tenant.user_create("lonely").await.expect("lonely");
         let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome =
-            resolve_or_onboard_social(&mut tenant, &mockp, "sub-x", None, Some("lonely"))
-                .await
-                .expect("resolve");
+        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-x", None, Some("lonely"))
+            .await
+            .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
         // Nothing was provisioned: the binding and any new account are absent.
         assert!(tenant.oauth2_by_subject(&mockp, "sub-x").await.is_err());
@@ -3296,10 +3340,9 @@ mod tests {
         tenant.user_create("taken").await.expect("taken");
 
         let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome =
-            resolve_or_onboard_social(&mut tenant, &mockp, "sub-y", None, Some("taken"))
-                .await
-                .expect("resolve");
+        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-y", None, Some("taken"))
+            .await
+            .expect("resolve");
         assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
         assert!(
             tenant.oauth2_by_subject(&mockp, "sub-y").await.is_err(),
@@ -3614,9 +3657,7 @@ mod tests {
             provider_id(&mut tenant, "mockp").await
         };
 
-        let res = salvo::test::TestClient::get(format!(
-            "http://social.test/social/{mockp}/link",
-        ))
+        let res = salvo::test::TestClient::get(format!("http://social.test/social/{mockp}/link",))
             .add_header("Host", LINK_DOMAIN, true)
             .send(&service)
             .await;

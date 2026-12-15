@@ -1884,6 +1884,31 @@ export type OpenapiPolicyAllPoliciesResponses = {
 
 export type OpenapiPolicyAllPoliciesResponse = OpenapiPolicyAllPoliciesResponses[keyof OpenapiPolicyAllPoliciesResponses];
 
+export type OpenapiPolicySnippetData = {
+    body: OpenapiPolicyPolicyEntry;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/policy/snippet';
+};
+
+export type OpenapiPolicySnippetErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiPolicySnippetError = OpenapiPolicySnippetErrors[keyof OpenapiPolicySnippetErrors];
+
+export type OpenapiPolicySnippetResponses = {
+    /**
+     * Success — `policies = [...]` TOML snippet
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiPolicySnippetResponse = OpenapiPolicySnippetResponses[keyof OpenapiPolicySnippetResponses];
+
 export type OpenapiSocialAddProviderData = {
     body: OpenapiSocialAddProvider;
     path?: never;
@@ -1992,6 +2017,31 @@ export type OpenapiSocialSocialPresetsResponses = {
 };
 
 export type OpenapiSocialSocialPresetsResponse = OpenapiSocialSocialPresetsResponses[keyof OpenapiSocialSocialPresetsResponses];
+
+export type OpenapiSocialProviderSnippetData = {
+    body: OpenapiSocialAddProvider;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provider/snippet';
+};
+
+export type OpenapiSocialProviderSnippetErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialProviderSnippetError = OpenapiSocialProviderSnippetErrors[keyof OpenapiSocialProviderSnippetErrors];
+
+export type OpenapiSocialProviderSnippetResponses = {
+    /**
+     * Success — `providers = [...]` TOML snippet
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiSocialProviderSnippetResponse = OpenapiSocialProviderSnippetResponses[keyof OpenapiSocialProviderSnippetResponses];
 
 export type OpenapiRoleAddRoleData = {
     body: OpenapiRoleAddRole;
