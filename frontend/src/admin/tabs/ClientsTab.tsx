@@ -201,14 +201,14 @@ function ClientsTab() {
     <Stack gap="md">
       <ErrorAlert error={error} />
       <Accordion
-        variant="separator"
-        chevronPosition="right"
+        variant="contained"
+        chevronPosition="left"
         value={createOpen ? 'create' : null}
         onChange={(v) => setCreateOpen(v === 'create')}
       >
         <Accordion.Item value="create">
           <Accordion.Control>
-            <Text fw={500}>Create client</Text>
+            <Text fw={600} c="grape">Create client</Text>
           </Accordion.Control>
           <Accordion.Panel>
             <ClientForm
