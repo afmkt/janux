@@ -833,18 +833,36 @@ pub struct SocialLoginRegistry {
 /// (OIDC discovery per provider), no tenant access — safe to run with the
 /// tenant write guard DROPPED (G-153: a slow or hung IdP must not stall
 /// every request for the tenant, the H6 lesson from the login flows).
+///
+/// A provider whose build fails (discovery unreachable, TLS verification
+/// against a private CA, malformed metadata) is omitted from the registry —
+/// but the reason is logged at warn level. A silent drop once let a
+/// misconfigured IdP surface only as a 422 "not found or misconfigured" at
+/// login time, with no server-side trace.
 pub async fn registry_from_providers(providers: &[SocialProvider]) -> SocialLoginRegistry {
     let entries = DashMap::new();
     for p in providers {
-        if let Ok(client) = p.build().await {
-            entries.insert(
-                p.id,
-                SocialLoginEntry {
-                    scopes: p.scopes.clone(),
-                    client,
-                    redirect_uri: p.redirect_uri.clone(),
-                },
-            );
+        match p.build().await {
+            Ok(client) => {
+                entries.insert(
+                    p.id,
+                    SocialLoginEntry {
+                        scopes: p.scopes.clone(),
+                        client,
+                        redirect_uri: p.redirect_uri.clone(),
+                    },
+                );
+            }
+            // `{err:#}` prints anyhow's full context chain — the layer that
+            // names the actual failure (e.g. "invalid peer certificate")
+            // rather than the generic top-level message.
+            Err(err) => {
+                tracing::warn!(
+                    provider = %p.name,
+                    provider_id = %p.id,
+                    "social provider build failed; omitted from login registry: {err:#}"
+                );
+            }
         }
     }
     SocialLoginRegistry { entries }

@@ -521,7 +521,7 @@ function App() {
                                 window.location.href = socialUrl(p.request)
                               }}
                             >
-                              Continue with {p.id}
+                              Continue with {p.name || p.id}
                             </Button>
                           ))}
                         </Stack>

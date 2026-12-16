@@ -26,7 +26,11 @@
 FROM rust:bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS deps
 WORKDIR /build
 
-# pkg-config + libssl-dev: reqwest (via oauth2/openidconnect) uses native TLS
+# pkg-config + libssl-dev: OpenSSL headers for the native-tls-based crates
+# (janux's direct reqwest 0.13, salvo/tokio-openssl, the webauthn
+# attestation CA, lettre). The oauth2/openidconnect path builds on reqwest
+# 0.12 with rustls (bundled Mozilla roots plus the platform store via
+# rustls-native-certs, which honors SSL_CERT_FILE) and links no OpenSSL.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*

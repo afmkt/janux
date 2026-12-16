@@ -618,8 +618,10 @@ pub struct SocialDTO {
     #[serde(default)]
     pub presets: Vec<ProviderPreset>,
     /// Real providers seeded as login options on boot. Each becomes a
-    /// `SocialProvider` row (idempotent — a row with the same `id` is left
-    /// untouched), so the login page lists a `Continue with {id}` button.
+    /// `SocialProvider` row (idempotent — a row with the same seed `id` is
+    /// left untouched), so the login page lists a `Continue with {name}`
+    /// button: the seed `id` is stored as the row's display `name` and is
+    /// what the button (and the OIDC discovery document) advertise.
     #[serde(default)]
     pub providers: Vec<SocialProviderDTO>,
 }

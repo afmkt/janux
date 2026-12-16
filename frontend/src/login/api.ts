@@ -1,5 +1,7 @@
 export interface SocialProvider {
   id: string
+  /** Operator-chosen label rendered as "Continue with {name}"; absent on servers older than this field. */
+  name?: string
   request: string
 }
 

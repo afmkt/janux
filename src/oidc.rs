@@ -802,6 +802,11 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                 .map(|p| {
                     serde_json::json!({
                         "id": p.id,
+                        // `name` is the operator-chosen label the login page
+                        // renders ("Continue with {name}"); `id` stays the
+                        // routing UUID. The row stores the seed's `id` string
+                        // in `name` (its own `id` is a generated UUID).
+                        "name": p.name,
                         "request": format!("/api/v1/auth/social/{}/request", p.id),
                     })
                 })

@@ -24,6 +24,19 @@ jiff = { version = "0.2", features = ["serde"] }
 
 oauth2 = { version = "*", features = ["reqwest"] }
 openidconnect = { version = "*", features = ["reqwest"] }
+# Feature-only alias — never imported in code. It exists to force the
+# reqwest 0.12.x instance that oauth2/openidconnect build their HTTP client
+# on (the one `social_http_client()` in src/social.rs uses for provider
+# discovery and token calls) to ALSO load the platform trust store:
+# `rustls-tls-native-roots` pulls in rustls-native-certs, which honors
+# SSL_CERT_FILE/SSL_CERT_DIR, on top of the bundled Mozilla roots that
+# oauth2's `rustls-tls` feature already enables. Without it the social
+# client trusts Mozilla roots only, so discovery against a private CA (the
+# dev stack's Caddy authority at auth.local) fails TLS verification and the
+# provider is silently dropped from the login page. janux's own direct
+# reqwest below is pinned to 0.13 so it stays a separate instance and is
+# unaffected.
+reqwest-native-roots = { package = "reqwest", version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 config = "*"
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "*", features = ["v7", "v4"] }
@@ -32,7 +45,12 @@ resend-rs = "*"
 sha2 = "*"
 hmac = "*"
 hex = "*"
-reqwest = "*"
+# Pinned to 0.13 (not "*"): a wildcard direct edge would unify with the
+# reqwest-native-roots alias's 0.12 requirement onto a single 0.12.28
+# instance, and one crate reached under two names at the same version is a
+# hard resolver error ("depends on crate reqwest v0.12.28 multiple times
+# with different names"). janux's code compiles against the 0.13 API.
+reqwest = "0.13"
 urlencoding = "*"
 rand = "0.10.1"
 tera = "2.0.0"
@@ -66,7 +84,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 # ─── Test / dev dependencies ─────────────────────────────────────────────
 [dev-dependencies]
 tokio = { version = "*", features = ["full"] }
-reqwest = { version = "*", features = ["json"] }
+reqwest = { version = "0.13", features = ["json"] }
 serde_json = "*"
 uuid = { version = "*", features = ["v4"] }
 config = "*"
