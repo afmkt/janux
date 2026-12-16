@@ -1,67 +1,98 @@
-# janux + Caddy forward-auth — a single-host example
+# Experimenting with Janux — the `examples/` stack
 
-One self-contained `docker compose` project that puts janux in front of a
-simple service and **gates that service with `forward_auth`**. The auth server
-and the service sit behind a **single host** (`localhost`) — the only layout
-janux's host-only `Secure` session cookie supports cleanly, because the browser
-only re-sends the cookie to the host that set it.
+A self-contained `docker compose` playground for janux. Everything runs on one
+host with **no SaaS and no mail credentials**: magic-link emails land in a local
+[Mailpit](https://github.com/axllent/mailpit) inbox instead of a real mailbox.
 
-The stack is fully **self-contained**: the magic-link email is delivered to a
-local [Mailpit](https://github.com/axllent/mailpit) inbox instead of a real
-mailbox or SaaS, so you can try the whole sign-in flow with no credentials.
+The stack demos three things you can experiment with hands-on:
 
-| service    | image             | role |
-| ---------- | ----------------- | ---- |
-| `caddy`    | `caddy:latest`    | public front; runs `forward_auth` for the gated path |
-| `auth`     | janux            | the auth server / forward-auth probe |
-| `app`      | `nginx:alpine`    | the "simple service" — serves one static file at `/app` |
-| `mailpit`  | `axllent/mailpit` | local SMTP sink + web inbox for the magic link (no SaaS) |
+1. **Forward-auth gating** — janux sits in front of a static "app" and rejects
+   unauthenticated requests at the proxy (Caddy `forward_auth`).
+2. **Social / OIDC login between two janux instances** — a second janux
+   (`auth-b`) signs in through the first ("Continue with janux-a"), across two
+   hostnames.
+3. **RBAC policy authoring** — default-deny grants over tenant-defined
+   resources, incl. conditional `source`/`target` rules.
+
+## The stack
+
+| service   | image             | hostname      | role |
+| --------- | ----------------- | ------------- | ---- |
+| `caddy`   | `caddy:latest`    | —             | public front (`:80`/`:443`); routes the three sites below, runs the `forward_auth` probe |
+| `auth`    | janux (**A**)     | `localhost`, `auth.local` | the auth server / forward-auth probe; holds the `root` user |
+| `auth-b`  | janux (**B**)     | `app.local`   | a second janux instance; signs in *through* A as an OIDC provider |
+| `app`     | `nginx:alpine`    | —             | the "simple service" — one static file at `/app`, gated by forward-auth |
+| `mailpit` | `axllent/mailpit` | —             | SMTP sink + web inbox at <http://localhost:8025> |
+
+```mermaid
+flowchart LR
+  Browser -->|https://localhost| Caddy
+  Browser -->|https://auth.local| Caddy
+  Browser -->|https://app.local| Caddy
+  Caddy -->|"localhost: everything"| A["auth (A) :8080"]
+  Caddy -->|"localhost: /app probe"| A
+  Caddy -->|"localhost: /app content"| App["app (nginx) :80"]
+  Caddy -->|auth.local| A
+  Caddy -->|app.local| B["auth-b (B) :8080"]
+  B -->|"OIDC discovery/token: https://auth.local (via host-gateway)"| Caddy
+  A -->|SMTP magic links| Mail["mailpit :1025"]
+  B -->|SMTP magic links| Mail
+```
 
 ```
 examples/
   compose.yml          # the stack (name: janux)
-  Caddyfile            # localhost front: /app gated, everything else -> janux
+  Caddyfile            # three TLS sites: localhost, auth.local, app.local
   app-nginx.conf       # nginx `location /app/` -> aliased static file
-  janux.example.toml   # template -> config/janux.toml (gitignored); `cp` once by hand
   site/index.html      # the protected static file
+  config/janux.toml    # A's config + seed (committed; local-only secrets)
+  config-b/janux.toml  # B's config + seed (committed; local-only secrets)
+  janux.example.toml   # annotated field reference / starting template
 ```
 
-## Request flow
+Request routing on `localhost` (the workhorse site):
 
 ```
-/api/v1/auth/verify -> janux     (public — Caddy POSTs the auth probe here)
-/app                 -> forward_auth janux verify -> nginx (gated)
-/   (everything else) -> janux   (discovery, OIDC, admin UI, SCIM, health, /login)
+/api/v1/auth/verify -> A (public — Caddy POSTs the forward_auth probe here)
+/app                -> forward_auth A verify -> nginx (gated)
+/ (everything else) -> A (hosted UI, OIDC, admin, SCIM, health, /login)
 ```
 
-On an unauthenticated probe janux answers `303 -> /login` (`forward_auth_redirect
-= true` in `config/janux.toml`); Caddy propagates that to the browser, which authenticates
-at `/login`, gets its host-only cookie, and retries `/app`.
+On an unauthenticated probe A answers `303 -> /login` (`forward_auth_redirect
+= true`); Caddy propagates that to the browser, which authenticates at
+`/login`, gets its host-only cookie, and retries `/app`.
 
 ## Quickstart
 
-```sh
-cd examples
-cp janux.example.toml config/janux.toml
-#   edit config/janux.toml's encryption_key:  openssl rand -hex 32
-docker compose up -d
-# open https://localhost/app
+Prerequisites: Docker with Compose. For experiment 2 only, add two hostnames to
+the **Docker host's** `/etc/hosts` (harmless to add up front):
+
+```
+127.0.0.1  auth.local
+127.0.0.1  app.local
 ```
 
-`config/janux.toml` is gitignored (it holds per-run secrets), so copy the
-committed `janux.example.toml` template into `config/` by hand on first run. The
-compose mounts that `config/` dir (a directory mount, not a single file) and
-points `JANUX_CONFIG_FILE` at `config/janux.toml`. The stack uses the
-local Mailpit relay by default, so no mail credentials are needed.
+Then:
 
-## First time on macOS
+```sh
+cd examples
+docker compose up -d --build
+```
 
-Caddy signs `localhost` with its local CA (`tls internal`). The browser shows a
-certificate warning on the first load. Two options:
+Both configs are committed and seed a working tenant on first boot — nothing to
+edit. (`config/janux.toml` and `config-b/janux.toml` hold real-looking secrets;
+they're fine for local experimentation, but regenerate with `openssl rand
+-hex 32` before using this anywhere real. `janux.example.toml` documents every
+field if you want a per-run copy instead.)
+
+### Trust Caddy's CA (macOS, once)
+
+Caddy signs all three hostnames with its **local CA** (`tls internal`), so the
+browser shows a certificate warning on first load. Two options:
 
 - **Quick:** click through the warning once; the `Secure` session cookie still
-  works over untrusted HTTPS, and the warning won't reappear for the session.
-- **One-time clean:** extract Caddy's root CA and trust it, then reload:
+  works over untrusted HTTPS.
+- **Clean:** extract and trust Caddy's root CA:
   ```sh
   docker compose exec caddy caddy trust extract --output caddy-root.crt 2>/dev/null \
     || docker cp caddy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt
@@ -69,9 +100,16 @@ certificate warning on the first load. Two options:
     -k ~/Library/Keychains/login.keychain-db caddy-root.crt
   ```
 
-On Linux, `localhost` is a secure context already — just open `https://127.0.0.1/app`.
+On Linux, `localhost` is a secure context already — just open
+`https://localhost/app`.
 
-## Sign in (magic link)
+> On a **fresh** volume, open `https://localhost` once before B's first social
+> login: Caddy provisions its internal CA lazily on the first handshake, and
+> B's container trusts that CA via `SSL_CERT_FILE` (see `compose.yml`) when it
+> calls `https://auth.local`. If you skip this, B's login fails cert
+> validation once — retry after the CA exists; no restart needed.
+
+## Experiment 1 — magic-link sign-in + gated `/app`
 
 1. Open the Mailpit inbox at <http://localhost:8025> in one tab and
    <https://localhost/app> in another.
@@ -82,66 +120,59 @@ On Linux, `localhost` is a secure context already — just open `https://127.0.0
 5. The link auto-completes sign-in and sets your session. Back to the `/app`
    tab, reload — you'll see **"Protected content ✓"**.
 
-## Serve the latest frontend without rebuilding the image
+What to poke at: sign out and watch `/app` bounce again; hit
+`https://localhost/api/v1/health/ready` (public health probe); browse
+`https://auth.local/.well-known/openid-configuration` (A's OIDC discovery
+document — the same URL B consumes in experiment 2).
 
-The `localhost` domain's UI is served from a **bind-mounted** copy of the built
-frontend instead of the image-baked one (`../frontend/dist` → `/app/pages-override`,
-mounted in `compose.yml` and pointed at by `pages_dir` in `config/janux.toml`). janux
-reads that directory **per request**, so after editing `../frontend/src/*`:
+## Experiment 2 — "Continue with janux-a" (social login across hostnames)
 
-```sh
-cd ../frontend && npm run build   # regenerates ../frontend/dist
-```
+`auth-b` is a full janux instance of its own — own login UI, own DB, own
+`encryption_key`, own `admin` user — but its headline sign-in is through A.
+The wiring is two halves that must agree:
 
-…the running stack serves the new build with **no image rebuild and no restart**.
-(HTML entry pages carry `Cache-Control: no-cache` so a plain reload picks up the
-new content-hashed bundles.) Remove the `../frontend/dist` volume in
-`compose.yml` and the `pages_dir` in `config/janux.toml` to revert to the embedded UI.
+- A seeds an OAuth2 client `janux-b` (`config/janux.toml`, bottom) registered
+  on the `auth.local` domain with redirect
+  `https://app.local/api/v1/auth/social/janux-a/verify`.
+- B seeds a social provider `janux-a` (`config-b/janux.toml`, bottom) pointing
+  at issuer `https://auth.local` with the same `client_id`/`client_secret`.
 
-## Second instance: "Continue with janux-a" (social login across hostnames)
+Both seeds are idempotent by id/`client_id`, so the values only take effect on
+each side's **first boot**.
 
-The stack ships a **second janux instance** (`auth-b`, config-b/, hostname
-`app.local`) that signs in through the first as its OIDC provider — the same
-wiring a customer would use to put janux in front of their own app.
+Try it:
 
-1. Add two hostnames to the Docker host's `/etc/hosts`:
-
-       127.0.0.1  auth.local
-       127.0.0.1  app.local
-
-2. `docker compose up -d` as usual. Caddy now serves three sites:
-   `localhost` (janux A + the gated `/app`), `auth.local` (janux A's issuer
-   surface), `app.local` (janux B).
-3. Trust Caddy's CA once if you haven't (§First time on macOS). On a **fresh**
-   host, also open `https://localhost` once first: Caddy provisions its local
-   CA lazily on the first handshake, and B's container trusts that CA via
-   `SSL_CERT_FILE` (see `compose.yml`) when it later calls `https://auth.local`.
-4. Open `https://app.local` → **Continue with janux-a** → you land on A's
-   login page → magic link from `http://localhost:8025` → you're returned to
-   `app.local`, signed in to B. B's own magic-link sign-in works the same way
-   (`admin@example.com`), landing on `https://app.local/login`.
+1. `docker compose up -d` (with the `/etc/hosts` entries from Quickstart).
+   Caddy now serves three sites: `localhost` (A + gated `/app`),
+   `auth.local` (A's issuer surface), `app.local` (B).
+2. If the volumes are fresh, open `https://localhost` once first (CA
+   provisioning note above).
+3. Open `https://app.local` → **Continue with janux-a** → you land on A's
+   login page → magic link from <http://localhost:8025> → you're returned to
+   `app.local`, signed in to B.
+4. B's own magic-link sign-in works too (`admin@example.com`), landing on
+   `https://app.local/login`.
 
 Why two hostnames: janux's session cookie is **host-only**, so one hostname
 can't hold two janux sessions. `auth.local` and `app.local` give A and B
 separate cookie jars; the server-to-server OIDC leg (discovery, token
-exchange) never touches the browser. The shared `janux-b` client secret lives
-in `config/janux.toml` (A, hashed at rest) and `config-b/janux.toml` (B,
-encrypted at rest) — both seeds are idempotent by id, so rotate secrets via
-the admin UIs, not by editing these files after first boot.
+exchange) never touches the browser. Inside B's container, `auth.local`
+resolves via `extra_hosts` (`host-gateway`) and TLS validates against Caddy's
+internal CA mounted at `/caddy-ca` — that's the whole trick of this example.
 
-## Tearing down
+To rotate the shared secret later, use the two admin UIs (or A's OAuth2 client
+management) — editing the config files after first boot has no effect.
 
-```sh
-docker compose down            # stop, keep named volumes (CA + data persist)
-docker compose down -v         # also wipe the named volumes (fresh start)
-```
-
-## Writing policies (RBAC authoring)
+## Experiment 3 — writing RBAC policies
 
 RBAC is **default-deny**: anything not granted is rejected. Built-in
 admin/scim/tenant/user endpoints are guarded in code (role membership) and need
-no policy rows; only tenant-defined resources — like the `/app` forward-auth path
-here — use the policy engine. Paths match **exactly** (G-43, no wildcards).
+no policy rows; only tenant-defined resources — like the `/app` forward-auth
+path here — use the policy engine. Paths match **exactly** (no wildcards).
+
+Policies are seeded from `[[seed]] policies = [...]` in `config/janux.toml`.
+Seeding is idempotent, so to re-seed after editing, wipe the volumes
+(`docker compose down -v`) or manage policies through the admin UI instead.
 
 #### Scenario 1 (simplest) — domain + role
 
@@ -184,4 +215,30 @@ collapses access to "you may only reach **your own** thing": `alice` reaches
 ```toml
 { domain = "localhost", resource = "/app/{owner}", role = "user",
   source = "User", target = { FromPath = { pname = "owner" } }, mfa = true, allowed = true },
+```
+
+## Frontend hot-reload (no image rebuild)
+
+The `localhost` domain's UI is served from a **bind-mounted** copy of the built
+frontend instead of the image-baked one (`../frontend/dist` → `/app/pages-override`,
+mounted in `compose.yml` and pointed at by `pages_dir` in `config/janux.toml`). janux
+reads that directory **per request**, so after editing `../frontend/src/*`:
+
+```sh
+cd ../frontend && npm run build   # regenerates ../frontend/dist
+```
+
+…the running stack serves the new build with **no image rebuild and no
+restart**. (HTML entry pages carry `Cache-Control: no-cache` so a plain reload
+picks up the new content-hashed bundles.) Remove the `../frontend/dist` volume
+in `compose.yml` and the `pages_dir` in `config/janux.toml` to revert to the
+embedded UI.
+
+## Tearing down
+
+```sh
+docker compose down            # stop, keep named volumes (CA + data persist)
+docker compose down -v         # also wipe the named volumes (fresh start —
+                               # note: seeds are idempotent, this is how you
+                               # re-apply edited config values)
 ```
