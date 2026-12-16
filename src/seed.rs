@@ -35,7 +35,10 @@ pub struct TenantDTO {
     /// priority order pick the first configured.
     #[serde(default)]
     mail_backend: Option<String>,
-    alisms: OTPDTO,
+    /// Aliyun SMS OTP backend (optional — a tenant without it simply has no
+    /// mobile factor: `OTPDTO::load` returns None and discovery omits `otp`).
+    #[serde(default)]
+    alisms: Option<OTPDTO>,
     /// Preset IdPs for the admin "Social providers" Issuer-URL picker.
     #[serde(default)]
     social: Option<SocialDTO>,
@@ -112,7 +115,9 @@ impl TenantDTO {
                 .config_set(crate::config::MAIL_BACKEND, serde_json::json!(backend))
                 .await?;
         }
-        self.alisms.save(&mut tenant).await?;
+        if let Some(alisms) = &self.alisms {
+            alisms.save(&mut tenant).await?;
+        }
         if let Some(social) = &self.social {
             social.save(&mut tenant).await?;
         }
@@ -724,6 +729,32 @@ redirect_uris = ["https://rp.example.com/cb"]
         assert!(
             tenant.oauth2client_get("my-app").await.is_err(),
             "a deactivated client stays deactivated across re-seeds"
+        );
+    }
+
+    /// A seed entry WITHOUT `[seed.alisms]` must parse and save: SMS is
+    /// optional, and the missing backend is what makes discovery omit the
+    /// mobile `otp` factor (the login page then hides it).
+    #[tokio::test]
+    async fn seed_tenant_without_alisms_parses_and_loads_none() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "no-sms"
+domains = [{ id = "nosms.local", cors = [] }]
+policies = []
+users = []
+"#;
+        let dto: super::TenantDTO =
+            toml::from_str(raw).expect("dto parses without alisms");
+        dto.save(&mut storage).await.expect("seed without alisms");
+        let mut tenant = storage.tenant_by_id("no-sms").expect("tenant");
+        assert!(
+            crate::config::OTPDTO::load(&mut tenant).await.is_none(),
+            "no SMS backend means no mobile factor"
         );
     }
 }

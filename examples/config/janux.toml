@@ -205,8 +205,9 @@ tls = "plain"
 # tls = "required"                     # plain|opportunistic|required|implicit
 # insecure = false                    # dev only: accept unverified certs
 
-# Present so the seed parses (OTPDTO has no default); never used because
-# mail_backend = "smtp". Placeholders only.
+# Optional: absent (as here), the tenant has no SMS backend, discovery
+# omits the mobile `otp` factor, and the login page hides it. Uncomment
+# to enable Aliyun SMS OTP.
 # [seed.alisms]
 # api_key = "unused"
 # api_secret = "unused"
