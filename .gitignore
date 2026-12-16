@@ -24,3 +24,7 @@ dist/
 # swallow them — only the root janux.toml stays ignored.
 !examples/
 !examples/**.stale-data-backup/
+
+# ...and re-include the config files under examples/ (the `janux.toml` rule
+# above matches at any depth; `!examples/` only uncovers the directory).
+!examples/**/janux.toml

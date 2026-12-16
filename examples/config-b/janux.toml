@@ -1,0 +1,101 @@
+# Janux B — the SECOND janux instance in the examples/ stack.
+#
+# Role: a social/OIDC *consumer* of instance A (compose service `auth`,
+# hostname auth.local). B is a full janux instance of its own — own login UI,
+# own DB, own admin — but its headline sign-in is "Continue with janux-a",
+# backed by two halves that must agree:
+#   - the OAuth2 client `janux-b` seeded on A (config/janux.toml, bottom)
+#   - the social provider `janux-a` seeded here (bottom of this file)
+# They share one client_secret (plaintext here; A hashes it at seed time, B
+# encrypts it at rest). Both seeds are idempotent by id/client_id, so the
+# values below only take effect on each side's FIRST boot.
+#
+# Hostname: app.local. Add to the Docker host's /etc/hosts (same file, next
+# to the Caddy site blocks):
+#   127.0.0.1  auth.local
+#   127.0.0.1  app.local
+# Distinct hostnames keep A's and B's host-only session cookies isolated —
+# the whole reason this example uses two names instead of one.
+#
+# Server-to-server OIDC (discovery, token exchange) from B's container to
+# https://auth.local traverses Caddy's published :443 (see extra_hosts in
+# compose.yml) and is signed by Caddy's INTERNAL CA — trusted here via
+# SSL_CERT_FILE (compose.yml mounts Caddy's CA root read-only).
+
+# ── Platform config ───────────────────────────────────────────────────────────
+# Same shape as A's config/janux.toml. The encryption_key MUST be a different
+# random 64-hex value per instance (separate at-rest secret stores):
+#   openssl rand -hex 32
+data_dir = "./data"
+
+encryption_key = "03f2d584b9d7d0e74a390effea0ca23594010ac1ee8de40997d5c78b30b4dd45"
+
+# TRUE: Caddy overwrites X-Forwarded-* (Host / X-Forwarded-Host), and janux
+# resolves the tenant from them — required for app.local to work behind Caddy.
+trust_forwarded_headers = true
+
+# B gates no resource with forward-auth in this example, so the 303 -> /login
+# bounce for unauthenticated probes is not configured.
+# forward_auth_redirect = true
+
+# Verbose 401/403 diagnostics — see config/janux.toml; keep OFF on any host
+# that is reachable beyond your machine.
+# debug = false
+
+[bind]
+address = "0.0.0.0"
+port = 8080
+
+# ── Seed ─────────────────────────────────────────────────────────────────────
+# First-boot bootstrap, idempotent across reboots (see config/janux.toml for
+# the full field documentation).
+
+[[seed]]
+name = "app.local"
+
+# One domain: the hostname Caddy routes to this container. The UI is the
+# embedded frontend (no pages_dir override — A's bind mount stays A's).
+domains = [{ id = "app.local", cors = [] }]
+
+# Same built-in catalog as A minus `root`: B is a consumer instance, its
+# operator is a per-tenant `admin`. No root user is seeded here.
+roles = ["admin", "scim", "user", "guest"]
+
+# Bootstrap operator: the magic link lands in Mailpit (http://localhost:8025)
+# and returns to B's hosted login at https://app.local/login.
+users = [
+      { name = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
+]
+
+# No policy rows: B gates nothing with forward-auth in this example.
+
+# ── Mail backend: the same Mailpit relay as A ─────────────────────────────────
+mail_backend = "smtp"
+
+[seed.smtp]
+host = "mailpit"              # the Mailpit container, on the compose network
+port = 1025                  # Mailpit SMTP (plain, no TLS)
+from = "noreply@example.com"
+template = "verify.html"
+# Where B's magic link lands: B's own hosted login, on B's own hostname.
+verify_url = "https://app.local/login"
+tls = "plain"
+
+# ── Social login ──────────────────────────────────────────────────────────────
+# Presets drive the admin "Social providers" Issuer-URL picker; one entry here
+# points at janux A so the picker offers it.
+[seed.social]
+presets = [
+  { name = "Janux A (auth.local)", issuer_url = "https://auth.local" },
+]
+
+# The wired-up provider: B's login page lists a "Continue with janux-a" button.
+# janux discovers A's endpoints from https://auth.local/.well-known/
+# openid-configuration at login time (on-demand, not at boot). The client_id /
+# client_secret pair MUST match the `janux-b` client seeded in A's
+# config/janux.toml; the redirect_uri must be a URL on one of THIS tenant's
+# domains (app.local) — janux validates that at seed time, and A validates the
+# same URI against its registered redirect_uris at authorize time.
+providers = [
+  { id = "janux-a", client_id = "janux-b", client_secret = "ec40b16da9433c68e99d51fad222a795cb79e529c448105eeaa1b42cdffd6ccd", issuer_url = "https://auth.local", redirect_uri = "https://app.local/api/v1/auth/social/janux-a/verify" },
+]

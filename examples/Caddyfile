@@ -58,3 +58,30 @@ localhost {
 		reverse_proxy auth:8080
 	}
 }
+
+# ── Second instance: janux A as OIDC provider for janux B ─────────────────────
+# Two more hostnames, mapped to this host via /etc/hosts on the Docker host:
+#     127.0.0.1  auth.local
+#     127.0.0.1  app.local
+# `auth.local` serves janux A (same backend as `localhost`); `app.local` serves
+# janux B (`auth-b`). Distinct hostnames => distinct host-only session cookies,
+# so B can hold its own janux session while A's lives on localhost. Caddy signs
+# both with the same local CA (`tls internal`); B's container trusts it via
+# SSL_CERT_FILE (see compose.yml). No forward-auth gate on B in this example —
+# it proxies straight to janux B, which serves its own full surface.
+
+auth.local {
+	tls internal
+
+	handle {
+		reverse_proxy auth:8080
+	}
+}
+
+app.local {
+	tls internal
+
+	handle {
+		reverse_proxy auth-b:8080
+	}
+}

@@ -63,6 +63,63 @@ services:
         limits:
           memory: 2G
 
+  # janux B: a SECOND janux instance in the same stack. Its headline feature is
+  # signing in through janux A as an OIDC provider ("Continue with janux-a"):
+  #   - own hostname (app.local, Caddy site below) -> separate host-only session
+  #     cookie from A's, so the two instances never see each other's cookie
+  #   - own config dir (config-b/) + own data volume -> separate DB, tenants,
+  #     and at-rest encryption key
+  #   - extra_hosts maps auth.local to the Docker host so B's container can
+  #     reach A's issuer over Caddy's published :443 (containers don't inherit
+  #     the host's /etc/hosts)
+  #   - SSL_CERT_FILE points B's TLS stack at Caddy's INTERNAL CA root, mounted
+  #     read-only from janux_caddy_data — without it, discovery/token calls to
+  #     https://auth.local fail cert validation. Caddy provisions the CA lazily
+  #     on first handshake; the localhost site usually warms it, but on a fresh
+  #     host open https://localhost once before B's first "Continue with janux-a".
+  auth-b:
+    image: ghcr.io/afmkt/janux:latest
+    pull_policy: always
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: auth-b
+    restart: unless-stopped
+    networks:
+      - default
+    environment:
+      JANUX_CONFIG_FILE: /app/config/janux.toml
+      # janux uses vendored OpenSSL (rustls is off), which honors SSL_CERT_FILE.
+      SSL_CERT_FILE: /caddy-ca/caddy/pki/authorities/local/root.crt
+    volumes:
+      # B's own config dir — mirrors A's ./config mount with separate contents.
+      - ./config-b:/app/config:ro
+      - janux_auth_b_data:/app/data
+      # Caddy's data volume, read-only, for the CA root above.
+      - janux_caddy_data:/caddy-ca:ro
+    healthcheck:
+      # Same readiness probe as `auth` (src/ops.rs).
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    expose:
+      - "8080"
+    extra_hosts:
+      # Resolve A's issuer hostname inside this container; host-gateway routes
+      # to the Docker host, where Caddy publishes :443 and proxies to `auth`.
+      - "auth.local:host-gateway"
+    depends_on:
+      auth:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
   # The "simple service": a static file gated by forward-auth. nginx:alpine
   # stands in for "your app" and serves ./site over plain HTTP INSIDE the
   # network (no published port); app-nginx.conf maps /app/ onto the static
@@ -124,5 +181,6 @@ networks:
 # docker compose projects on the same host.
 volumes:
   janux_auth_data:
+  janux_auth_b_data:
   janux_caddy_data:
   janux_caddy_config:

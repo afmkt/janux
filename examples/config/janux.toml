@@ -121,7 +121,13 @@ name = "localhost"
 # running stack with NO image rebuild and NO restart (janux reads the dir
 # per request). The `0.0.0.0` domain keeps the embedded UI. Remove the
 # `pages_dir` (and the matching volume in compose.yml) to revert.
-domains = [{ id = "localhost", pages_dir = "/app/pages-override", cors = [] }, { id = "0.0.0.0", cors = [] }]
+# `auth.local` is the hostname janux B (compose service `auth-b`, hostname
+# app.local, config-b/) uses janux A as its OIDC provider: B's discovery and
+# token exchange hit https://auth.local, janux resolves the tenant from the
+# Host header, and the downstream OAuth2 client below is registered on this
+# domain (janux scopes OAuth2 clients to a domain). The UI is the embedded
+# frontend (no pages_dir override); `localhost` keeps the bind-mounted UI.
+domains = [{ id = "localhost", pages_dir = "/app/pages-override", cors = [] }, { id = "auth.local", cors = [] }, { id = "0.0.0.0", cors = [] }]
 
 # Pre-built roles. Created before users and policies so that
 # policy_create can resolve them.
@@ -275,3 +281,18 @@ presets = [
 providers = [
   # { id = "google", client_id = "your-google-client-id", client_secret = "your-google-client-secret", issuer_url = "https://accounts.google.com", redirect_uri = "https://localhost/api/v1/auth/social/google/verify" },
 ]
+
+# ── Downstream OAuth2 client: janux B ("Continue with janux-a") ───────────────
+# Instance B (compose service `auth-b`, hostname app.local, config-b/janux.toml)
+# is an OIDC *client* of this instance. B seeds the matching social provider
+# (id `janux-a`, issuer https://auth.local) pointing at this client_id; the
+# `client_secret` below MUST equal the one in config-b/janux.toml — it is
+# hashed at seed time here and encrypted at rest on B, and seeding is
+# idempotent by client_id, so this value only takes effect on B's first seed.
+# The client lives on the `auth.local` domain: that's the Host B's discovery
+# and authorize requests carry, and janux looks the client up in that domain.
+[[seed.oauth2_clients]]
+client_id = "janux-b"
+client_secret = "ec40b16da9433c68e99d51fad222a795cb79e529c448105eeaa1b42cdffd6ccd"
+redirect_uris = ["https://app.local/api/v1/auth/social/janux-a/verify"]
+domain = "auth.local"

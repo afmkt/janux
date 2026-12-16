@@ -98,6 +98,37 @@ cd ../frontend && npm run build   # regenerates ../frontend/dist
 new content-hashed bundles.) Remove the `../frontend/dist` volume in
 `compose.yml` and the `pages_dir` in `config/janux.toml` to revert to the embedded UI.
 
+## Second instance: "Continue with janux-a" (social login across hostnames)
+
+The stack ships a **second janux instance** (`auth-b`, config-b/, hostname
+`app.local`) that signs in through the first as its OIDC provider — the same
+wiring a customer would use to put janux in front of their own app.
+
+1. Add two hostnames to the Docker host's `/etc/hosts`:
+
+       127.0.0.1  auth.local
+       127.0.0.1  app.local
+
+2. `docker compose up -d` as usual. Caddy now serves three sites:
+   `localhost` (janux A + the gated `/app`), `auth.local` (janux A's issuer
+   surface), `app.local` (janux B).
+3. Trust Caddy's CA once if you haven't (§First time on macOS). On a **fresh**
+   host, also open `https://localhost` once first: Caddy provisions its local
+   CA lazily on the first handshake, and B's container trusts that CA via
+   `SSL_CERT_FILE` (see `compose.yml`) when it later calls `https://auth.local`.
+4. Open `https://app.local` → **Continue with janux-a** → you land on A's
+   login page → magic link from `http://localhost:8025` → you're returned to
+   `app.local`, signed in to B. B's own magic-link sign-in works the same way
+   (`admin@example.com`), landing on `https://app.local/login`.
+
+Why two hostnames: janux's session cookie is **host-only**, so one hostname
+can't hold two janux sessions. `auth.local` and `app.local` give A and B
+separate cookie jars; the server-to-server OIDC leg (discovery, token
+exchange) never touches the browser. The shared `janux-b` client secret lives
+in `config/janux.toml` (A, hashed at rest) and `config-b/janux.toml` (B,
+encrypted at rest) — both seeds are idempotent by id, so rotate secrets via
+the admin UIs, not by editing these files after first boot.
+
 ## Tearing down
 
 ```sh
