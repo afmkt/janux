@@ -128,12 +128,13 @@ domains = [{ id = "localhost", pages_dir = "/app/pages-override", cors = [] }, {
 # policy_create can resolve them.
 roles = ["root", "admin", "scim", "user", "guest"]
 
-# Bootstrap accounts. `email` (optional) vouches that address as a
-# VERIFIED login credential at seed time (G-131) — set the admin's to an
-# inbox you control; that is what makes the magic-link quickstart sign-in
-# work. An account without it has no credential and cannot sign in until
-# one is attached. `tester` is a plain `user` to walk the protected /app
-# flow as a regular account.
+# Bootstrap accounts (optional — a seed entry needs only `name` + `domains`;
+# omitting `users`/`policies` simply seeds none). `email` (optional) vouches
+# that address as a VERIFIED login credential at seed time (G-131) — set the
+# admin's to an inbox you control; that is what makes the magic-link
+# quickstart sign-in work. An account without it has no credential and cannot
+# sign in until one is attached. `tester` is a plain `user` to walk the
+# protected /app flow as a regular account.
 users = [
       { name = "root", roles = ["root"], active = true, email = "root@example.com" },
       { name = "admin", roles = ["admin"], active = true, email = "admin@example.com" },

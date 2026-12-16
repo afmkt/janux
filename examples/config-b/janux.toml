@@ -50,8 +50,10 @@ port = 8080
 # First-boot bootstrap, idempotent across reboots (see config/janux.toml for
 # the full field documentation).
 
+# Tenant name follows [a-z0-9-] (1-64 chars) — no dots, unlike the domain
+# id below, which is the actual hostname Caddy routes here.
 [[seed]]
-name = "app.local"
+name = "app-local"
 
 # One domain: the hostname Caddy routes to this container. The UI is the
 # embedded frontend (no pages_dir override — A's bind mount stays A's).
@@ -67,7 +69,10 @@ users = [
       { name = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
 ]
 
-# No policy rows: B gates nothing with forward-auth in this example.
+# No policy rows: B gates nothing with forward-auth in this example. The field
+# is optional and may be omitted entirely (kept explicit here so this config
+# also parses on older janux builds, which required it).
+policies = []
 
 # ── Mail backend: the same Mailpit relay as A ─────────────────────────────────
 mail_backend = "smtp"
