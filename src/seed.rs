@@ -19,7 +19,13 @@ pub struct TenantDTO {
     domains: Vec<DomainDTO>,
     #[serde(default)]
     roles: Vec<String>,
+    /// Policy rows to seed (optional — a tenant may gate nothing, or manage
+    /// policies through the admin UI instead of the file).
+    #[serde(default)]
     policies: Vec<PolicyDTO>,
+    /// Bootstrap users (optional — e.g. an API-only tenant, or a consumer
+    /// instance whose operator signs in through a social provider).
+    #[serde(default)]
     users: Vec<UserDTO>,
     /// Resend SaaS backend (optional — a tenant may use Zonemail or the SMTP
     /// relay instead, or no mail backend at all).
@@ -755,6 +761,35 @@ users = []
         assert!(
             crate::config::OTPDTO::load(&mut tenant).await.is_none(),
             "no SMS backend means no mobile factor"
+        );
+    }
+
+    /// A seed entry with only `name` + `domains` must parse and save:
+    /// `policies` and `users` are optional, so a minimal tenant (e.g. a
+    /// consumer instance with no forward-auth gate and no bootstrap user)
+    /// boots without a "missing configuration field" fatal.
+    #[tokio::test]
+    async fn seed_tenant_minimal_parses_without_policies_or_users() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "minimal"
+domains = [{ id = "minimal.local", cors = [] }]
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses without policies/users");
+        dto.save(&mut storage).await.expect("seed minimal tenant");
+        let mut tenant = storage.tenant_by_id("minimal").expect("tenant");
+        assert!(
+            tenant
+                .users_page(crate::utils::MAX_PAGE_LIMIT, 0)
+                .await
+                .expect("users")
+                .items
+                .is_empty(),
+            "no bootstrap users were seeded"
         );
     }
 }
