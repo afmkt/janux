@@ -1709,6 +1709,31 @@ export type OpenapiIdpRotateOauth2ClientSecretResponses = {
 
 export type OpenapiIdpRotateOauth2ClientSecretResponse = OpenapiIdpRotateOauth2ClientSecretResponses[keyof OpenapiIdpRotateOauth2ClientSecretResponses];
 
+export type OpenapiIdpOauth2ClientSnippetData = {
+    body: OpenapiIdpNewOauth2Client;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/oauth2client/snippet';
+};
+
+export type OpenapiIdpOauth2ClientSnippetErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiIdpOauth2ClientSnippetError = OpenapiIdpOauth2ClientSnippetErrors[keyof OpenapiIdpOauth2ClientSnippetErrors];
+
+export type OpenapiIdpOauth2ClientSnippetResponses = {
+    /**
+     * Success — `oauth2_clients = [...]` TOML snippet
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiIdpOauth2ClientSnippetResponse = OpenapiIdpOauth2ClientSnippetResponses[keyof OpenapiIdpOauth2ClientSnippetResponses];
+
 export type OpenapiOidcExtOidcConfigData = {
     body?: never;
     path?: never;

@@ -3535,6 +3535,45 @@
         "summary": "Rotate a live OAuth2 client's secret with a grace window (G-96)"
       }
     },
+    "/api/v1/admin/oauth2client/snippet": {
+      "post": {
+        "description": "This is the only place a client secret can appear in a snippet: stored\nsecrets are Argon2id hashes and unrecoverable, so a per-row snippet is\nimpossible — hence this lives on the create form, mirroring\n`provider_snippet`. `client_secret` IS rendered (the snippet's destination\nis the operator's own `janux.toml`, the secret's home) but it is never\nlogged: the router's `audit` hoop records method/path/status/actor only,\nand this handler records no target detail (the route is hit live while\ntyping).",
+        "operationId": "openapi.idp.oauth2client_snippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.idp.NewOauth2Client"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                }
+              }
+            },
+            "description": "Success — `oauth2_clients = [...]` TOML snippet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Render a janux.toml oauth2_clients snippet for a client form (no DB write)"
+      }
+    },
     "/api/v1/admin/oidc/config": {
       "get": {
         "operationId": "openapi.oidc_ext.oidc_config",

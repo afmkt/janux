@@ -12,7 +12,7 @@
 # Two parts in one file:
 #   1. Platform config (data_dir, encryption_key, proxy trust, [bind]).
 #   2. The [[seed]] section — first-boot bootstrap of tenant state
-#      (domains, roles, users, policies, provider config).
+#      (domains, roles, users, policies, provider config, oauth2 clients).
 #
 # `--config <file>` layers additional files on top (later files win);
 # `JANUX__*` env vars override every value. An empty or absent [[seed]]
@@ -58,8 +58,8 @@ port = 8080
 # upserted, so the server can reboot against the same file.
 #
 # Each [[seed]] entry creates (or updates) one tenant: its domains,
-# built-in roles, bootstrap users, RBAC policies, and provider
-# config.
+# built-in roles, bootstrap users, RBAC policies, provider config,
+# and downstream OAuth2 clients.
 #
 # Built-in role model:
 #   root    - cross-tenant platform operator: tenant lifecycle only.
@@ -267,3 +267,27 @@ presets = [
 providers = [
   # { id = "google", client_id = "your-google-client-id", client_secret = "your-google-client-secret", issuer_url = "https://accounts.google.com", redirect_uri = "https://localhost/api/v1/auth/social/google/verify" },
 ]
+
+# ── Downstream OAuth2 clients ─────────────────────────────────────────────────
+# Credentials for apps that CALL janux (the admin "OAuth2 clients" tab): each
+# entry becomes an OAuth2Client row registered on the tenant's first seeded
+# domain, or on the entry's own `domain` when set. `client_secret` is hashed at
+# write and encrypted at rest — never stored plaintext.
+#
+# Seeding is idempotent by `client_id`: a client that already exists (even one
+# an admin deactivated) is left untouched, so admin-side edits, secret
+# rotations, and deactivations always win over this file, and a reboot never
+# resurrects a deleted client.
+#
+# Field defaults mirror the admin "Create OAuth2 client" form:
+#   grant_types = ["authorization_code", "refresh_token"]
+#   response_types = ["code"]
+#   token_endpoint_auth_method = "client_secret_post"
+#   scope = ["openid", "email", "profile"]
+#   aud_is_domain = true
+#
+# [[seed.oauth2_clients]]
+# client_id = "my-app"
+# client_secret = "change-me-to-a-long-random-secret"
+# redirect_uris = ["https://my-app.example.com/callback"]
+# domain = "localhost"        # optional; defaults to the first seeded domain

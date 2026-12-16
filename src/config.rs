@@ -667,6 +667,93 @@ impl SocialDTO {
     }
 }
 
+/// One `[[seed.oauth2_clients]]` row — a downstream OAuth2 client (an RP
+/// credential for an app that *calls* janux, listed in the admin "OAuth2
+/// clients" tab) provisioned at boot. Mirrors [`SocialProviderDTO`]'s
+/// idempotent semantics: upserted by `client_id`, and an existing client row
+/// is left untouched, so operator edits, secret rotations, and deactivations
+/// in the admin UI always win over the config file. The plaintext
+/// `client_secret` is hashed and encrypted at rest via the same
+/// `oauth2client_create` path the admin UI uses.
+///
+/// Field defaults mirror the admin UI's create form, so a minimal row
+/// provisions exactly what "Create OAuth2 client" would.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct OAuth2ClientSeedDTO {
+    /// The client id — also the seed's idempotency key.
+    pub client_id: String,
+    /// Plaintext client secret. Hashed at write (Argon2id), never stored
+    /// plaintext. May be empty only for `token_endpoint_auth_method = "none"`
+    /// clients.
+    pub client_secret: String,
+    /// Registered redirect URIs — each matched exactly at authorize. Unlike
+    /// the social provider's `redirect_uri`, these are the RP's own callbacks
+    /// and are not constrained to this tenant's domains.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirect_uris: Vec<String>,
+    /// Domain the client registers on; defaults to the tenant's first seeded
+    /// domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default = "default_oauth2_grant_types", skip_serializing_if = "is_default_grant_types")]
+    pub grant_types: Vec<String>,
+    #[serde(
+        default = "default_oauth2_response_types",
+        skip_serializing_if = "is_default_response_types"
+    )]
+    pub response_types: Vec<String>,
+    #[serde(
+        default = "default_oauth2_auth_method",
+        skip_serializing_if = "is_default_auth_method"
+    )]
+    pub token_endpoint_auth_method: String,
+    #[serde(default = "default_oauth2_scopes", skip_serializing_if = "is_default_scopes")]
+    pub scope: Vec<String>,
+    #[serde(
+        default = "default_oauth2_aud_is_domain",
+        skip_serializing_if = "is_default_aud_is_domain"
+    )]
+    pub aud_is_domain: bool,
+}
+
+fn default_oauth2_grant_types() -> Vec<String> {
+    vec!["authorization_code".into(), "refresh_token".into()]
+}
+fn default_oauth2_response_types() -> Vec<String> {
+    vec!["code".into()]
+}
+fn default_oauth2_auth_method() -> String {
+    "client_secret_post".into()
+}
+fn default_oauth2_scopes() -> Vec<String> {
+    vec!["openid".into(), "email".into(), "profile".into()]
+}
+fn default_oauth2_aud_is_domain() -> bool {
+    true
+}
+
+/// `skip_serializing_if` predicates for [`OAuth2ClientSeedDTO`]: a rendered
+/// snippet shows only fields that deviate from the documented defaults,
+/// keeping generated `oauth2_clients = [...]` rows as compact as
+/// `examples/janux.example.toml` — same convention as `PolicyDTO` and
+/// `SocialProviderDTO`. `domain`'s `Option::is_none` skip is also what keeps
+/// `toml_snippet`'s `toml::to_string` round-trip legal (TOML has no null).
+fn is_default_grant_types(v: &[String]) -> bool {
+    v == default_oauth2_grant_types().as_slice()
+}
+fn is_default_response_types(v: &[String]) -> bool {
+    v == default_oauth2_response_types().as_slice()
+}
+fn is_default_auth_method(v: &str) -> bool {
+    *v == default_oauth2_auth_method()
+}
+fn is_default_scopes(v: &[String]) -> bool {
+    v == default_oauth2_scopes().as_slice()
+}
+fn is_default_aud_is_domain(v: &bool) -> bool {
+    *v
+}
+
 #[endpoint(
     summary = "List all configuraions in a tenant",
     responses(
@@ -751,5 +838,76 @@ mod snippet_tests {
         assert!(!text.contains("oauth2"), "got:\n{text}");
         let doc: SocialDTO = toml::from_str(&text).unwrap();
         assert_eq!(doc.providers, vec![dto]);
+    }
+
+    #[derive(Deserialize)]
+    struct SnippetDoc {
+        oauth2_clients: Vec<OAuth2ClientSeedDTO>,
+    }
+
+    #[test]
+    fn oauth2client_snippet_round_trips_and_omits_defaults() {
+        let dto = OAuth2ClientSeedDTO {
+            client_id: "webapp".to_string(),
+            client_secret: "s3cr3t".to_string(),
+            redirect_uris: vec!["https://app.test/cb".to_string()],
+            domain: None,
+            grant_types: default_oauth2_grant_types(),
+            response_types: default_oauth2_response_types(),
+            token_endpoint_auth_method: default_oauth2_auth_method(),
+            scope: default_oauth2_scopes(),
+            aud_is_domain: default_oauth2_aud_is_domain(),
+        };
+        let text =
+            crate::utils::toml_snippet("oauth2_clients", std::slice::from_ref(&dto)).unwrap();
+        assert!(text.starts_with("oauth2_clients = [\n"), "got:\n{text}");
+        // The seed file is the secret's home: the snippet must carry it.
+        assert!(text.contains(r#"client_secret = "s3cr3t""#), "got:\n{text}");
+        assert!(
+            text.contains(r#"redirect_uris = ["https://app.test/cb"]"#),
+            "got:\n{text}"
+        );
+        // Fields at their documented defaults are omitted — compact rows.
+        assert!(!text.contains("domain"), "got:\n{text}");
+        assert!(!text.contains("grant_types"), "got:\n{text}");
+        assert!(!text.contains("response_types"), "got:\n{text}");
+        assert!(!text.contains("scope"), "got:\n{text}");
+        assert!(!text.contains("aud_is_domain"), "got:\n{text}");
+        // Parses back as the seeder's own row type — the drift alarm.
+        let doc: SnippetDoc = toml::from_str(&text).unwrap();
+        assert_eq!(doc.oauth2_clients, vec![dto]);
+    }
+
+    #[test]
+    fn oauth2client_snippet_renders_non_default_fields() {
+        let dto = OAuth2ClientSeedDTO {
+            client_id: "machine".to_string(),
+            client_secret: String::new(),
+            redirect_uris: vec![],
+            domain: Some("tenant.test".to_string()),
+            grant_types: vec!["client_credentials".to_string()],
+            response_types: default_oauth2_response_types(),
+            token_endpoint_auth_method: "none".to_string(),
+            scope: vec!["scim".to_string()],
+            aud_is_domain: false,
+        };
+        let text =
+            crate::utils::toml_snippet("oauth2_clients", std::slice::from_ref(&dto)).unwrap();
+        assert!(
+            text.contains(r#"grant_types = ["client_credentials"]"#),
+            "got:\n{text}"
+        );
+        assert!(text.contains(r#"domain = "tenant.test""#), "got:\n{text}");
+        assert!(
+            text.contains(r#"token_endpoint_auth_method = "none""#),
+            "got:\n{text}"
+        );
+        assert!(text.contains(r#"scope = ["scim"]"#), "got:\n{text}");
+        assert!(text.contains("aud_is_domain = false"), "got:\n{text}");
+        // Empty redirect_uris and default response_types stay omitted.
+        assert!(!text.contains("redirect_uris"), "got:\n{text}");
+        assert!(!text.contains("response_types"), "got:\n{text}");
+        let doc: SnippetDoc = toml::from_str(&text).unwrap();
+        assert_eq!(doc.oauth2_clients, vec![dto]);
     }
 }

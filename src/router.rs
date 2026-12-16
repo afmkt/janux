@@ -640,6 +640,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::idp::new_oauth2client),
                 )
                 .push(
+                    Router::with_path("oauth2client/snippet")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::idp::oauth2client_snippet),
+                )
+                .push(
                     Router::with_path("oauth2client/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)

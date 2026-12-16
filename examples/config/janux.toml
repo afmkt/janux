@@ -207,13 +207,13 @@ tls = "plain"
 
 # Present so the seed parses (OTPDTO has no default); never used because
 # mail_backend = "smtp". Placeholders only.
-[seed.alisms]
-api_key = "unused"
-api_secret = "unused"
-template_code = "unused"
-sign_name = "Example"
-region_id = "cn-shanghai"
-endpoint = "dysmsapi.aliyuncs.com"
+# [seed.alisms]
+# api_key = "unused"
+# api_secret = "unused"
+# template_code = "unused"
+# sign_name = "Example"
+# region_id = "cn-shanghai"
+# endpoint = "dysmsapi.aliyuncs.com"
 
 # ── Social login presets ──────────────────────────────────────────────────────
 # The admin "Social providers" tab's Issuer-URL picker is driven entirely by

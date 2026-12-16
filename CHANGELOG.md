@@ -5,6 +5,28 @@ All notable changes to Janux. The format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- **Seed `[[seed.oauth2_clients]]`** (`src/config.rs`, `src/seed.rs`,
+  `src/idp.rs`, `examples/janux.example.toml`): downstream OAuth2 clients — RP
+  credentials for apps that *call* janux, managed on the admin "OAuth2
+  clients" tab — can now be provisioned from `janux.toml` at first boot.
+  Mirrors the social-provider seed semantics: idempotent upsert by
+  `client_id`, so an existing client (including one an admin deactivated) is
+  left untouched and admin-side edits, secret rotations, and deletions always
+  win over the file. The plaintext secret is hashed at write through the
+  admin create path (never stored plaintext); `redirect_uris` are the RP's
+  own callbacks and are unconstrained, unlike the social `redirect_uri`;
+  field defaults mirror the admin create form. Each entry registers on its
+  own `domain`, defaulting to the tenant's first seeded domain.
+- **Seed snippet on the OAuth2 clients create form** (`src/idp.rs`,
+  `src/config.rs`, `src/router.rs`,
+  `frontend/src/admin/tabs/ClientForm.tsx`): while filling the client create
+  form, a live `oauth2_clients = [...]` janux.toml snippet appears with a Copy
+  button — rendered server-side from the seeder's own row type (now with
+  default-valued fields omitted), so it cannot drift from the
+  `[[seed.oauth2_clients]]` schema. The snippet carries the freshly generated
+  plaintext secret: that is the only moment one can be captured, since stored
+  secrets are Argon2id hashes and unrecoverable. Mirrors the social providers
+  tab's snippet box.
 - **Social providers** (`src/config.rs`, `src/social.rs`): the admin "Social
   providers" Issuer-URL picker is now driven entirely by `[seed.social]
   presets` in `janux.toml` — no issuers ship hardcoded in janux. The example

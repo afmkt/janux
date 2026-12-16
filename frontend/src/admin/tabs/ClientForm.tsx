@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Button,
+  Code,
   Group,
   MultiSelect,
   PasswordInput,
@@ -11,6 +12,8 @@ import {
   TextInput,
   Title,
 } from '@mantine/core'
+import { openapiIdpOauth2ClientSnippet } from '../../api'
+import { envelope } from '../api'
 
 // Cryptographically random hex credentials for the create form. The server
 // stores the secret only as an Argon2id hash, so the plaintext exists solely
@@ -93,6 +96,16 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
   const [backchannelLogoutUri, setBackchannelLogoutUri] = useState('')
   const [postLogoutRedirectUris, setPostLogoutRedirectUris] = useState('')
 
+  // Live janux.toml snippet for the form being typed: rendered server-side
+  // from the seeder's own OAuth2ClientSeedDTO, so it can never drift from
+  // the [[seed.oauth2_clients]] schema. The create form is the only place a
+  // secret can appear in a snippet at all — stored secrets are Argon2id
+  // hashes and unrecoverable — which is where the operator captures the
+  // plaintext secret into their config.
+  const [snippet, setSnippet] = useState<string | null>(null)
+  const [snippetCopied, setSnippetCopied] = useState(false)
+  const snippetReq = useRef(0)
+
   const regenerate = () => {
     setClientId(randomHex(16))
     setSecret(randomHex(32))
@@ -113,6 +126,46 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
       backchannel_logout_uri: backchannelLogoutUri,
       post_logout_redirect_uris: postLogoutRedirectUris,
     })
+  }
+
+  // Debounced 300 ms; stale responses are dropped via the request counter;
+  // only submittable forms are sent. Failures stay silent — Create surfaces
+  // real errors. The snippet carries the secret: its destination is the
+  // operator's own config file, and the server never logs request bodies on
+  // this route. The body mirrors what Create sends (response types pinned to
+  // `code`), so the snippet seeds exactly the client the form makes.
+  useEffect(() => {
+    if (!canSubmit) return
+    const id = ++snippetReq.current
+    const t = window.setTimeout(async () => {
+      const { data, response } = await openapiIdpOauth2ClientSnippet({
+        body: {
+          client_id: clientId.trim(),
+          secret: secret.trim(),
+          redirect_uris: redirectUris.trim(),
+          grant_types: grantTypes.join(' '),
+          response_types: 'code',
+          token_endpoint_auth_method: authMethod,
+          default_scopes: scopes.join(' '),
+        },
+      })
+      if (id !== snippetReq.current || !response?.ok) return
+      setSnippet(envelope<string>(data).data ?? null)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [canSubmit, clientId, secret, redirectUris, grantTypes, authMethod, scopes])
+
+  // The snippet is paste-ready janux.toml; clipboard failures (non-secure
+  // context) leave the box visible for manual copy.
+  const copySnippet = async () => {
+    if (!snippet) return
+    try {
+      await navigator.clipboard.writeText(snippet)
+      setSnippetCopied(true)
+      window.setTimeout(() => setSnippetCopied(false), 1500)
+    } catch {
+      // non-secure context: the snippet stays visible for manual selection
+    }
   }
 
   return (
@@ -287,6 +340,20 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
           Cancel
         </Button>
       </Group>
+      {snippet && canSubmit ? (
+        <Stack gap="xs">
+          <Group justify="space-between">
+            <Text size="xs" c="dimmed">
+              janux.toml seed snippet — add it inside the [seed] table of your config to
+              persist this client across restarts
+            </Text>
+            <Button size="xs" variant="subtle" onClick={copySnippet}>
+              {snippetCopied ? 'Copied' : 'Copy'}
+            </Button>
+          </Group>
+          <Code block>{snippet}</Code>
+        </Stack>
+      ) : null}
     </Stack>
   )
 }

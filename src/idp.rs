@@ -348,6 +348,44 @@ impl crate::db::Tenant {
         .await
     }
 
+    /// Boot-time seeding for `[[seed.oauth2_clients]]` — mirrors
+    /// [`SocialProvider::provider_seed`](crate::social::SocialProvider::provider_seed):
+    /// an existing client with this id (ACTIVE or deactivated) is left entirely
+    /// untouched, so admin-side edits, secret rotations, and deactivations win
+    /// over the config file, and a restart never resurrects a deleted client.
+    /// Only a brand-new client is created; the plaintext secret is hashed and
+    /// encrypted at rest by the same `oauth2client_create` path the admin UI
+    /// uses.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn oauth2client_seed(
+        &mut self,
+        domain: &str,
+        id: &str,
+        secret: &str,
+        redirect_uris: &[&str],
+        grant_types: &str,
+        response_types: &str,
+        auth_method: &str,
+        default_scopes: &str,
+        aud_is_domain: bool,
+    ) -> anyhow::Result<()> {
+        if OAuth2Client::get_by_id(&mut self.database, id).await.is_ok() {
+            return Ok(());
+        }
+        self.oauth2client_create(
+            domain,
+            id,
+            secret,
+            redirect_uris,
+            grant_types,
+            response_types,
+            auth_method,
+            default_scopes,
+            aud_is_domain,
+        )
+        .await
+    }
+
     /// Insert-or-reactivate the client row and its per-client `RedirectURI`
     /// set from a precomputed Argon2 hash. Shared by `oauth2client_create`
     /// (which hashes the plaintext first) and `oauth2client_reactivate`
@@ -883,6 +921,76 @@ pub async fn new_oauth2client(req: &mut Request, depot: &mut Depot, res: &mut Re
         let err = ApiProblem::not_found("Unknown domain");
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(err));
+    }
+}
+
+/// Render a seed-ready `oauth2_clients = [...]` TOML snippet from the same
+/// request shape [`new_oauth2client`] accepts — no DB write, no secret
+/// hashing. Built from [`crate::config::OAuth2ClientSeedDTO`] (the seeder's
+/// own row type) so the snippet can never drift from
+/// `[[seed.oauth2_clients]]`'s schema.
+///
+/// This is the only place a client secret can appear in a snippet: stored
+/// secrets are Argon2id hashes and unrecoverable, so a per-row snippet is
+/// impossible — hence this lives on the create form, mirroring
+/// `provider_snippet`. `client_secret` IS rendered (the snippet's destination
+/// is the operator's own `janux.toml`, the secret's home) but it is never
+/// logged: the router's `audit` hoop records method/path/status/actor only,
+/// and this handler records no target detail (the route is hit live while
+/// typing).
+#[endpoint(
+    summary = "Render a janux.toml oauth2_clients snippet for a client form (no DB write)",
+    request_body = NewOauth2Client,
+    responses(
+        (status_code = 200, description = "Success — `oauth2_clients = [...]` TOML snippet", body = ApiResponse<String>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+    )
+)]
+pub async fn oauth2client_snippet(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+    let Some(body) = crate::utils::extract::<NewOauth2Client>(req, None).await else {
+        let err = ApiProblem::validation_error("Failed to parse request body");
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(err));
+        return;
+    };
+    let dto = crate::config::OAuth2ClientSeedDTO {
+        client_id: body.client_id,
+        client_secret: body.secret,
+        redirect_uris: body
+            .redirect_uris
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        // The create form registers on the caller's tenant; the seed falls
+        // back to the tenant's first domain, so no explicit domain renders.
+        domain: None,
+        grant_types: body
+            .grant_types
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        response_types: body
+            .response_types
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        token_endpoint_auth_method: body.token_endpoint_auth_method,
+        scope: body
+            .default_scopes
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        aud_is_domain: body.aud_is_domain.unwrap_or(true),
+    };
+    match crate::utils::toml_snippet("oauth2_clients", &[dto]) {
+        Ok(text) => {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(text)));
+        }
+        Err(e) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error(&e.to_string())));
+        }
     }
 }
 

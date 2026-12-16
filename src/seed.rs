@@ -1,3 +1,4 @@
+use crate::config::OAuth2ClientSeedDTO;
 use crate::config::OTPDTO;
 use crate::config::ResendDTO;
 use crate::config::SmtpRelayDTO;
@@ -38,6 +39,11 @@ pub struct TenantDTO {
     /// Preset IdPs for the admin "Social providers" Issuer-URL picker.
     #[serde(default)]
     social: Option<SocialDTO>,
+    /// Downstream OAuth2 clients provisioned at boot (RP credentials for apps
+    /// that *call* janux). Idempotent by `client_id`: an existing client —
+    /// including one an admin deactivated — is left untouched.
+    #[serde(default)]
+    oauth2_clients: Vec<OAuth2ClientSeedDTO>,
 }
 
 impl TenantDTO {
@@ -109,6 +115,35 @@ impl TenantDTO {
         self.alisms.save(&mut tenant).await?;
         if let Some(social) = &self.social {
             social.save(&mut tenant).await?;
+        }
+        // Downstream OAuth2 clients: idempotent per `client_id` (admin-side
+        // edits, rotations, and deactivations win over the file). Registered on
+        // the row's own `domain`, defaulting to the tenant's first seeded
+        // domain.
+        let default_domain = self.domains.first().map(|d| d.id.as_str());
+        for c in self.oauth2_clients.iter() {
+            let domain = c.domain.as_deref().or(default_domain).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "oauth2 client '{}' needs a domain, but none is seeded for tenant '{}'",
+                    c.client_id,
+                    self.name
+                )
+            })?;
+            let redirects: Vec<&str> = c.redirect_uris.iter().map(|s| s.as_str()).collect();
+            tenant
+                .oauth2client_seed(
+                    domain,
+                    &c.client_id,
+                    &c.client_secret,
+                    &redirects,
+                    &c.grant_types.join(" "),
+                    &c.response_types.join(" "),
+                    &c.token_endpoint_auth_method,
+                    &c.scope.join(" "),
+                    c.aud_is_domain,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("oauth2 client '{}': {e}", c.client_id))?;
         }
         Ok(())
     }
@@ -600,6 +635,95 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("mutually exclusive")
+        );
+    }
+
+    /// `[[seed.oauth2_clients]]` mirrors the provider seed: idempotent upsert
+    /// by `client_id` — an existing client (including a deactivated one) is
+    /// left untouched, so admin-side edits win over the file — and the first
+    /// boot provisions the client on the tenant's first seeded domain with the
+    /// admin form's defaults.
+    #[tokio::test]
+    async fn seed_oauth2_clients_upserts_idempotently() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "oc-seed"
+domains = [{ id = "seed.local", cors = [] }]
+policies = []
+users = []
+alisms = { api_key = "unused", api_secret = "unused", template_code = "unused", sign_name = "Example", region_id = "cn-shanghai", endpoint = "dysmsapi.aliyuncs.com" }
+
+[[oauth2_clients]]
+client_id = "my-app"
+client_secret = "s3cret"
+redirect_uris = ["https://rp.example.com/cb"]
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage).await.expect("first seed");
+
+        // First boot provisions the client on the first seeded domain with the
+        // admin form's defaults; the secret verifies.
+        {
+            let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
+            let c = tenant
+                .oauth2client_get("my-app")
+                .await
+                .expect("client seeded");
+            assert!(c.active);
+            assert_eq!(c.domain_id, "seed.local");
+            assert_eq!(c.grant_types, "authorization_code refresh_token");
+            assert_eq!(c.response_types, "code");
+            assert_eq!(c.token_endpoint_auth_method, "client_secret_post");
+            assert_eq!(c.scope, "openid email profile");
+            assert!(
+                c.verify_secret_with_grace("s3cret").expect("verify"),
+                "the seeded secret must verify"
+            );
+        }
+
+        // A restart against a CHANGED file leaves the live client untouched:
+        // the stored secret wins over the new file value.
+        let changed = raw
+            .replace("\"s3cret\"", "\"rotated-secret\"")
+            .replace("/cb\"", "/other-cb\"");
+        let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
+        dto2.save(&mut storage).await.expect("re-seed");
+        {
+            let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
+            let c = tenant
+                .oauth2client_get("my-app")
+                .await
+                .expect("client");
+            assert!(
+                c.verify_secret_with_grace("s3cret")
+                    .expect("verify old secret"),
+                "the seeded secret still verifies — the re-seed left the client untouched"
+            );
+            assert!(
+                !c.verify_secret_with_grace("rotated-secret").unwrap_or(false),
+                "the new file secret must NOT replace the live one"
+            );
+        }
+
+        // An admin-side deactivation is never resurrected by a re-seed.
+        {
+            let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
+            tenant
+                .oauth2client_delete("seed.local", "my-app")
+                .await
+                .expect("deactivate");
+        }
+        dto.save(&mut storage)
+            .await
+            .expect("re-seed over a deactivated client");
+        let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
+        assert!(
+            tenant.oauth2client_get("my-app").await.is_err(),
+            "a deactivated client stays deactivated across re-seeds"
         );
     }
 }
