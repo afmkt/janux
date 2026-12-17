@@ -33,6 +33,13 @@ type SendFuture<'a> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> 
 /// the Tera template for the body, and the verify URL the magic link points
 /// at. The ceremony renders the body from `from`+`template` and the link from
 /// `verify_url`, then hands the result to whichever backend is selected.
+///
+/// `verify_url` defines the magic link's landing PATH; its ORIGIN
+/// (scheme/host/port) is replaced with the requesting host's issuer before
+/// the link is built, because the ceremony is domain-bound (token cache key,
+/// `iss` claim, signing key and session cookie are all scoped to the host
+/// the auth request came from). One `verify_url` therefore serves every
+/// registered domain of an instance.
 #[derive(Debug, Clone)]
 pub struct MailCommon {
     pub from: String,

@@ -177,6 +177,9 @@ from = "noreply@example.com"
 # A non-existent on-disk path -> janux falls back to its embedded verify.html.
 template = "verify.html"
 # Where the magic link lands: the hosted login SPA auto-verifies on load.
+# Only the PATH is honored — the origin (scheme/host/port) follows the host
+# the auth request came from, so this one URL serves every registered domain
+# of this instance (localhost, auth.local, ...).
 verify_url = "https://localhost/login"
 tls = "plain"
 

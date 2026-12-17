@@ -346,12 +346,40 @@ struct MagicLinkContext<'a> {
 /// resume a parked `/authorize` or same-origin redirect after verify.
 fn build_magic_link(
     verify_url: &str,
+    issuer: &str,
     token: &str,
     user_name: &str,
     email: &str,
     ctx: MagicLinkContext<'_>,
 ) -> Result<Url, url::ParseError> {
-    let mut link = Url::parse(verify_url)?;
+    let template = Url::parse(verify_url)?;
+    // The ceremony is domain-bound end to end: the token parks under
+    // `{domain}:{token}`, the JWT carries `iss = <issuer>`, is signed with
+    // that domain's key, and the session cookie verify mints is host-only.
+    // A link landing on a host other than the one the request came from
+    // fails verify with a bare "Unauthorized" (cache miss) even though the
+    // token is valid — so the landing ORIGIN follows the request's issuer
+    // and only the configured landing PATH is kept. An empty issuer (host
+    // not resolvable) falls back to the configured URL untouched.
+    let mut link = if issuer.is_empty() {
+        template
+    } else {
+        let origin = Url::parse(issuer)?;
+        let host = origin.host_str().ok_or(url::ParseError::EmptyHost)?;
+        let port = origin.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let mut url = format!(
+            "{}://{}{}{}",
+            origin.scheme(),
+            host,
+            port,
+            template.path()
+        );
+        if let Some(query) = template.query() {
+            url.push('?');
+            url.push_str(query);
+        }
+        Url::parse(&url)?
+    };
     let mut q = link.query_pairs_mut();
     q.append_pair("token", token)
         .append_pair("username", user_name)
@@ -405,6 +433,7 @@ async fn prepare_magic_link<'a>(
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(
         mailer.common().verify_url.as_str(),
+        issuer,
         token.as_str(),
         user_name.as_str(),
         email.as_str(),
@@ -1106,6 +1135,7 @@ async fn prepare_add_email_ceremony(
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(
         mailer.common().verify_url.as_str(),
+        issuer,
         token.as_str(),
         user_name,
         email,
@@ -1380,6 +1410,7 @@ mod tests {
         };
         let link = build_magic_link(
             "https://idp.example/login",
+            "https://idp.example",
             "tok123",
             "alice",
             "a@example.com",
@@ -1402,6 +1433,7 @@ mod tests {
         // could never consume an add token).
         let add_link = build_magic_link(
             "https://idp.example/login",
+            "https://idp.example",
             "tok-add",
             "alice",
             "new@example.com",
@@ -1421,6 +1453,7 @@ mod tests {
     fn magic_link_omits_absent_context_fields() {
         let link = build_magic_link(
             "https://idp.example/login",
+            "https://idp.example",
             "t",
             "u",
             "e@example.com",
@@ -1433,10 +1466,64 @@ mod tests {
         assert!(!q.contains_key("redirect_uri"));
     }
 
+    /// The ceremony is domain-bound end to end (token parked under
+    /// `{domain}:{token}`, `iss` claim, per-domain signing key, host-only
+    /// session cookie), so the link must land back on the host the auth
+    /// request came from — not on the host baked into `verify_url`. A
+    /// mismatched origin fails verify with a bare "Unauthorized" even
+    /// though the token is valid (examples experiment 2: a request under
+    /// `auth.local` emailed a `https://localhost/...` link).
+    #[test]
+    fn magic_link_origin_follows_request_origin() {
+        // Landing path survives; the origin follows the issuer.
+        let link = build_magic_link(
+            "https://localhost/login",
+            "https://auth.local",
+            "tok",
+            "alice",
+            "a@example.com",
+            MagicLinkContext::default(),
+        )
+        .expect("link builds");
+        assert!(link.as_str().starts_with("https://auth.local/login?"));
+
+        // A non-default port survives.
+        let link = build_magic_link(
+            "https://localhost:8443/login",
+            "http://localhost:8080",
+            "tok",
+            "alice",
+            "a@example.com",
+            MagicLinkContext::default(),
+        )
+        .expect("link builds");
+        assert!(link.as_str().starts_with("http://localhost:8080/login?"));
+
+        // Empty issuer (host not resolvable) → configured URL untouched.
+        let link = build_magic_link(
+            "https://localhost/login",
+            "",
+            "tok",
+            "alice",
+            "a@example.com",
+            MagicLinkContext::default(),
+        )
+        .expect("link builds");
+        assert!(link.as_str().starts_with("https://localhost/login?"));
+    }
+
     #[test]
     fn magic_link_rejects_invalid_verify_url() {
         assert!(
-            build_magic_link("not a url", "t", "u", "e@x", MagicLinkContext::default()).is_err()
+            build_magic_link(
+                "not a url",
+                "https://idp.example",
+                "t",
+                "u",
+                "e@x",
+                MagicLinkContext::default()
+            )
+            .is_err()
         );
     }
 
