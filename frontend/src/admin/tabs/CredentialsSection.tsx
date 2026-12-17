@@ -39,7 +39,7 @@ import {
 import { TotpInput } from '../../shared/TotpInput'
 import { SESSION_COOKIE } from '../../shared/session'
 import { base64urlToBytes, bytesToBase64url, challengeOptions } from '../../login/webauthn'
-import { fetchDiscovery } from '../../login/api'
+import { fetchDiscovery, type SocialProvider } from '../../login/api'
 import { envelope, pageItems } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useMount, useWhoami, isAdmin } from '../common'
@@ -115,7 +115,9 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   const [code, setCode] = useState('')
   // Social providers the operator has configured, from the public discovery
   // document (the login page's source) — no admin-gated provider list.
-  const [socialProviders, setSocialProviders] = useState<string[]>([])
+  // `id` is the routing UUID; `name` is the operator-chosen label the UI
+  // renders ("Continue with {name}" on the login page, "Connect {name}" here).
+  const [socialProviders, setSocialProviders] = useState<SocialProvider[]>([])
 
   // The account's own social bindings (provider + IdP subject), from the
   // self-scoped identity list.
@@ -143,7 +145,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
       // Social: configured providers (discovery) + the account's own bindings.
       try {
         const d = await fetchDiscovery()
-        setSocialProviders((d.janux_factors?.social?.providers ?? []).map((p) => p.id))
+        setSocialProviders(d.janux_factors?.social?.providers ?? [])
       } catch {
         // Discovery unreachable: leave the Connect list empty.
       }
@@ -299,12 +301,18 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     refresh()
   }
 
-  // A "Connect {id}" link starts the session-gated OAuth dance at the link
+  // A "Connect {name}" link starts the session-gated OAuth dance at the link
   // endpoint, landing back on /admin with a result marker the console surfaces.
   const connectSocial = (id: string) => {
     const url = `/api/v1/auth/social/${encodeURIComponent(id)}/link?redirect_uri=${encodeURIComponent('/admin')}`
     window.location.assign(url)
   }
+
+  // A binding only carries the provider's routing UUID — render the
+  // operator-chosen label ("janux-a") when discovery knows it, and surface
+  // the IdP subject on hover so two bindings of one provider stay
+  // distinguishable.
+  const providerLabel = (id: string) => socialProviders.find((p) => p.id === id)?.name || id
 
   // ── removals ──────────────────────────────────────────────────────────────
   // Self: deactivate every passkey of the account (sudo-gated).
@@ -763,6 +771,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                   <Badge
                     key={`${b.provider}:${b.provider_user_id}`}
                     variant="light"
+                    title={b.provider_user_id}
                     rightSection={
                       <Button
                         size="compact-xs"
@@ -771,13 +780,13 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                         px={4}
                         disabled={busy}
                         onClick={() => unlinkSelfSocial(b.provider)}
-                        aria-label={`Unlink ${b.provider}`}
+                        aria-label={`Unlink ${providerLabel(b.provider)}`}
                       >
                         ×
                       </Button>
                     }
                   >
-                    {b.provider}
+                    {providerLabel(b.provider)}
                   </Badge>
                 ))}
               </Group>
@@ -785,9 +794,14 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
           )}
           {socialProviders.length > 0 && (
             <Group wrap="wrap">
-              {socialProviders.map((id) => (
-                <Button key={id} variant="default" onClick={() => connectSocial(id)} disabled={busy}>
-                  Connect {id}
+              {socialProviders.map((p) => (
+                <Button
+                  key={p.id}
+                  variant="default"
+                  onClick={() => connectSocial(p.id)}
+                  disabled={busy}
+                >
+                  Connect {p.name || p.id}
                 </Button>
               ))}
             </Group>

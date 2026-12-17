@@ -15,7 +15,9 @@ import {
 import { useMediaQuery } from '@mantine/hooks'
 import '@mantine/core/styles.css'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
-import { clearSession } from '../shared/session'
+import { clearSession, hasSession, markSession } from '../shared/session'
+import { fetchDiscovery } from '../login/api'
+import { openapiVerifySessionInfo } from '../api'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
 import { isAdmin, useWhoami, type SessionMe } from './common'
 import { WhoamiProvider } from './whoami'
@@ -29,8 +31,6 @@ import KeysTab from './tabs/KeysTab'
 import TenantsSection from './tabs/TenantsSection'
 import MetricsTab from './tabs/MetricsTab'
 import AccountTab from './tabs/AccountTab'
-
-const authed = setupAuth()
 
 // ─── Information architecture ─────────────────────────────────────────────────
 // The console groups its panels by *intent* so an operator scans a short tree
@@ -265,19 +265,43 @@ function Console() {
   )
   // A social-link dance returns to /admin carrying `?social_linked=<id>` or
   // `?social_link_failed=<id>`; capture the result once (like the login URL
-  // error) so it renders as a one-shot banner on the account tab.
-  const [linkNotice, setLinkNotice] = useState<{ color: string; text: string } | null>(() => {
-    const p = new URLSearchParams(window.location.search)
-    const linked = p.get('social_linked')
-    const failed = p.get('social_link_failed')
-    if (linked) return { color: 'green', text: `Social provider “${linked}” linked to your account.` }
-    if (failed)
-      return {
-        color: 'red',
-        text: `Linking “${failed}” did not complete — it may already be linked to another account.`,
+  // error) so it renders as a one-shot banner on the account tab. The marker
+  // only carries the provider's routing UUID — resolve the operator-chosen
+  // label ("janux-a") from discovery so the banner reads a name, not a UUID.
+  const [linkMarker, setLinkMarker] = useState<{ color: string; id: string; linked: boolean } | null>(
+    () => {
+      const p = new URLSearchParams(window.location.search)
+      const linked = p.get('social_linked')
+      const failed = p.get('social_link_failed')
+      if (linked) return { color: 'green', id: linked, linked: true }
+      if (failed) return { color: 'red', id: failed, linked: false }
+      return null
+    },
+  )
+  const [linkLabel, setLinkLabel] = useState<string | null>(null)
+  useEffect(() => {
+    if (!linkMarker) return
+    let live = true
+    void fetchDiscovery()
+      .then((d) => {
+        const p = (d.janux_factors?.social?.providers ?? []).find((x) => x.id === linkMarker.id)
+        if (live) setLinkLabel(p?.name || linkMarker.id)
+      })
+      .catch(() => {
+        if (live) setLinkLabel(linkMarker.id)
+      })
+    return () => {
+      live = false
+    }
+  }, [linkMarker])
+  const linkNotice: { color: string; text: string } | null = linkMarker
+    ? {
+        color: linkMarker.color,
+        text: linkMarker.linked
+          ? `Social provider “${linkLabel ?? linkMarker.id}” linked to your account.`
+          : `Linking “${linkLabel ?? linkMarker.id}” did not complete — it may already be linked to another account.`,
       }
-    return null
-  })
+    : null
   const { me } = useWhoami()
   const mobile = useMediaQuery('(max-width: 767px)')
 
@@ -417,7 +441,7 @@ function Console() {
                 color={linkNotice.color}
                 title="Social provider"
                 withCloseButton
-                onClose={() => setLinkNotice(null)}
+                onClose={() => setLinkMarker(null)}
               >
                 {linkNotice.text}
               </Alert>
@@ -450,17 +474,70 @@ function RedirectToLogin() {
   )
 }
 
+// The session's source of truth is the browser-wide HttpOnly cookie; the
+// per-tab sessionStorage marker is only a hint. A tab that never ran
+// `markSession()` — a new tab, or a social-link dance that completed in the
+// mail tab and lands here carrying a valid cookie — must not be bounced to
+// sign-in over a missing hint, so with no marker probe the server once and
+// let it decide (the probe is the same single `auth/session` read the console
+// makes on every load; the per-IP limiter sees no extra traffic).
 function App() {
+  const [stage, setStage] = useState<'authed' | 'anon' | 'checking'>(() =>
+    hasSession() ? 'authed' : 'checking',
+  )
+
+  useEffect(() => {
+    if (stage !== 'checking') return
+    let live = true
+    void openapiVerifySessionInfo()
+      .then(({ response }) => {
+        if (!live) return
+        if (response?.ok) {
+          markSession()
+          setStage('authed')
+        } else {
+          setStage('anon')
+        }
+      })
+      .catch(() => {
+        if (live) setStage('anon')
+      })
+    return () => {
+      live = false
+    }
+  }, [stage])
+
   return (
     <ThemeProvider>
-      {authed ? (
-        <WhoamiProvider>
-          <Console />
-        </WhoamiProvider>
+      {stage === 'authed' ? (
+        <AuthenticatedConsole />
+      ) : stage === 'checking' ? (
+        <Container size="xs" py="xl">
+          <Text c="dimmed">Checking your session…</Text>
+        </Container>
       ) : (
         <RedirectToLogin />
       )}
     </ThemeProvider>
+  )
+}
+
+// The authenticated tree. `setupAuth()` installs the 403-signal interceptor
+// and the session-rotation interval, and no-ops without the marker — so it
+// runs here at render time (before the children's effects issue their first
+// call), after the gate has confirmed a session and set the marker. The
+// module-level guard keeps a StrictMode double-mount (dev) from installing
+// the process-wide listeners twice.
+let authInstalled = false
+
+function AuthenticatedConsole() {
+  useState(() => {
+    if (!authInstalled) authInstalled = setupAuth()
+  })
+  return (
+    <WhoamiProvider>
+      <Console />
+    </WhoamiProvider>
   )
 }
 

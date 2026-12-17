@@ -33,7 +33,8 @@ test.describe('admin SPA', () => {
    test('bounces an unauthenticated visitor to login', async ({ page }) => {
       const { baseURL } = readState()
       await page.goto(`${baseURL}/admin`)
-      // No session yet: the guard redirects to /login carrying a redirect_uri.
+      // No session yet: the probe confirms the 401 and the guard redirects to
+      // /login carrying a redirect_uri.
       await expect(page).toHaveURL(new RegExp('/admin|/login\\?.*redirect_uri='))
       // The login page is the always-rendered "Sign in" heading (the same
       // signal the consent-redirect and login specs use); the factor controls
@@ -43,6 +44,42 @@ test.describe('admin SPA', () => {
       // It must have ended up on the login route.
       await expect(new URL(page.url()).pathname).toBe('/login')
       })
+
+   test('reaches the console from a cookie-only tab that never set the marker', async ({
+      page,
+      context,
+      browser,
+    }) => {
+      const { baseURL, mockUrl } = readState()
+      // Sign in as the non-admin `user`, not `admin`: the suite shares one
+      // server and the per-recipient email budget (3 sends / 60 s) is a
+      // server-side constant — the neighbouring console tests already spend
+      // the admin mailbox, and this test must not push the suite past 429.
+      await page.goto(`${baseURL}/login`)
+      await page.getByLabel(/Username/i).fill('user')
+      await page.getByRole('button', { name: /Email link/i }).click()
+      await page.getByLabel(/Email address/i).fill('user@example.com')
+      await page.getByRole('button', { name: /^Send link$/i }).click()
+      await expect(page.getByText(/Check your inbox/i)).toBeVisible()
+      const link = await latestMagicLink(mockUrl, 10_000, 'user')
+      await page.goto(`${baseURL}/login?${link}`)
+      await expect(page).toHaveURL(/\/admin/)
+      // The session's source of truth is the browser-wide HttpOnly cookie;
+      // the per-tab sessionStorage marker is only a hint. A real second tab
+      // starts with empty sessionStorage (Playwright pages within one context
+      // share it, so reproduce the state faithfully instead): a fresh browser
+      // context carrying the session cookie — exactly what a social-link
+      // dance landing looks like when the magic link was clicked from the
+      // mail tab. The old marker-only gate bounced this state to /login; the
+      // gate must now probe the server once and render the console.
+      const fresh = await browser.newContext()
+      await fresh.addCookies(await context.cookies(baseURL))
+      const p2 = await fresh.newPage()
+      await p2.goto(`${baseURL}/admin`)
+      await expect(p2.getByRole('heading', { name: /Admin console/i })).toBeVisible()
+      await expect(new URL(p2.url()).pathname).toBe('/admin')
+      await fresh.close()
+    })
 
    test('renders the console after a magic-link login', async ({ page }) => {
       const { baseURL } = readState()
