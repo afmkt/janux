@@ -5,7 +5,7 @@
 //! username). G-158: the old tests here fetched a nonexistent
 //! `/signup` page and an `#[ignore]`d "form fields" probe asserted
 //! password-era markup the SPA never had — both removed; browser-driven
-//! UI coverage is tracked in gaps.md.
+//! UI coverage lives in the Playwright suite (frontend/e2e/).
 
 use crate::fixtures::TestApiClient;
 

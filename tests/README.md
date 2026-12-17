@@ -16,7 +16,7 @@ Test tiers, from fastest to most end-to-end:
   surfaces, admin RBAC, API keys, hosted SPA pages. No browser here —
   browser-driven UI coverage lives in the Playwright tier below (the old
   "Playwright-driven" e2e claims described tests that never existed and
-  were removed; gaps.md G-158).
+  were removed).
 - **UI tests** (`frontend/e2e/`, Playwright + Chromium) — browser-driven
   coverage of the hosted SPAs (login, admin, consent, device, clients)
   against a real `janux` subprocess; `just ui` runs it locally.
@@ -113,8 +113,7 @@ just compliant        # or: cd tests/compliant && uv run pytest -q
 Spawns `target/debug/janux` with a generated config and a mock Resend,
 then runs black-box standards tests. See `tests/compliant/README.md` for
 the spec mapping and the (all-landed) server enablers. The external OIDF
-certification driver under `tests/compliant/oidf/` is manual (gaps.md
-G-124).
+certification driver under `tests/compliant/oidf/` is manual.
 
 ## CI
 

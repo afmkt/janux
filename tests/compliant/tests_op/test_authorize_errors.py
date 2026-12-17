@@ -98,7 +98,7 @@ def test_public_client_requires_pkce(janux_env, admin):
 
     client_id = "conf-public"
     # Unique callback: RedirectURI rows are keyed by the URI string ACROSS
-    # clients (gaps.md G-143), so reusing the session fixture's redirect
+    # clients, so reusing the session fixture's redirect
     # URI collides with the registered_client's row.
     redirect_uri = f"https://public-{uuid4().hex[:8]}.rp.example.com/callback"
     r = admin.create_oauth2_client(

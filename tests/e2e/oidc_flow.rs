@@ -78,7 +78,7 @@ async fn test_token_endpoint_rejects_unauthenticated_client() {
 
 /// A parameterless GET /authorize cannot be answered: the error is
 /// rendered via a 302 to the hosted `/error` page (which does not exist
-/// yet — a tracked Low finding in gaps.md, so the followed status would
+/// yet — a tracked Low finding, so the followed status would
 /// be a bare 404). Pinned here WITHOUT following redirects: 302 with an
 /// `invalid_request` error, never 500 and never a silent 200.
 #[tokio::test]

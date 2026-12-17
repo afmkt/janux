@@ -6,8 +6,8 @@
 // discovery, JWKS, factor ceremonies, the admin API under a real root
 // session, and the hosted SPA pages. There is no browser automation in
 // this tier (G-158: the old "Playwright-driven" claims described tests
-// that never existed); browser-driven UI coverage is tracked separately
-// in gaps.md.
+// that never existed); browser-driven UI coverage lives in the Playwright
+// suite (frontend/e2e/).
 //
 // The server stays alive until the test run ends, regardless of which
 // individual test borrows it — so tests **must** be run serially

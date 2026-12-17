@@ -59,7 +59,7 @@ magic-link emails are intercepted — this is how the suite logs in black-box.
 
 The same trick services the OIDF suite's browser steps.
 
-## Janux enablers — ALL LANDED (2026-09-08, gaps.md G-136)
+## Janux enablers — ALL LANDED (2026-09-08)
 
 The suite runs green end to end (60 tests, no skips/xfails) and is wired
 into CI (`compliance-tests` job in `.github/workflows/ci.yml`):
@@ -85,11 +85,11 @@ exercised while the suite was blocked); the magic-link claim assertions
 expected `sub` to be the username (janux flattens `JwtData`, so the name
 is the top-level `username` and `sub` is the UUID); the public-client
 registration collided with the session fixture's redirect URI (the
-`RedirectURI` keyspace is global across clients — gaps.md G-143, worked
-around with a unique callback).
+`RedirectURI` keyspace is global across clients — worked around with a
+unique callback).
 
 The OIDF driver under `oidf/` remains manual (external certification
-against a live deployment — tracked as gaps.md G-124).
+against a live deployment).
 
 ## Spec mapping
 

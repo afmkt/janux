@@ -12,7 +12,7 @@ import { readState } from './support/harness'
 //
 // The full approve/deny happy path needs a live OIDC authorize request plus a
 // signed-in session (an OAuth2 client registration) — out of scope for these
-// isolated smoke tests and recorded as the residual gap in gaps.md.
+// isolated smoke tests.
 
 test.describe('consent SPA', () => {
    test('renders the heading and flags a missing consent state', async ({ page }) => {
