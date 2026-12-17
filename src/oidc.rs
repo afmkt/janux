@@ -100,7 +100,10 @@ pub(crate) fn token_error(res: &mut Response, status: StatusCode, error: &str, d
     }));
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// Constant-time byte-slice comparison — shared by the PKCE verifier check
+/// and the social link-dance bind check (`verify`), so neither can drift
+/// into an early-return timing side channel.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

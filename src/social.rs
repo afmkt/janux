@@ -110,6 +110,18 @@ pub static SOCIAL_LOGIN_CODE_CACHE: LazyLock<EphemCache<String, LoginCodeEntry>>
 /// completed the IdP round-trip (login-CSRF mitigation, see `redeem`).
 pub const SOCIAL_BIND_COOKIE: &str = "janux_social_bind";
 
+/// Name of the HttpOnly cookie that binds a LINK dance to the browser that
+/// STARTED it — the `SOCIAL_BIND_COOKIE` pattern applied to the link flow.
+/// Set on the `link` initiation 303, required back (and matched against the
+/// parked session's `bind`) at the callback before any IdP identity is
+/// attached. Without it, a stranger who completes a parked dance (the
+/// authorize URL carries only the CSRF `state`) could bind THEIR IdP
+/// identity to the linker's account — the link-flow twin of the login CSRF
+/// `redeem` already blocks. `SameSite=Lax` so the cookie rides the IdP's
+/// cross-site top-level redirect back to the callback, and nothing else;
+/// `HttpOnly` + `Secure` keep it out of JS and off plain HTTP.
+pub const LINK_BIND_COOKIE: &str = "janux_link_bind";
+
 /// A one-shot login-code entry: the session JWT plus a browser-binding
 /// secret. The secret is set as an HttpOnly cookie on the callback's 303
 /// and must be presented alongside the code at `redeem`, so a code copied
@@ -1293,6 +1305,16 @@ pub struct SocialAuthSession {
     /// entries parked before this field existed login-only.
     #[serde(default)]
     pub link_user: Option<String>,
+    /// Browser binding for a LINK dance: a random secret set as the
+    /// `LINK_BIND_COOKIE` HttpOnly cookie at `link` initiation and required
+    /// back (constant-time match) at the callback BEFORE any binding is
+    /// created. Ties the dance's completion to the browser that started it —
+    /// see [`LINK_BIND_COOKIE`]. `None` on login sessions (the login flow
+    /// binds at `redeem` via [`SOCIAL_BIND_COOKIE`] instead) and on entries
+    /// parked before this field existed — such a link callback is refused
+    /// (fail closed; parked sessions live at most 15 minutes).
+    #[serde(default)]
+    pub bind: Option<String>,
     /// Requested session lifetime in MINUTES (G-90), clamped at request
     /// time to the 15-minute ceiling — the callback mint honors it.
     /// `#[serde(default)]` → entries parked before this field existed
@@ -1477,6 +1499,9 @@ async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Resp
         // dance rather than minting an opaque UUID.
         name: req.query::<String>("name").filter(|s| !s.is_empty()),
         link_user: None,
+        // Login sessions carry no link binding — the login flow binds at
+        // `redeem` via SOCIAL_BIND_COOKIE instead (see `SocialAuthSession`).
+        bind: None,
         // G-90: `lifetime` (seconds) requested at initiation, clamped to
         // the 15-minute ceiling; the callback mint honors it.
         lifetime_min: Some(crate::utils::clamped_token_lifetime_minutes(
@@ -1592,6 +1617,11 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // post-link landing (e.g. the admin "Connect" screen returns to
     // `/admin`); it must be a same-origin path so a crafted value cannot
     // bounce the just-authenticated user off site.
+    // Browser binding for this dance: a fresh secret parked in the session
+    // AND set as the LINK_BIND_COOKIE HttpOnly cookie on the initiation
+    // 303 — the callback requires it back before attaching any identity
+    // (see `verify` and [`LINK_BIND_COOKIE`]).
+    let bind = crate::oidc::random_urlsafe_string();
     let session = SocialAuthSession {
         provider: provider_id,
         csrf_token: csrf.secret().to_string(),
@@ -1604,6 +1634,7 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             .filter(|s| !s.is_empty() && same_origin_path(s)),
         name: None,
         link_user: Some(user),
+        bind: Some(bind.clone()),
         // G-90: same clamped `lifetime` query parameter as the login
         // initiation — the re-minted session honors it.
         lifetime_min: Some(crate::utils::clamped_token_lifetime_minutes(
@@ -1629,6 +1660,16 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             )));
         }
     };
+    // The bind cookie rides the initiation 303 (same-origin response, so it
+    // is stored), then travels back on the IdP's cross-site top-level
+    // redirect — `Lax` sends it there and nowhere foreign.
+    let cookie = Cookie::build((LINK_BIND_COOKIE, bind))
+        .path("/api/v1/auth/social")
+        .http_only(true)
+        .secure(true)
+        .same_site(SameSite::Lax)
+        .build();
+    res.add_cookie(cookie);
     res.status_code(StatusCode::SEE_OTHER);
     res.headers_mut().insert(
         salvo::http::header::LOCATION,
@@ -1736,6 +1777,37 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         return res.render(Json(ApiProblem::validation_error(
             "state mismatch — possible CSRF attack",
         )));
+    }
+
+    // 2b. Link-dance binding: a LINK callback must come back to the browser
+    // that STARTED the dance — `link` set LINK_BIND_COOKIE (HttpOnly, Lax)
+    // with the secret parked in the session. A stranger who completes
+    // someone else's parked dance (the authorize URL carries only the CSRF
+    // `state`) would otherwise bind THEIR IdP identity to the linker's
+    // account — the link-flow twin of the login CSRF that `redeem`'s bind
+    // cookie blocks. Checked BEFORE the token exchange, so a refused
+    // callback neither burns the IdP code nor calls the IdP at all.
+    // Sessions parked before the bind field existed (bind=None) are refused:
+    // fail closed. Login sessions (link_user=None) are untouched — they bind
+    // at `redeem` instead.
+    if session.link_user.is_some() {
+        let bind_ok = match (&session.bind, req.cookie(LINK_BIND_COOKIE)) {
+            (Some(expected), Some(c)) => {
+                crate::oidc::constant_time_eq(expected.as_bytes(), c.value().as_bytes())
+            }
+            _ => false,
+        };
+        if !bind_ok {
+            tracing::warn!(
+                provider = %session.provider,
+                "link callback refused: missing or mismatched bind cookie"
+            );
+            redirect_to(
+                res,
+                &link_landing_url(&session, "social_link_failed", &session.provider),
+            );
+            return;
+        }
     }
 
     // 3. Exchange the authorization code for tokens (PKCE verifier + nonce needed).
@@ -2717,6 +2789,7 @@ mod tests {
             redirect_uri: Some("https://app.example/after?x=1".to_string()),
             name: None,
             link_user: None,
+            bind: None,
             lifetime_min: None,
         }
     }
@@ -2733,6 +2806,7 @@ mod tests {
             redirect_uri: None,
             name: None,
             link_user: None,
+            bind: None,
             lifetime_min: None,
         };
         assert_eq!(landing_url(&session, "abc123"), "/login?code=abc123");
@@ -3754,6 +3828,196 @@ mod tests {
             Some(StatusCode::UNAUTHORIZED),
             "linking without a session must fail closed"
         );
+    }
+
+    /// Link-dance browser binding (the link-flow twin of the login CSRF that
+    /// `redeem` blocks): `link` sets the bind cookie on its initiation 303 —
+    /// HttpOnly + Secure + `SameSite=Lax` (so it rides the IdP's cross-site
+    /// top-level redirect back to the callback) + path-scoped to the social
+    /// API — carrying the same random secret parked in the session.
+    #[tokio::test]
+    async fn link_start_sets_bind_cookie_matching_parked_session() {
+        const BIND_DOMAIN: &str = "bind-start.test";
+        let issuer = spawn_mock_issuer().await;
+        let (state, _tmp) = social_test_env_for(&issuer, BIND_DOMAIN).await;
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(
+                    Router::with_path("social/{id}/link")
+                        .hoop(inject_alice_session)
+                        .get(link),
+                ),
+        );
+        let mockp = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            provider_id(&mut tenant, "mockp").await
+        };
+
+        let res = salvo::test::TestClient::get(format!("http://social.test/social/{mockp}/link"))
+            .add_header("Host", BIND_DOMAIN, true)
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::SEE_OTHER));
+
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        let bind_cookie = cookies
+            .iter()
+            .find(|c| c.starts_with(&format!("{LINK_BIND_COOKIE}=")))
+            .cloned()
+            .expect("the link 303 must set the bind cookie");
+        assert!(bind_cookie.contains("HttpOnly"), "{bind_cookie}");
+        assert!(bind_cookie.contains("Secure"), "{bind_cookie}");
+        assert!(bind_cookie.contains("SameSite=Lax"), "{bind_cookie}");
+        assert!(
+            bind_cookie.contains("Path=/api/v1/auth/social"),
+            "{bind_cookie}"
+        );
+
+        // The cookie value must equal the secret parked in the session.
+        let csrf = url::Url::parse(
+            res.headers()
+                .get(salvo::http::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("Location header"),
+        )
+        .expect("parse location")
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.to_string())
+        .expect("state param");
+        let session = SOCIAL_SESSION_CACHE
+            .get(&format!("{BIND_DOMAIN}:oauth2:{csrf}"))
+            .await
+            .expect("cached session");
+        let cookie_val = bind_cookie
+            .split_once('=')
+            .and_then(|(_, rest)| rest.split(';').next())
+            .expect("cookie value")
+            .to_string();
+        assert_eq!(session.bind.as_deref(), Some(cookie_val.as_str()));
+        assert_eq!(session.link_user.as_deref(), Some("alice"));
+    }
+
+    /// Link-dance browser binding, callback side: the callback is refused
+    /// (no binding created, failure-marker landing) unless it carries the
+    /// bind cookie matching the parked dance — a stranger completing someone
+    /// else's parked link dance cannot bind their IdP identity to the
+    /// linker's account. The check runs BEFORE the token exchange, so a
+    /// refused callback never calls the IdP; a callback with the correct
+    /// cookie passes the gate and proceeds to the exchange (which fails here
+    /// on the mock issuer's missing token endpoint — the proof the gate let
+    /// it through).
+    #[tokio::test]
+    async fn link_callback_requires_matching_bind_cookie() {
+        const CB_DOMAIN: &str = "bind-cb.test";
+        let issuer = spawn_mock_issuer().await;
+        let (state, _tmp) = social_test_env_for(&issuer, CB_DOMAIN).await;
+        let mockp = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            tenant.user_create("alice").await.expect("alice");
+            provider_id(&mut tenant, "mockp").await
+        };
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("social/{id}/verify").get(verify)),
+        );
+
+        // Park a link dance exactly as `link` would. The session is one-shot
+        // (consumed by the first callback), so each attempt parks a fresh one.
+        let park = || async {
+            let session = SocialAuthSession {
+                provider: mockp,
+                csrf_token: "csrf-cb".to_string(),
+                pkce_verifier_secret: "verifier".to_string(),
+                nonce: Nonce::new("n".to_string()),
+                oidc_client_id: None,
+                oidc_state: None,
+                redirect_uri: Some("/admin".to_string()),
+                name: None,
+                link_user: Some("alice".to_string()),
+                bind: Some("b1nd-secret".to_string()),
+                lifetime_min: Some(15),
+            };
+            SOCIAL_SESSION_CACHE
+                .insert(format!("{CB_DOMAIN}:oauth2:csrf-cb"), session)
+                .await
+                .expect("park dance");
+        };
+        let alice_bindings = || async {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            tenant.all_oauth2(Some("alice")).await.expect("list bindings")
+        };
+
+        // 1. No cookie → refused with the failure marker; nothing linked.
+        park().await;
+        let res = salvo::test::TestClient::get(
+            "http://social.test/social/mockp/verify?code=an-code&state=csrf-cb",
+        )
+        .add_header("Host", CB_DOMAIN, true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::SEE_OTHER));
+        let loc = res
+            .headers()
+            .get(salvo::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            loc.contains("social_link_failed") && loc.contains("/admin"),
+            "a cookie-less callback must land on the parked target with the failure marker: {loc}"
+        );
+        assert!(alice_bindings().await.is_empty(), "no binding without the cookie");
+
+        // 2. Wrong cookie → refused the same way.
+        park().await;
+        let res = salvo::test::TestClient::get(
+            "http://social.test/social/mockp/verify?code=an-code&state=csrf-cb",
+        )
+        .add_header("Host", CB_DOMAIN, true)
+        .add_header("Cookie", format!("{LINK_BIND_COOKIE}=attacker-bind"), true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::SEE_OTHER));
+        let loc = res
+            .headers()
+            .get(salvo::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(loc.contains("social_link_failed"), "{loc}");
+        assert!(alice_bindings().await.is_empty(), "no binding with a wrong cookie");
+
+        // 3. Correct cookie → past the bind gate; the callback then dies on
+        //    the mock issuer's missing token endpoint, proving the gate was
+        //    traversed (a refused callback 303s; this one reaches the
+        //    exchange and renders its failure body). Still no binding — the
+        //    exchange never completed. NB: the exchange-failure branch renders
+        //    its problem JSON without setting a status (pre-existing), so
+        //    assert on the body, not the code.
+        park().await;
+        let mut res = salvo::test::TestClient::get(
+            "http://social.test/social/mockp/verify?code=an-code&state=csrf-cb",
+        )
+        .add_header("Host", CB_DOMAIN, true)
+        .add_header("Cookie", format!("{LINK_BIND_COOKIE}=b1nd-secret"), true)
+        .send(&service)
+        .await;
+        use salvo::test::ResponseExt;
+        let body = res.take_string().await.unwrap_or_default();
+        assert!(
+            body.contains("token exchange failed"),
+            "the correct cookie must pass the bind gate and reach the (mock-less) token exchange; got: {body}"
+        );
+        assert!(alice_bindings().await.is_empty(), "no binding before a successful exchange");
     }
 
     // ── OAuth2-only (non-OIDC) provider tests ──────────────────────────
