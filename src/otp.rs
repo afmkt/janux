@@ -21,6 +21,7 @@ pub struct OTP {
     #[key]
     pub id: String,
     #[key]
+    #[index]
     pub tenant_id: String,
     #[index]
     pub user_id: uuid::Uuid,

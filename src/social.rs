@@ -5,6 +5,7 @@ use crate::crypto::{decrypt_secret, encrypt_secret};
 use crate::db::JwtVerify;
 use crate::db::Tenant;
 use crate::server::ServerState;
+use crate::tenant::TenantRecord;
 
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
@@ -125,6 +126,7 @@ pub struct LoginCodeEntry {
 
 pub struct OAuth2 {
     #[key]
+    #[index]
     pub provider_id: uuid::Uuid,
     #[key]
     pub provider_user_id: String,
@@ -155,6 +157,16 @@ pub struct SocialProvider {
     #[index]
     pub tenant_id: String,
 
+    /// Schema completeness only (D1): lets `TenantRecord::delete()` cascade to
+    /// a tenant's social providers. Mirrors `Domain::tenant_record`; auto-pairs
+    /// with `TenantRecord::providers` (no `pair` needed — the back-relation is
+    /// unique to this model). `#[serde(skip)]` keeps the provider JSON shape and
+    /// OpenAPI schema unchanged; `Deferred<TenantRecord>: Default` so legacy rows
+    /// still deserialize.
+    #[belongs_to(key = tenant_id, references = id)]
+    #[serde(skip)]
+    pub tenant_record: Deferred<TenantRecord>,
+
     pub client_id: String,
     pub client_secret: String,
     pub issuer_url: String,
@@ -179,6 +191,18 @@ pub struct SocialProvider {
     pub oauth2_config: String,
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
+
+    // OAuth2.provider is a `#[belongs_to(key = provider_id)]`; without this
+    // parent-side relation, `provider_delete` would leave the user bindings
+    // orphaned instead of cascading. `pair = provider` because toasty matches
+    // the pair by field name (parent model snake_case by default) and the
+    // child field is `provider`, not `social_provider`. Skipped in serde so
+    // the provider JSON shape (and the OpenAPI schema) is unchanged — the
+    // bindings are queried explicitly by provider id everywhere, never
+    // through this relation.
+    #[has_many(pair = provider)]
+    #[serde(skip)]
+    pub oauth2s: Deferred<Vec<OAuth2>>,
 }
 
 pub(crate) fn default_scopes() -> Vec<String> {
@@ -3820,6 +3844,8 @@ mod tests {
             })
             .to_string(),
             scopes: default_scopes(),
+            oauth2s: Default::default(),
+            tenant_record: Default::default(),
         };
         let built = provider.build().await.expect("build from config");
         assert!(
@@ -3889,6 +3915,8 @@ mod tests {
             })
             .to_string(),
             scopes: vec!["read:user".to_string(), "user:email".to_string()],
+            oauth2s: Default::default(),
+            tenant_record: Default::default(),
         };
 
         let registry = registry_from_providers(std::slice::from_ref(&provider)).await;

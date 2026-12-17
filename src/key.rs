@@ -23,6 +23,7 @@ pub struct Key {
     #[key]
     pub id: String,
     #[key]
+    #[index]
     pub tenant_id: String,
     pub public: Vec<u8>,
     pub private: Vec<u8>,

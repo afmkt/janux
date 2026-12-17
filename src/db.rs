@@ -3202,6 +3202,241 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn domain_delete_cascades_passkeys() {
+        // Domain.passkeys pairs with Passkey.domain's `belongs_to(key =
+        // domain_id)`: deleting a domain must delete its passkey rows, not
+        // orphan them (the FK column carries no DB-level cascade).
+        use crate::passkey::Passkey;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("test-tenant").await.expect("tenant");
+        storage
+            .add_domain(DOMAIN, "test-tenant")
+            .await
+            .expect("domain");
+
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        tenant.user_create("alice").await.expect("user");
+        let alice = tenant.user("alice").await.expect("alice");
+        let passkey_id = "cred-1".to_string();
+        let domain_id = DOMAIN.to_string();
+        let credential = vec![1, 2, 3];
+        let public_key = "pk-1".to_string();
+        toasty::create!(Passkey {
+            id: passkey_id,
+            user_id: alice.id,
+            domain_id,
+            active: true,
+            credential,
+            public_key,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("passkey");
+        assert_eq!(
+            Passkey::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("passkey query")
+                .len(),
+            1,
+            "the fixture passkey must exist before the delete"
+        );
+
+        tenant.domain_delete(DOMAIN).await.expect("domain delete");
+
+        assert!(
+            Passkey::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("passkey query")
+                .is_empty(),
+            "passkeys must be deleted with their domain"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_delete_cascades_oauth2_bindings() {
+        // SocialProvider.oauth2s pairs with OAuth2.provider's
+        // `belongs_to(key = provider_id)`: deleting a provider must delete
+        // its user bindings, not orphan them.
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("test-tenant").await.expect("tenant");
+        storage
+            .add_domain(DOMAIN, "test-tenant")
+            .await
+            .expect("domain");
+
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        tenant.user_create("alice").await.expect("user");
+        let provider = tenant
+            .provider_create(
+                "gh",
+                "c1",
+                "s1",
+                "https://idp.example",
+                &format!("https://{DOMAIN}/cb"),
+                crate::social::default_scopes(),
+                String::new(),
+            )
+            .await
+            .expect("provider");
+        tenant
+            .oauth2_create("alice", &provider.id, "subject-1".to_string())
+            .await
+            .expect("binding");
+        assert_eq!(
+            tenant.all_oauth2(None).await.expect("bindings").len(),
+            1,
+            "the fixture binding must exist before the delete"
+        );
+
+        tenant.provider_delete(&provider.id).await.expect("provider delete");
+
+        assert!(
+            tenant.all_oauth2(None).await.expect("bindings").is_empty(),
+            "OAuth2 bindings must be deleted with their provider"
+        );
+    }
+
+    /// D1: deleting a `TenantRecord` must cascade through toasty's relation
+    /// graph all the way down — `TenantRecord -> Domain -> {Passkey,
+    /// OAuth2Client -> AuthGrant}` — lowering every descendant row instead of
+    /// orphaning it. The `OAuth2Client -> AuthGrant` leg sits three levels
+    /// below the tenant: the deepest cascade path, and the only one the
+    /// single-level domain/provider delete tests above never reach. `Email`
+    /// hangs directly off the tenant (not through a domain), so it guards the
+    /// root-level edge of the same cascade.
+    #[tokio::test]
+    async fn tenant_delete_cascades_all_children() {
+        use crate::email::Email;
+        use crate::idp::{AuthGrant, OAuth2Client};
+        use crate::passkey::Passkey;
+        use crate::tenant::TenantRecord;
+
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        // new_tenant registers the tenant + database but does NOT insert the
+        // TenantRecord row that Domain/Email belongs_to points at; insert it so
+        // the cascade root exists. The RefMut is scoped so the map lock
+        // releases before add_domain re-acquires it.
+        {
+            let mut tenant = storage.new_tenant("test-tenant").await.expect("tenant");
+            toasty::create!(TenantRecord {
+                id: "test-tenant".to_string(),
+            })
+            .exec(&mut tenant.database)
+            .await
+            .expect("tenant record");
+        }
+        storage
+            .add_domain(DOMAIN, "test-tenant")
+            .await
+            .expect("domain");
+
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        tenant.user_create("alice").await.expect("user");
+        let alice = tenant.user("alice").await.expect("alice");
+
+        // Direct TenantRecord child (no domain in the path).
+        toasty::create!(Email {
+            id: "alice@example.com".to_string(),
+            tenant_id: "test-tenant".to_string(),
+            user_id: alice.id,
+            verified: false,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("email");
+
+        // Domain child: a passkey (two levels below the tenant).
+        toasty::create!(Passkey {
+            id: "cred-1".to_string(),
+            user_id: alice.id,
+            domain_id: DOMAIN.to_string(),
+            active: true,
+            credential: vec![1, 2, 3],
+            public_key: "pk-1".to_string(),
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("passkey");
+
+        // Domain child: an OAuth2Client (two levels) carrying an AuthGrant
+        // (three levels) through AuthGrant.o_auth2_client.
+        toasty::create!(OAuth2Client {
+            id: "test-client".to_string(),
+            client_secret_hash: "secret-hash".to_string(),
+            grant_types: "authorization_code".to_string(),
+            response_types: "code".to_string(),
+            token_endpoint_auth_method: "client_secret_basic".to_string(),
+            scope: "openid".to_string(),
+            domain_id: DOMAIN.to_string(),
+            active: true,
+            aud_is_domain: true,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("oauth2 client");
+        tenant
+            .auth_grant_create(
+                "jti-1",
+                "test-client",
+                &alice.id.to_string(),
+                "openid",
+                "h",
+                jiff::Timestamp::now(),
+            )
+            .await
+            .expect("auth grant");
+
+        // Guard: every descendant must exist before the delete, or the asserts
+        // below would pass vacuously.
+        assert_eq!(
+            Email::all().exec(&mut tenant.database).await.expect("email query").len(),
+            1
+        );
+        assert_eq!(
+            Passkey::all().exec(&mut tenant.database).await.expect("passkey query").len(),
+            1
+        );
+        assert_eq!(
+            OAuth2Client::all().exec(&mut tenant.database).await.expect("client query").len(),
+            1
+        );
+        assert_eq!(
+            AuthGrant::all().exec(&mut tenant.database).await.expect("grant query").len(),
+            1
+        );
+
+        TenantRecord::delete_by_id(&mut tenant.database, "test-tenant")
+            .await
+            .expect("tenant delete");
+
+        // The cascade must lower every descendant row, not orphan it.
+        assert!(
+            Email::all().exec(&mut tenant.database).await.expect("email query").is_empty(),
+            "emails must cascade with the tenant"
+        );
+        assert!(
+            Passkey::all().exec(&mut tenant.database).await.expect("passkey query").is_empty(),
+            "passkeys must cascade with the tenant"
+        );
+        assert!(
+            OAuth2Client::all().exec(&mut tenant.database).await.expect("client query").is_empty(),
+            "oauth2 clients must cascade with the tenant"
+        );
+        assert!(
+            AuthGrant::all().exec(&mut tenant.database).await.expect("grant query").is_empty(),
+            "auth grants must cascade with their oauth2 client"
+        );
+    }
+
+    #[tokio::test]
     async fn refresh_rejects_a_deleted_user() {
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");

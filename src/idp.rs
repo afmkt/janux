@@ -77,6 +77,12 @@ pub struct OAuth2Client {
     #[has_many]
     pub redirect_uris: Deferred<Vec<RedirectURI>>,
 
+    /// Schema completeness only (D1): `auth_grant_create` sets the `client_id`
+    /// FK but previously left no parent relation, so deleting an OAuth2Client
+    /// left its grants orphaned. Auto-pairs with `AuthGrant::o_auth2_client`.
+    #[has_many]
+    pub auth_grants: Deferred<Vec<AuthGrant>>,
+
     #[belongs_to(key = domain_id, references = id)]
     pub domain: Deferred<Domain>,
 }
@@ -147,6 +153,12 @@ pub struct AuthGrant {
 
     #[auto]
     pub created_at: jiff::Timestamp,
+
+    /// Schema completeness only (D1): `auth_grant_create` sets the `client_id`
+    /// FK but previously left no parent relation. Mirrors `RedirectURI::
+    /// o_auth2_client`; auto-pairs with `OAuth2Client::auth_grants`.
+    #[belongs_to(key = client_id, references = id)]
+    pub o_auth2_client: Deferred<OAuth2Client>,
 }
 
 /// Extended OIDC client metadata that the `OAuth2Client` table does not

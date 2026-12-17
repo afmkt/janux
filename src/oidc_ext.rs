@@ -885,6 +885,7 @@ pub async fn backchannel_logout_targets(
 #[derive(Debug, toasty::Model, Clone)]
 pub struct BackchannelTask {
     #[key]
+    #[index]
     pub tenant_id: String,
     #[key]
     pub id: String,

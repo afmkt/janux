@@ -1,5 +1,13 @@
+use crate::apikey::ApiKey;
+use crate::config::Config;
 use crate::domain::Domain;
+use crate::email::Email;
+use crate::key::Key;
+use crate::oidc_ext::BackchannelTask;
+use crate::otp::OTP;
 use crate::policy::Policy;
+use crate::role::{Role, UserRole};
+use crate::social::SocialProvider;
 use crate::user::User;
 // use crate::utils::{ApiProblem, ApiResponse, Page};
 // use salvo::prelude::*;
@@ -22,4 +30,42 @@ pub struct TenantRecord {
 
     #[has_many]
     pub policies: Deferred<Vec<Policy>>,
+
+    // The following children each carry `#[belongs_to(key = tenant_id,
+    // references = id)]` but had no parent-side relation, so the pair was
+    // half-built: a tenant delete could never cascade to them. Tenant
+    // deletion is file-level today (delete_tenant in db.rs removes the whole
+    // tenant directory), so these relations are schema-completeness only —
+    // they make the model graph honest and cascade-ready without changing
+    // any runtime behavior.
+
+    #[has_many]
+    pub roles: Deferred<Vec<Role>>,
+
+    #[has_many]
+    pub user_roles: Deferred<Vec<UserRole>>,
+
+    #[has_many]
+    pub emails: Deferred<Vec<Email>>,
+
+    #[has_many]
+    pub otps: Deferred<Vec<OTP>>,
+
+    #[has_many]
+    pub api_keys: Deferred<Vec<ApiKey>>,
+
+    #[has_many]
+    pub configs: Deferred<Vec<Config>>,
+
+    #[has_many]
+    pub backchannel_tasks: Deferred<Vec<BackchannelTask>>,
+
+    #[has_many]
+    pub keys: Deferred<Vec<Key>>,
+
+    // SocialProvider.tenant_record is the child half of this pair (both sides
+    // are schema completeness only — no runtime behavior change; deletion of a
+    // TenantRecord cascades to these rows through toasty's lowering).
+    #[has_many]
+    pub providers: Deferred<Vec<SocialProvider>>,
 }

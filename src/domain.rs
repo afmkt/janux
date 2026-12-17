@@ -1,8 +1,7 @@
 use crate::db::Tenant;
-
 use crate::idp::OAuth2Client;
 use crate::key::Key;
-
+use crate::passkey::Passkey;
 use crate::policy::Policy;
 
 use crate::tenant::TenantRecord;
@@ -121,6 +120,12 @@ pub struct Domain {
 
     #[has_many]
     pub oauth2_clients: Deferred<Vec<OAuth2Client>>,
+
+    // Passkey.domain is a `#[belongs_to(key = domain_id)]`; without this
+    // parent-side relation, `domain_delete` would orphan (or block on) the
+    // child rows instead of cascading.
+    #[has_many]
+    pub passkeys: Deferred<Vec<Passkey>>,
 
     #[belongs_to(key = tenant_id, references = id)]
     pub tenant_record: Deferred<TenantRecord>,

@@ -83,6 +83,7 @@ impl std::error::Error for AdminError {}
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Role {
     #[key]
+    #[index]
     pub tenant_id: String,
     #[key]
     pub id: String,
@@ -113,6 +114,7 @@ pub struct Role {
 #[derive(Debug, toasty::Model, Clone)]
 pub struct UserRole {
     #[key]
+    #[index]
     pub tenant_id: String,
     #[key]
     #[index]

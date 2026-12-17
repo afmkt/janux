@@ -26,6 +26,7 @@ use url::Url;
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Email {
     #[key]
+    #[index]
     pub tenant_id: String,
     #[key]
     pub id: String,

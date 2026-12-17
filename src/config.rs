@@ -9,6 +9,7 @@ use toasty::Deferred;
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Config {
     #[key]
+    #[index]
     pub tenant_id: String,
     #[key]
     pub id: String,
