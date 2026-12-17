@@ -13,10 +13,13 @@ Test tiers, from fastest to most end-to-end:
   with a real root+admin session; API-level flows over HTTP.
 - **E2E tests** (`tests/e2e/all_tests.rs`) — HTTP-level end-to-end
   against one shared auto-started server: discovery, JWKS, factor
-  surfaces, admin RBAC, hosted SPA pages. **No browser automation** —
-  the old "Playwright-driven" claims described tests that never existed
-  and were removed (gaps.md G-158); browser-driven UI coverage is a
-  tracked future item.
+  surfaces, admin RBAC, API keys, hosted SPA pages. No browser here —
+  browser-driven UI coverage lives in the Playwright tier below (the old
+  "Playwright-driven" e2e claims described tests that never existed and
+  were removed; gaps.md G-158).
+- **UI tests** (`frontend/e2e/`, Playwright + Chromium) — browser-driven
+  coverage of the hosted SPAs (login, admin, consent, device, clients)
+  against a real `janux` subprocess; `just ui` runs it locally.
 - **Conformance suite** (`tests/compliant/`, Python + uv) — black-box
   OIDC/OAuth2/SCIM standards tests (discovery, code flow + PKCE, refresh
   rotation, revocation, introspection, device flow, JWKS, SCIM
@@ -32,6 +35,7 @@ the `just` targets and CI both do.
 just unit          # lib suite + tests/unit (matches the CI command)
 just integration   # integration tests
 just e2e           # HTTP-level e2e
+just ui            # browser-driven UI e2e (needs `just ui-deps` once)
 just compliant     # conformance suite (needs uv; builds the binary itself)
 just test          # unit + integration + e2e
 ```
@@ -42,7 +46,7 @@ Rust-tier configuration lives in `tests/test_config.toml` (no env vars):
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `bind.port` | 18092 | Base port for the test server |
+| `[server] port` | 18092 | Base port for the test server |
 | `encryption_key` | hex string | AES-256 key (64 hex chars) |
 | `[[seed]]` | seeded users | Default tenant with admin@test.local + user@test.local |
 
@@ -94,8 +98,11 @@ protect → policy → handler stack.
 | `signup_flow` | SPA entry, health, parameterless `/authorize` contract |
 | `passkey_flow` | Passkey request/verify wire contracts, admin SPA path |
 | `oidc_flow` | Discovery (provisioned doc), userinfo/token/revoke/introspect error semantics, JWKS populated |
+| `apikey_flow` | API keys are sessions everywhere except self-mint; list/revoke, admin management |
 | `host_resolution` | Tenant resolution from Host, unprovisioned-host skeletons |
 | `tenant_lifecycle` | Unauthenticated-contract probes (the authenticated lifecycle runs in the integration tier) |
+
+(`auth_config` is also registered there — a shared config helper, not a test flow.)
 
 ## Conformance suite
 
@@ -111,11 +118,13 @@ G-124).
 
 ## CI
 
-`.github/workflows/ci.yml` runs: fmt + clippy (`-D warnings`) + OpenAPI
+`.github/workflows/ci.yml` runs: clippy (`-D warnings`) + OpenAPI
 drift check + frontend lint/test + lib/unit suites (single-threaded) →
-integration → e2e → conformance, plus `cargo audit` and a Docker build
-check. Release workflows re-run the lib/unit suite before publishing and
-smoke-test every artifact (G-135).
+integration → e2e → Playwright UI tests → conformance, plus `cargo audit`.
+(The `cargo fmt` step is currently commented out.) The Docker image build
++ smoke test lives in the `release-docker` workflow. Release workflows
+re-run the lib/unit suite before publishing and smoke-test every artifact
+(G-135).
 
 ## Adding tests
 

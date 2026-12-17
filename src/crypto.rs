@@ -11,11 +11,11 @@ const KEY_BYTES: usize = 32;
 static ENCRYPTION_KEY: OnceLock<Key<Aes256Gcm>> = OnceLock::new();
 
 pub fn setup_encryption_key(hex_key: &str) -> Result<()> {
-    let bytes = hex::decode(hex_key)
-        .map_err(|e| anyhow!("JANUX_ENCRYPTION_KEY must be hex-encoded: {e}"))?;
+    let bytes =
+        hex::decode(hex_key).map_err(|e| anyhow!("encryption_key must be hex-encoded: {e}"))?;
     if bytes.len() != KEY_BYTES {
         anyhow::bail!(
-            "JANUX_ENCRYPTION_KEY must be exactly {} bytes ({} hex chars), got {}",
+            "encryption_key must be exactly {} bytes ({} hex chars), got {}",
             KEY_BYTES,
             KEY_BYTES * 2,
             bytes.len()
@@ -28,9 +28,9 @@ pub fn setup_encryption_key(hex_key: &str) -> Result<()> {
 }
 
 fn get_encryption_key() -> Result<&'static Key<Aes256Gcm>> {
-    ENCRYPTION_KEY.get().ok_or_else(|| {
-        anyhow!("JANUX_ENCRYPTION_KEY is not set; secrets at rest cannot be protected")
-    })
+    ENCRYPTION_KEY
+        .get()
+        .ok_or_else(|| anyhow!("encryption key is not set; secrets at rest cannot be protected"))
 }
 
 pub fn encrypt_secret(plaintext: &str) -> Result<String> {

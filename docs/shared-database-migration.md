@@ -166,8 +166,8 @@ Regression tests that must catch this: `clients_are_scoped_to_their_registration
 - idp.rs:43 "every tenant lives in its own database file"; idp.rs:155-162 (Config-store workaround references `connect_tenant` push_schema tolerance — re-evaluate once schema is shared)
 - db.rs:22-25 backup-retention comment ("raw database files next to the data dir"); db.rs:773 MVCC comment context
 - dump.rs:591-594 ("tenant lives in its own DB file, so the tenant is implicit"); oidc_ext.rs:880-884 ("task rows live in the tenant database")
-- README.md:5 ("per-tenant schemas"), :20 ("each has its own database schema"), :63 (exclusive-lock backup instructions)
-- examples/config-b/janux.toml:63; examples/config/janux.toml:56-64; examples/janux.example.toml (~:69, :77)
+- README.md:5 ("per-tenant schemas"), :20 ("each has its own database schema")
+- examples/config-b/janux.toml:63; examples/config/janux.toml:57-66; examples/janux.example.toml (~:29, :80)
 
 ## 10. Verification
 

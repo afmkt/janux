@@ -91,8 +91,9 @@ COPY --from=builder /build/target/release/janux /usr/local/bin/janux
 
 # Tenant DBs, signing keys and the revocation store live here. An EMPTY
 # named volume mounted at this path inherits the image ownership (UID
-# 10001) on first use; a volume written by the old root-running image
-# needs the one-off chown documented in the README (M7).
+# 10001) on first use; a volume written by an old root-running image needs
+# a one-off chown:
+#   docker run --rm -v <volume>:/data debian:bookworm-slim chown -R 10001:10001 /data
 VOLUME /app/data
 
 EXPOSE 8080

@@ -29,11 +29,10 @@
 // target; a user with none lands in
 // `account_warnings.locked_out` and must be provisioned by an admin.
 //
-// The report shape is a v1 skeleton — the per-class extractors (identity
-// + roles + emails + mobiles) are wired in; the decryption-bearing
-// factor loaders (TOTP, social bindings, passkey advisories, OAuth2
-// clients, social provider config, mail/SMS, signing keys, domains)
-// fill in as they land.
+// The per-class extractors (identity + roles + emails + mobiles) and the
+// decryption-bearing factor loaders (TOTP, social bindings, passkey
+// advisories, OAuth2 clients, social provider config, mail/SMS, signing
+// keys, domains) are all wired in.
 
 use std::path::Path;
 
@@ -400,8 +399,8 @@ pub async fn dump_data_dir(
     domain: Option<&str>,
 ) -> Result<DumpReport> {
     // The --secrets path decrypts AES-encrypted fields. The caller
-    // (main.rs) has already installed the process-wide key from
-    // JANUX_ENCRYPTION_KEY before calling in; decrypt_secret will fail
+    // (main.rs) has already installed the process-wide key from the
+    // `encryption_key` config before calling in; decrypt_secret will fail
     // with a clean "key not set" error if that setup was skipped.
     let _ = secrets;
     let mut report = DumpReport::default();

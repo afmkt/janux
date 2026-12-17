@@ -1,21 +1,27 @@
 # ---------------------------------------------------------------------------
-# Janux example — janux + Caddy + a protected static "app", one host.
+# Janux example — janux + Caddy + a protected static "app" + a second janux.
 # ---------------------------------------------------------------------------
-# One hostname (localhost:80/443). Caddy fronts everything by *path*:
+# Five services on one Docker host, three hostnames (mapped to 127.0.0.1 via
+# /etc/hosts; see the Caddyfile):
 #
-#        /app -> forward-auth via janux (/api/v1/auth/verify) -> nginx
-#        /     -> janux    (discovery, OIDC, admin UI, SCIM, health, /login)
+#   localhost  -> janux A: full surface (discovery, OIDC, admin UI, SCIM,
+#                 health, /login) AND the forward-auth gate:
+#                 /app -> janux A (/api/v1/auth/verify) -> nginx
+#   auth.local -> janux A (the OIDC issuer URL instance B calls)
+#   app.local  -> janux B: a second instance that signs in THROUGH A as an
+#                 OIDC provider ("Continue with janux-a")
 #
-# Why a single host: janux's session cookie is host-only (no Domain attribute)
-# + Secure, so the browser only re-sends it to the SAME host that set it --
-# which is the one Caddy forwards both /login and /app to.
+# Why per-hostname instances: janux's session cookie is host-only (no Domain
+# attribute) + Secure, so the browser only re-sends it to the SAME host that
+# set it -- A's cookie lives on localhost, B's on app.local, and the two never
+# see each other's.
 #
-# TLS: the Secure cookie needs https, and Caddy auto-redirects localhost
-# http->https. TLS is a per-site `tls internal` directive in the Caddyfile
-# (caddy's local CA). NOTE: this caddy build ignores the CADDY_TLS env var and
-# rejects a `global { tls internal }` block, so that env plumbing is not used.
-# On Linux open https://127.0.0.1/app; on macOS trust Caddy's CA once
-# (see README.md §"First time on macOS").
+# TLS: the Secure cookie needs https, and Caddy auto-redirects http->https.
+# TLS is a per-site `tls internal` directive in the Caddyfile (caddy's local
+# CA). NOTE: this caddy build ignores the CADDY_TLS env var and rejects a
+# `global { tls internal }` block, so that env plumbing is not used.
+# Open https://localhost/app; on macOS trust Caddy's CA once (see README.md
+# §"First time on macOS").
 
 name: janux
 
@@ -34,9 +40,8 @@ services:
     # janux reads its config from JANUX_CONFIG_FILE, a path inside the mounted
     # config/ DIRECTORY (not a single-file bind mount: a missing file no longer
     # turns into an empty dir that hides a real config or breaks the mount on a
-    # dir<->file type change). Copy the committed template into config/ first,
-    # then adjust the secrets:
-    #   cp janux.example.toml config/janux.toml
+    # dir<->file type change). config/janux.toml is committed — adjust its
+    # secrets directly; ../janux.example.toml is the annotated field reference.
     environment:
       JANUX_CONFIG_FILE: /app/config/janux.toml
     volumes:

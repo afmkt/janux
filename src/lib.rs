@@ -1,10 +1,11 @@
 // src/lib.rs
 //
-// Library target for janux. Declares all modules as public so they're
-// testable from both lib-level #[cfg(test)] and external crate/dependency contexts.
+// Library target for janux. Declares all modules as public so external
+// test crates (tests/unit/, tests/e2e/) can import the internals.
 //
-// The binary targets (src/main.rs, src/bin/) still work — main.rs imports
-// through the library just like before.
+// The binary targets (src/main.rs, src/bin/) do NOT import this library —
+// they declare the same module files directly and compile them into the
+// binary crate.
 #[path = "cache.rs"]
 pub mod cache;
 #[path = "crypto.rs"]
@@ -80,7 +81,8 @@ pub mod user;
 #[path = "verify.rs"]
 pub mod verify;
 
-// Re-export types needed by the unit test harness (tests/unit_tests)
+// Convenience re-exports for downstream consumers; the in-repo test
+// harness imports via module paths (janux::cache::EphemCache, etc.).
 pub use crate::cache::EphemCache;
 pub use crate::crypto::{decrypt_secret, encrypt_secret, setup_encryption_key};
 pub use crate::db::HttpMethod;

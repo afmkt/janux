@@ -189,7 +189,10 @@ async fn main() {
     if let Some(ref key) = server_config.encryption_key {
         crypto::setup_encryption_key(key).expect("failed to initialize encryption key");
     } else {
-        eprintln!("FATAL: JANUX_ENCRYPTION_KEY is not configured in server config");
+        eprintln!(
+            "FATAL: encryption_key is not configured in server config \
+             (set `encryption_key` in janux.toml or the JANUX__encryption_key env var)"
+        );
         std::process::exit(1);
     }
 

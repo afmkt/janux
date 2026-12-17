@@ -1,7 +1,7 @@
 //! E2E: an API key is a full session everywhere, *except* it may not mint
 //! another API key.
 //!
-//! The policy decision (see `apikey.md`): a long-lived API key is accepted
+//! The policy decision: a long-lived API key is accepted
 //! wherever a session is — including credential add/remove — because it is the
 //! same principal with the same roles. The one refusal is **self-mint**: a key
 //! that could mint a successor before its `exp` would escape its own lifetime

@@ -1,8 +1,10 @@
-# ── Single-host example ──────────────────────────────────────────────────────
-# ONE hostname (`localhost`) fronts janux's full surface AND a protected
-# static resource at `/app`, both behind forward-auth.
+# ── Example stack ─────────────────────────────────────────────────────────────
+# Three sites on one Docker host: `localhost` fronts janux A's full surface
+# AND a protected static resource at `/app`, both behind forward-auth;
+# `auth.local` serves janux A for instance B's OIDC discovery/token calls;
+# `app.local` serves janux B (see the second-instance note below).
 #
-# TLS is `tls internal` below (per site): Caddy signs `localhost` with its
+# TLS is `tls internal` below (per site): Caddy signs each hostname with its
 # local CA. NOTE: this Caddy build ignores the `CADDY_TLS` env var and its
 # caddyfile adapter rejects a `global { tls internal }` block, so the
 # directive lives in the site block -- verified not to interfere with the
@@ -12,7 +14,7 @@
 # The janux session cookie is `Secure` (+ host-only, no Domain attribute; see
 # src/verify.rs::set_session_cookie), so it only transmits over HTTPS.
 # `localhost` is a browser secure-context, so a local CA is the clean choice.
-# On Linux open https://127.0.0.1/app; on macOS trust the CA once -- see
+# Open https://localhost/app; on macOS trust the CA once -- see
 # README.md §"First time on macOS".
 #
 # ── Request flow ───────────────────────────────────────────────────────────────

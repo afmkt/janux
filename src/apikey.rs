@@ -5,7 +5,7 @@
 // time) and an optional role subset, is signed with the tenant's current key
 // (so it verifies like every other Janux token), and lives until its `exp` or
 // explicit revocation — it is NOT refreshed and must not drive session-only
-// flows (credential add/remove, sudo/reauth). See `apikey.md`.
+// flows (credential add/remove, sudo/reauth).
 
 use crate::db::{API_KEY_TYP, JwtData, JwtVerify, Tenant};
 use crate::role::Caller;

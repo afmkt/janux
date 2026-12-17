@@ -1,13 +1,15 @@
-# Janux example config — the single default config file for janux running
-# BEHIND Caddy. `janux.toml` is the default name janux loads from its working
-# dir; copy this to `janux.toml` (gitignored, per-run secrets) and adjust, then:
-#   cp janux.example.toml janux.toml
-#   docker compose up -d            # from this directory
+# Janux instance A's config for the compose stack — this file is mounted at
+# /app/config and selected via JANUX_CONFIG_FILE=/app/config/janux.toml (see
+# compose.yml). Adjust freely; seeding is idempotent, but to re-seed after
+# config edits wipe the volumes first (README.md). The annotated field
+# reference is ../janux.example.toml.
 #
-# This host runs the whole janux surface (hosted login UI, OIDC, admin,
-# SCIM, health) AND the forward-auth probe for the protected static app,
-# because a single Caddy front (`localhost`) is the only layout janux's
-# host-only session cookie supports cleanly. See README.md.
+# This host (`localhost`, plus `auth.local` which instance B calls over OIDC)
+# runs the whole janux surface (hosted login UI, OIDC, admin, SCIM, health)
+# AND the forward-auth probe for the protected static app. A second instance
+# (`auth-b`, own config-b/ dir, hostname `app.local`) signs in through this
+# one as an OIDC provider — session cookies are host-only, so each hostname
+# keeps its own cookie jar. See README.md.
 #
 # Two parts in one file:
 #   1. Platform config (data_dir, encryption_key, proxy trust, [bind]).
