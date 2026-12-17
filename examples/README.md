@@ -147,11 +147,31 @@ Try it:
    `auth.local` (A's issuer surface), `app.local` (B).
 2. If the volumes are fresh, open `https://localhost` once first (CA
    provisioning note above).
-3. Open `https://app.local` → **Continue with janux-a** → you land on A's
-   login page → magic link from <http://localhost:8025> → you're returned to
-   `app.local`, signed in to B.
-4. B's own magic-link sign-in works too (`admin@example.com`), landing on
+3. On `https://app.local`, type the username you want your **B account** to
+   have (say `demo`) — **Continue with janux-a** stays disabled until you do.
+   janux's login rule is "sign in or create an account — same flow": the name
+   you type decides which B account the dance lands on, and the IdP supplies
+   the credential.
+4. Click **Continue with janux-a** → you land on A's login page → enter A's
+   username (`admin`) and `admin@example.com` → magic link from
+   <http://localhost:8025> → you're returned to `app.local`, signed in to B
+   as `demo`: B created that account and bound your janux-a identity to it.
+   Repeat the dance with the same name and you're signed straight in through
+   the binding; a different name is refused (`social_linked_elsewhere`) — one
+   A identity binds to exactly one B account.
+5. B's own magic-link sign-in works too (`admin@example.com`), landing on
    `https://app.local/login`.
+
+> **Typing `admin` on app.local is refused — by design.** The name you type
+> picks a B account, and `admin` already exists there (B's seeded operator).
+> An existing account is only reachable through a credential it already
+> holds, so a stranger who owns an "admin" account on A cannot take over B's
+> admin — the dance ends back on `app.local/login` with `social_no_binding`
+> ("This account is not linked to this social login…"). To sign in to B's
+> `admin` through janux-a instead: sign in to B directly first (magic link,
+> step 5), then open the admin console → Credentials → **Social accounts** →
+> **Connect janux-a**. The binding now exists, and the dance signs you in as
+> `admin`.
 
 Why two hostnames: janux's session cookie is **host-only**, so one hostname
 can't hold two janux sessions. `auth.local` and `app.local` give A and B

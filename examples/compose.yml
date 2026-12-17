@@ -29,7 +29,7 @@ services:
   # janux: the auth server + forward-auth probe (built here or pulled).
   auth:
     image: ghcr.io/afmkt/janux:latest
-    pull_policy: always
+    # pull_policy: always
     build:
       context: ..
       dockerfile: Dockerfile
@@ -84,7 +84,7 @@ services:
   #     host open https://localhost once before B's first "Continue with janux-a".
   auth-b:
     image: ghcr.io/afmkt/janux:latest
-    pull_policy: always
+    # pull_policy: always
     build:
       context: ..
       dockerfile: Dockerfile
@@ -173,8 +173,8 @@ services:
     container_name: mailpit
     restart: unless-stopped
     ports:
-      - "1025:1025"   # SMTP the auth container sends magic links to
-      - "8025:8025"   # web inbox UI the user reads the link from
+      - "1025:1025" # SMTP the auth container sends magic links to
+      - "8025:8025" # web inbox UI the user reads the link from
     networks:
       - default
 
