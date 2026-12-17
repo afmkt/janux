@@ -4,6 +4,29 @@ Manual refactor: move janux from **one SQLite file per tenant** (`<data>/tenants
 
 All anchors below were re-verified against the current tree. Line numbers drift — when one is off, search for the quoted symbol.
 
+## Progress
+
+Status as of 2026-12-17, verified against `7448ff0`. Symbols are authoritative; line anchors may drift.
+
+**Done — D1 cascade graph (`7448ff0`, tests green).** All six relation gaps filled, plus extra direct edges: `TenantRecord has_many` {roles, user_roles, emails, otps, api_keys, configs, backchannel_tasks, keys, providers}; `Domain has_many passkeys`; `OAuth2Client has_many auth_grants` (+ `AuthGrant belongs_to`); `SocialProvider belongs_to tenant_record` + `has_many oauth2s`. `cargo test --lib cascades` → 5/5 pass: `tenant_delete_cascades_all_children`, `domain_delete_cascades_passkeys`, `provider_delete_cascades_oauth2_bindings`, `role_delete_cascades_policies_and_memberships`, `user_delete_cascades_credentials`.
+
+**Not done — everything else.** Production code still opens one `janux.db` per tenant: `Storage::init` still dir-scans `tenants/` (db.rs:1224), `connect_tenant` still opens `<dir>/janux.db` with per-file micro-migrations (db.rs:830-877), `delete_tenant` still snapshots files and never calls `TenantRecord::delete()` (db.rs:1030). The cascade graph has no production consumer yet.
+
+| Area | Status | Evidence |
+|---|---|---|
+| §5 `Storage::init` → one shared `Db` + `TenantRecord` discovery | not started | dir-scan + `load_tenant` per directory intact |
+| §5 `connect_tenant` → clone of shared `Db`; fold `ensure_api_keys_table` | not started | per-tenant file open, four micro-migrations, `push_schema` fallback all intact |
+| §5 `delete_tenant` → `TenantRecord::delete()` | not started | backup/sidecar/prune machinery intact (D1 open item 1) |
+| §5 `new_tenant` / `load_tenant` / `Tenant::new` caches / `directory()` / `rekey_data_dir` | not started | `path.exists()` guard, `tenant_path()` routing, unscoped cache builders intact |
+| §6 query scoping (`all_domains`, `domains_page`, `all_keys`, `keys_page`, `all_emails`, `emails_page`, `all_mobiles`, `mobiles_page`, passkey, `BackchannelTask::all`, dump.rs, cache builders) | not started | zero tenant-scoped list queries in `src/` — `.filter()` is used elsewhere, but no query filters on `tenant_id`; only pre-existing composite-PK getters like `get_by_tenant_id_and_id` |
+| §6 tenant-blind getters `OTP::get_by_id(mobile)`, `Key::get_by_id(name)` | not started | still single-arg |
+| §7 cross-tenant client auth | not started | `authenticate_client_by_id_secret` → `tenant.oauth2client_get(client_id)` single-arg; no domain/tenant assertion — **highest risk, unfixed** |
+| §8 test updates | not started | db.rs tests still assert `janux.db` files (backup retention, path traversal, duplicate check) |
+| §9 stale comments/docs | not started | idp.rs:43, README.md, examples untouched |
+| §10 verification | not run | full suite not run; only the five cascade tests above |
+
+**Suggested order:** §5 first (`Storage::init` + `connect_tenant` → single shared `Db`) — §6/§7 scoping only becomes meaningful once the shared file exists — with §7's client-auth guard and D1 open items (1) wire `delete_tenant` to the ORM cascade and (2) scope `dump.rs` in the same pass, so no leaky intermediate state ships.
+
 ## 0. Non-goals / invariants
 
 - Public API unchanged: signatures of `Storage::init` (db.rs:1224), `new_tenant` (db.rs:997), `delete_tenant` (db.rs:1030), `load_tenant` (db.rs:1125), `connect_tenant` (db.rs:830) stay as-is.
@@ -63,7 +86,7 @@ All anchors below were re-verified against the current tree. Line numbers drift 
 
 ### D1 — Tenant-delete semantics
 File backup+prune (db.rs:1060-1106) is obsolete: there is no per-tenant file to snapshot.
-**Resolved (mechanism):** `TenantRecord::delete()` + toasty's app-level cascade (ground rule 2) deletes the tenant graph in one transaction — no manual child-first ordering. **But cascade follows declared relations, and janux's graph has six gaps** — rows that would survive `TenantRecord::delete()` as silent orphans:
+**Resolved (mechanism):** `TenantRecord::delete()` + toasty's app-level cascade (ground rule 2) deletes the tenant graph in one transaction — no manual child-first ordering. Cascade follows declared relations; janux's graph had six gaps — rows that would survive `TenantRecord::delete()` as silent orphans. **All six filled in `7448ff0` (tests green — see Progress); the table below records what was missing:**
 
 | Unreachable table | Child side has | Missing |
 |---|---|---|
@@ -76,7 +99,7 @@ File backup+prune (db.rs:1060-1106) is obsolete: there is no per-tenant file to 
 
 Already covered today: Domain, User, Policy (TenantRecord `has_many`, tenant.rs:17-25); Key, Totp, OAuth2Client (Domain `has_many`, domain.rs:113-123); UserRole, Passkey, OAuth2-social, Email, OTP, Totp (User `has_many`, user.rs:126-139); RedirectURI (OAuth2Client `has_many redirect_uris` idp.rs:77 ↔ RedirectURI `belongs_to` idp.rs:110-111). Child `belongs_to` sides pair by model type; adding the missing parent-side fields completes the graph.
 
-**Still open:** (1) deletion must go through the ORM — `delete_tenant` today only removes files and never calls `TenantRecord::delete()`; raw SQL bypasses cascade and the DB enforces nothing. (2) Recovery: dump-before-delete via `dump.rs` (fix its scoping first — dump.rs:598, :637) or accept permanent loss; the `backups/` + retention machinery (db.rs:1060-1106) has no shared-DB equivalent.
+**Still open (re-verified 2026-12-17):** (1) deletion must go through the ORM — `delete_tenant` today only removes files and never calls `TenantRecord::delete()`; raw SQL bypasses cascade and the DB enforces nothing. (2) Recovery: dump-before-delete via `dump.rs` (fix its scoping first — dump.rs:598, :637) or accept permanent loss; the `backups/` + retention machinery (db.rs:1060-1106) has no shared-DB equivalent.
 
 ### D2 — Db sharing mechanics
 **Resolved by ground rule 1:** open one `toasty::Db` in `Storage::init`; `connect_tenant` returns a clone. Each `Tenant.database` stays a plain `toasty::Db` — public shape unchanged.
