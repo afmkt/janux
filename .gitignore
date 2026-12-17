@@ -31,7 +31,7 @@ dist/
 
 # Exception: instance A's example config carries a REAL GitHub OAuth secret
 # (the github-janux provider), so it stays local-only. config-b's copy keeps
-# the placeholder secret and remains tracked. A fresh clone needs to recreate
-# this file (copy the committed shape and fill in real credentials) before
-# `docker compose up` will seed instance A.
+# the placeholder secret and remains tracked. A fresh clone must recreate this
+# file before `docker compose up` can seed instance A — start from the
+# annotated template `janux.example.toml` (or the pre-untrack history).
 examples/config/janux.toml
