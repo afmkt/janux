@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 use crate::cache::EphemCache;
 
 use oauth2::reqwest::Client as HttpClient;
-use oauth2::{AuthorizationCode, CsrfToken, RedirectUrl};
+use oauth2::{AuthType, AuthorizationCode, CsrfToken, RedirectUrl};
 
 /// H6: bounded-timeout client for IdP discovery/token/userinfo calls — a
 /// hung peer must not pin the caller (and the tenant write guard the
@@ -364,7 +364,18 @@ impl SocialProvider {
                 ClientId::new(self.client_id.clone()),
                 Some(ClientSecret::new(plaintext_secret)),
             )
-            .set_token_uri(token_uri);
+            .set_token_uri(token_uri)
+            // The oauth2/openidconnect default is HTTP Basic auth, which puts
+            // the credentials ONLY in the Authorization header — no client_id
+            // in the POST body. Strict IdPs that resolve the client from the
+            // form body (janux's own token endpoint included, and the
+            // compliance harness duplicates client_id into the body for that
+            // reason) reject such requests with
+            // `invalid_client: Missing required parameter: client_id`.
+            // RFC 6749 §2.3.1 explicitly allows form-body client auth
+            // (`client_secret_post`), which every major IdP accepts — so
+            // send credentials that way and stay interoperable.
+            .set_auth_type(AuthType::RequestBody);
             return Ok(ProviderClient::Oidc(Box::new(client)));
         }
 
@@ -937,6 +948,11 @@ fn build_oauth2_client(
         JsonWebKeySet::default(),
     )
     .set_client_secret(ClientSecret::new(client_secret.to_string()))
+    // Same rationale as the OIDC path in `SocialProvider::build`: send client
+    // credentials in the request body (`client_secret_post`) rather than the
+    // oauth2 default of Basic-header-only auth, which strict IdPs reject for
+    // a missing body `client_id`.
+    .set_auth_type(AuthType::RequestBody)
     .set_auth_uri(
         AuthUrl::new(config.auth_uri.trim().to_string())
             .map_err(|e| anyhow!("invalid auth_uri: {e}"))?,
