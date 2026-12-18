@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { Button, Group, Stack, Table, TextInput } from '@mantine/core'
+import { Button, Group, Select, Stack, Table, TextInput } from '@mantine/core'
 import {
   openapiKeyAddKey,
   openapiKeyAllKeys,
   openapiKeyDeleteKey,
   openapiKeyRetireKey,
+  openapiAdminAllDomains,
 } from '../../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useCrud } from '../common'
@@ -17,16 +18,25 @@ interface KeyRow {
 }
 
 function KeysTab() {
-  const { items: keys, error, busy, run, load } = useCrud<KeyRow>((query) =>
+  const { items: keys, error, busy, run, load, setError } = useCrud<KeyRow>((query) =>
     openapiKeyAllKeys({ query }),
       )
-  const [domain, setDomain] = useState('')
+  // The Domain field offers the tenant's own domain names — the same
+  // tenant-scoped list the Domains tab manages — instead of free text, so a
+  // key can only be issued for a domain the tenant actually owns.
+  const { items: domains, busy: domainsBusy } = useCrud<string>((query) =>
+    openapiAdminAllDomains({ query }),
+      )
+  const [domain, setDomain] = useState<string | null>(null)
   const [name, setName] = useState('')
+  // The row whose public key was copied most recently; the button label
+  // flashes "Copied" for a moment (same pattern as the credential copies).
+  const [copied, setCopied] = useState<string | null>(null)
 
   const create = async () => {
-    if (!domain.trim() || !name.trim()) return
+    if (!domain || !name.trim()) return
     const { ok } = await run(() =>
-      openapiKeyAddKey({ body: { domain: domain.trim(), name: name.trim() } }),
+      openapiKeyAddKey({ body: { domain, name: name.trim() } }),
         )
     if (!ok) return
     setName('')
@@ -46,15 +56,32 @@ function KeysTab() {
     void load()
         }
 
+  // Copy the key's public PEM to the clipboard. The async clipboard API needs
+  // a secure context (https or localhost); a blocked copy surfaces as an
+  // error instead of failing silently.
+  const copyPublicKey = async (keyName: string, pem: string) => {
+    try {
+      await navigator.clipboard.writeText(pem)
+      setCopied(keyName)
+      window.setTimeout(() => setCopied(null), 1500)
+    } catch {
+      setError('Could not copy the public key — clipboard access was blocked by the browser.')
+    }
+  }
+
   return (
          <Stack gap="md">
            <ErrorAlert error={error} />
            <Group>
-             <TextInput
+             <Select
               label="Domain"
+              placeholder="Select a domain"
+              data={domains}
               value={domain}
-              onChange={(e) => setDomain(e.currentTarget.value)}
-              disabled={busy}
+              onChange={setDomain}
+              disabled={busy || domainsBusy}
+              searchable
+              className="field-grow-180"
                />
              <TextInput
               label="Key name"
@@ -62,7 +89,7 @@ function KeysTab() {
               onChange={(e) => setName(e.currentTarget.value)}
               disabled={busy}
                />
-             <Button onClick={create} loading={busy} mt="lg">
+             <Button onClick={create} loading={busy} disabled={!domain} mt="lg">
               Create
              </Button>
            </Group>
@@ -82,17 +109,26 @@ function KeysTab() {
                    <Table.Td>{k.domain}</Table.Td>
                    <Table.Td>{k.retired ? 'Retired' : 'Signing'}</Table.Td>
                    <Table.Td>
-                     {/* G-97 lifecycle: retire stops signing but keeps verifying
-                        outstanding tokens; only a retired key can be deleted. */}
-                     {k.retired ? (
-                       <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(k.name)}>
-                         Delete
+                     <Group gap="xs">
+                       <Button
+                        size="xs"
+                        variant="default"
+                        onClick={() => copyPublicKey(k.name, k.public)}
+                       >
+                        {copied === k.name ? 'Copied' : 'Copy public key'}
                        </Button>
-                        ) : (
-                       <Button size="xs" color="orange" variant="default" disabled={busy} onClick={() => retire(k.name)}>
-                         Retire
-                       </Button>
-                        )}
+                       {/* G-97 lifecycle: retire stops signing but keeps verifying
+                          outstanding tokens; only a retired key can be deleted. */}
+                       {k.retired ? (
+                         <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(k.name)}>
+                          Delete
+                         </Button>
+                          ) : (
+                         <Button size="xs" color="orange" variant="default" disabled={busy} onClick={() => retire(k.name)}>
+                          Retire
+                         </Button>
+                          )}
+                     </Group>
                    </Table.Td>
                  </Table.Tr>
                ))}
