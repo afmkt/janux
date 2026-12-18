@@ -28,6 +28,16 @@
 # social provider secrets, TOTP, mail delivery keys).
 data_dir = "./data"
 
+# Optional: run the WHOLE system against this one database (every table —
+# tenant data + the invalid_jwts revocation table — in a single instance).
+# The URL scheme selects the driver via toasty's native dispatch — e.g.
+# PostgreSQL:
+#   database_url = "postgresql://user:pass@host:5432/janux"
+# (`turso:`/`turso://` for a turso/libSQL file or serverless DB also works).
+# When unset, janux uses the local turso file `<data_dir>/janux.db` as before.
+# The URL may embed credentials — keep this file private.
+# database_url = "postgresql://user:pass@host:5432/janux"
+
 encryption_key = "1234567812345678123456781234567812345678123456781234567812345678"
 
 # TRUE: Caddy overwrites X-Forwarded-*, so janux trusts them for tenant
@@ -77,7 +87,8 @@ port = 8080
 #   guest   - authenticated, no admin grants (default-deny placeholder
 #           for app-level policies added later via admin/policy/*).
 #
-# Roles live in the per-tenant DB. "Cross-tenant" works because the
+# Roles are tenant-scoped in the shared DB (a `tenant_id` discriminator).
+# "Cross-tenant" works because the
 # tenant/* handlers act globally once the policy gate passes, and the
 # gate is evaluated in the caller's home tenant - the one seeding
 # `root` below. Tenants created later at runtime get their own

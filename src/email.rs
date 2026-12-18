@@ -99,7 +99,9 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         } else {
-            Email::all()
+            // Shared-DB scoping: an unscoped `Email::all()` lists every
+            // tenant's addresses from the one shared database.
+            Email::filter(Email::fields().tenant_id().eq(&self.name))
                 .exec(&mut self.database)
                 .await
                 .map_err(Into::into)
@@ -122,7 +124,8 @@ impl Tenant {
         };
         let query = match uid {
             Some(user_id) => Email::filter(Email::fields().user_id().eq(user_id)),
-            None => Email::all(),
+            // Shared-DB scoping: never list every tenant's emails.
+            None => Email::filter(Email::fields().tenant_id().eq(&self.name)),
         };
         let rows = query
             .order_by(Email::fields().id().asc())

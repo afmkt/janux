@@ -39,8 +39,10 @@ pub struct OAuth2Client {
     #[index]
     pub scope: String,
 
-    /// Domain this client is registered on (FK → `Domain.id`). The tenant
-    /// is implicit — every tenant lives in its own database file — so this
+    /// Domain this client is registered on (FK → `Domain.id`). Client
+    /// ownership is decided by this column: the shared database carries no
+    /// tenant_id here, so a client belongs to the tenant that owns its
+    /// domain (enforced by `oauth2client_get`'s cross-tenant guard). This
     /// column must NEVER hold the tenant name (it did before the domain
     /// scoping fix, which made the `belongs_to` relation below dead and
     /// let a client registered on one domain answer on all of them).
@@ -166,12 +168,10 @@ pub struct AuthGrant {
 /// delivery URI, and provenance (dynamic registration).
 ///
 /// Stored in the tenant `Config` key-value store under
-/// `oidc.client.<client_id>` rather than as table columns: tenant
-/// databases created before this feature tolerate `push_schema` failures
-/// on existing tables (`connect_tenant`), so a new column would silently
-/// never appear there while queries reference it. The `Config` store is
+/// `oidc.client.<client_id>` rather than as table columns: `Config` is
 /// the established migration-free extension point (same pattern as
-/// `ResendDTO` / `OTPDTO`).
+/// `ResendDTO` / `OTPDTO`), so extending client metadata never depends on
+/// a schema change reaching an existing database.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClientMeta {
     /// Human-readable client name (RFC 7591 §2 `client_name`).
@@ -325,7 +325,8 @@ impl OAuth2Client {
 impl crate::db::Tenant {
     /// Register a new OAuth2 client on `domain`. Clients are domain-scoped:
     /// `domain_id` stores the registration domain (FK → `Domain.id`), never
-    /// the tenant name — the tenant is implicit in the per-tenant database.
+    /// the tenant name — in the shared database a client's tenant is the
+    /// owner of its domain (asserted on read by `oauth2client_get`).
     ///
     /// G-96: a delete is a *soft* delete, so this is idempotent over a soft-
     /// deleted slot — re-using the same `client_id` re-creates the client
@@ -381,7 +382,16 @@ impl crate::db::Tenant {
         default_scopes: &str,
         aud_is_domain: bool,
     ) -> anyhow::Result<()> {
-        if OAuth2Client::get_by_id(&mut self.database, id).await.is_ok() {
+        // §7: the idempotency check is scoped to THIS tenant. `OAuth2Client.id`
+        // is a global PK, so a bare `get_by_id(id).is_ok()` would treat
+        // ANOTHER tenant's client with the same id as "already seeded" and
+        // silently skip this tenant's client. Only skip when the existing row
+        // is genuinely ours (registered on one of this tenant's domains); a
+        // foreign row falls through so `oauth2client_create` → `upsert_client`
+        // surfaces the global-PK collision loudly instead of a silent no-op.
+        if let Ok(existing) = OAuth2Client::get_by_id(&mut self.database, id).await
+            && self.domain_belongs_to_tenant(&existing.domain_id).await
+        {
             return Ok(());
         }
         self.oauth2client_create(
@@ -635,6 +645,18 @@ impl crate::db::Tenant {
         .map_err(Into::into)
     }
 
+    /// §7 helper: `true` when `domain_id` is a domain of THIS tenant.
+    /// OAuth2Client carries no tenant_id column (it is scoped via
+    /// `domain_id`), so client ownership is decided by the client's
+    /// registration domain. A missing domain (dangling FK) is `false`
+    /// (fail closed).
+    async fn domain_belongs_to_tenant(&mut self, domain_id: &str) -> bool {
+        Domain::get_by_id(&mut self.database, domain_id)
+            .await
+            .map(|d| d.tenant_id == self.name)
+            .unwrap_or(false)
+    }
+
     /// Get a single active OAuth2 client (used on token_endpoint to validate client_id).
     pub async fn oauth2client_get(&mut self, id: &str) -> anyhow::Result<OAuth2Client> {
         let c = OAuth2Client::get_by_id(&mut self.database, id)
@@ -642,6 +664,16 @@ impl crate::db::Tenant {
             .map_err(|_e| anyhow::anyhow!("OAuth2 client '{}' not found", id))?;
         if !c.active {
             return Err(anyhow::anyhow!("OAuth2 client '{}' is inactive", id));
+        }
+        // §7 cross-tenant guard: `OAuth2Client.id` is a GLOBAL primary key
+        // (two tenants may register the same client_id) and `get_by_id` is
+        // tenant-blind, so without this assertion tenant A's `/token`
+        // endpoint could authenticate against tenant B's client — and its
+        // secret. Assert the client's registration domain belongs to THIS
+        // tenant; a foreign client is reported as "not found" (no existence
+        // disclosure).
+        if !self.domain_belongs_to_tenant(&c.domain_id).await {
+            return Err(anyhow::anyhow!("OAuth2 client '{}' not found", id));
         }
         Ok(c)
     }
@@ -1248,6 +1280,68 @@ mod oauth2_client_lifecycle {
             .await
             .expect("domain");
         (storage, tmp, "client.local")
+    }
+
+    /// §7 regression: in the shared DB `OAuth2Client.id` is a GLOBAL PK and
+    /// `get_by_id` is tenant-blind, so `oauth2client_get` must refuse a client
+    /// registered under a DIFFERENT tenant. Without the guard, tenant A's
+    /// token/device flows (`authenticate_client_by_id_secret` →
+    /// `oauth2client_get`, which has no per-endpoint domain check) would accept
+    /// tenant B's client and secret.
+    #[tokio::test]
+    async fn oauth2client_get_rejects_another_tenants_client() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("tenant-a").await.expect("tenant a");
+        storage.new_tenant("tenant-b").await.expect("tenant b");
+        storage
+            .add_domain("a.local", "tenant-a")
+            .await
+            .expect("domain a");
+        storage
+            .add_domain("b.local", "tenant-b")
+            .await
+            .expect("domain b");
+
+        // Tenant B registers a client under an operator-chosen id.
+        {
+            let mut b = storage.tenant_by_id("tenant-b").expect("tenant b");
+            b.oauth2client_create(
+                "b.local",
+                "shared-id",
+                "b-secret",
+                &["https://rp.example.com/cb"],
+                "client_credentials",
+                "",
+                "client_secret_post",
+                "scim",
+                true,
+            )
+            .await
+            .expect("B creates client");
+        }
+
+        // The owner tenant reads its own client.
+        {
+            let mut b = storage.tenant_by_id("tenant-b").expect("tenant b");
+            assert!(
+                b.oauth2client_get("shared-id").await.is_ok(),
+                "the owner tenant reads its own client"
+            );
+        }
+
+        // Tenant A must NOT resolve tenant B's client, even though the id is a
+        // global PK that `get_by_id` would happily find.
+        {
+            let mut a = storage.tenant_by_id("tenant-a").expect("tenant a");
+            assert!(
+                a.oauth2client_get("shared-id").await.is_err(),
+                "a foreign tenant's client must read as 'not found' (§7 guard)"
+            );
+        }
     }
 
     /// G-143: with the per-client `RedirectURI` keyspace two distinct

@@ -89,7 +89,9 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         } else {
-            OTP::all()
+            // Shared-DB scoping: mobile numbers are PII; an unscoped
+            // `OTP::all()` would list every tenant's.
+            OTP::filter(OTP::fields().tenant_id().eq(&self.name))
                 .exec(&mut self.database)
                 .await
                 .map_err(Into::into)
@@ -112,7 +114,8 @@ impl Tenant {
         };
         let query = match uid {
             Some(user_id) => OTP::filter(OTP::fields().user_id().eq(user_id)),
-            None => OTP::all(),
+            // Shared-DB scoping: never list every tenant's mobiles.
+            None => OTP::filter(OTP::fields().tenant_id().eq(&self.name)),
         };
         let rows = query
             .order_by(OTP::fields().id().asc())
@@ -129,7 +132,12 @@ impl Tenant {
         let mobile =
             canonical_mobile(mobile).ok_or_else(|| anyhow::anyhow!("invalid mobile number"))?;
         let user = self.user(user_name).await?;
-        match OTP::get_by_id(&mut self.database, &mobile).await {
+        // Shared-DB scoping: `OTP.id` is the mobile number (an arbitrary,
+        // operator-invariant string) and the PK is (id, tenant_id), so a bare
+        // `get_by_id(mobile)` is tenant-blind — the same mobile seeded in two
+        // tenants would resolve to the wrong user (or a false "Mobile already
+        // exist"). Match the full PK.
+        match OTP::get_by_id_and_tenant_id(&mut self.database, &mobile, &self.name).await {
             Ok(otp) => {
                 if otp.user_id != user.id {
                     Err(anyhow::anyhow!("Mobile already exist"))

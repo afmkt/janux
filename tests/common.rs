@@ -21,7 +21,7 @@ pub struct TestEnv {
     /// the deny-path principal: valid token, insufficient roles (G-28).
     pub user_token: Option<String>,
     /// The running server's data dir — for on-disk assertions (e.g. the
-    /// tenant-delete backup under `backups/{name}-{ts}/janux.db`).
+    /// shared `janux.db`, and the absence of the old per-tenant `backups/`).
     data_dir: std::path::PathBuf,
     encryption_key: String,
     _child: Option<Child>,
@@ -145,8 +145,8 @@ impl TestEnv {
     /// back to a placeholder string, so every "authenticated" test was
     /// actually exercising the 401 path behind `assert!(resp.is_ok())`.
     ///
-    /// Provisioning runs BEFORE the server starts (the tenant DBs are
-    /// exclusively locked while a process holds them) and does what a
+    /// Provisioning runs BEFORE the server starts (the shared DB is
+    /// exclusively locked while a process holds it) and does what a
     /// deploying operator must do after seeding: seed the tenant from the
     /// same config the server would use, create its first signing key
     /// (seeding deliberately creates none), and mint a session for the
@@ -229,7 +229,8 @@ impl TestEnv {
         }
     }
 
-    /// The server's data directory (tenants/, backups/, revocation store).
+    /// The server's data directory (the single shared `janux.db`) — for
+    /// on-disk assertions.
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
     }
@@ -248,10 +249,12 @@ async fn provision_sessions(
     // Same key for every env (tests/test_config.toml); the setter is
     // process-wide first-call-wins and errors on later calls.
     let _ = janux::crypto::setup_encryption_key(encryption_key);
-    // Occupy the process-wide revocation-store singleton with a scratch
-    // dir BEFORE `Storage::init`: the store opens its jwt.db exclusively,
-    // and binding the singleton to an env data dir would collide with the
-    // server process that later opens the same file.
+    // Occupy the process-wide revocation-store singleton with a SCRATCH dir
+    // BEFORE `Storage::init`: the singleton outlives this function (and every
+    // test in the process), so it must not hold the env data dir's janux.db —
+    // the server subprocess started later opens that file. The test-path store
+    // opens janux.db in this scratch dir instead (on the process-lifetime
+    // runtime, G-127).
     PROVISION_STORE_INIT
         .get_or_init(|| async {
             janux::jwt::InvalidJwt::init_global(PROVISION_STORE_DIR.path())
@@ -288,8 +291,8 @@ async fn provision_sessions(
             120,
         )
         .await?;
-    // `storage`/`tenant` drop here, releasing the tenant DB handles so the
-    // server process can open them exclusively-clean on boot.
+    // `storage`/`tenant` drop here, releasing the shared DB handle so the
+    // server process can open it exclusively-clean on boot.
     Ok((token, user_token))
 }
 

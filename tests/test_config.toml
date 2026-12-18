@@ -9,7 +9,7 @@ port = 18092
 # Bind address for the test server  
 bind_address = "127.0.0.1"
 
-# Directory used as data_dir for the test tenant database (SQLite/Turso)
+# Directory used as data_dir for the shared test database (SQLite/Turso)
 data_dir = "./test-data"
 
 # Encryption key (64 hex chars = 32 bytes for AES-256-GCM)

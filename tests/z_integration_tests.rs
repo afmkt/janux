@@ -728,23 +728,21 @@ async fn full_tenant_lifecycle_create_and_delete() {
         "the deleted tenant must not be listed: {listed:?}"
     );
 
-    // 9. ...and the delete left a DB backup on disk (H2b). Router/domain
-    //    cascade is pinned at lib level (db::tests::tenant_delete_backups_
-    //    are_pruned_to_retention) — no HTTP probe can distinguish it here:
-    //    sessions are domain-bound, so every admin call on the deleted
-    //    domain 401s both before and after the delete.
-    let backups = env.data_dir().join("backups");
-    let prefix = format!("{tenant_name}-");
-    let backed_up = std::fs::read_dir(&backups)
-        .expect("backups dir must exist after a tenant delete")
-        .filter_map(|e| e.ok())
-        .any(|e| {
-            e.file_name().to_string_lossy().starts_with(&prefix)
-                && e.path().join("janux.db").exists()
-        });
+    // 9. Shared-DB migration: there is no per-tenant file to back up any
+    //    more. The delete cascades the tenant's rows out of the single shared
+    //    DB (pinned at lib level:
+    //    db::tests::tenant_delete_cascades_rows_and_drops_router), and the
+    //    per-tenant `backups/` directory is gone. Router/domain cascade is
+    //    likewise lib-level: sessions are domain-bound, so every admin call on
+    //    the deleted domain 401s both before and after the delete. The shared
+    //    DB itself persists for the remaining tenants.
     assert!(
-        backed_up,
-        "tenant delete must back up the database under backups/{prefix}*/janux.db"
+        env.data_dir().join("janux.db").exists(),
+        "the shared database persists after a tenant delete"
+    );
+    assert!(
+        !env.data_dir().join("backups").exists(),
+        "the per-tenant backup directory is gone with the shared-DB migration"
     );
 }
 

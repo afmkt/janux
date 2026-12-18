@@ -826,6 +826,9 @@ mod tests {
             tenants: dashmap::DashMap::new(),
             router: dashmap::DashMap::new(),
             topology: tokio::sync::Mutex::new(()),
+            // Router-only test state: no shared tenant DB is ever opened
+            // (these tests never create a tenant).
+            shared_db: std::sync::OnceLock::new(),
         };
         crate::server::ServerState::create_with(storage, false, false)
             .await

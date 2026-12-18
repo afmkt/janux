@@ -6034,9 +6034,10 @@ mod tests {
     }
 
     /// regression: `OAuth2Client.domain_id` stores the DOMAIN the client
-    /// was registered on (FK → `Domain.id`) — never the tenant name, which
-    /// is implicit in the per-tenant database. Clients are domain-scoped:
-    /// list/delete/token all refuse a sibling domain's client.
+    /// was registered on (FK → `Domain.id`) — never the tenant name. In the
+    /// shared database a client's tenant is the owner of its domain. Clients
+    /// are domain-scoped: list/delete/token all refuse a sibling domain's
+    /// client (and another tenant's client outright).
     #[tokio::test]
     async fn clients_are_scoped_to_their_registration_domain() {
         let (state, _tmp) = revoke_test_env().await;

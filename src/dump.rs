@@ -397,6 +397,7 @@ pub async fn dump_data_dir(
     data_dir: &Path,
     secrets: bool,
     domain: Option<&str>,
+    database_url: Option<&str>,
 ) -> Result<DumpReport> {
     // The --secrets path decrypts AES-encrypted fields. The caller
     // (main.rs) has already installed the process-wide key from the
@@ -404,7 +405,7 @@ pub async fn dump_data_dir(
     // with a clean "key not set" error if that setup was skipped.
     let _ = secrets;
     let mut report = DumpReport::default();
-    let storage = Storage::init(data_dir).await?;
+    let storage = Storage::init_with_database(data_dir, database_url).await?;
 
     // `--domain` filters to that tenant's owning id; `None` = all
     // tenants.
@@ -587,14 +588,30 @@ async fn load_social_providers(
 /// without re-running the work factor (verifier material, not
 /// decrypted secret, so it emits always with no `--secrets` gate).
 async fn load_oauth2_clients(tenant: &mut crate::db::Tenant) -> Result<Vec<Oauth2ClientEntry>> {
-    // `OAuth2Client::all()` returns every client in this tenant's
-    // toasty database (a tenant lives in its own DB file, so the
-    // tenant is implicit). For each client we resolve the `has_many`
+    // Shared-DB scoping: OAuth2Client carries no tenant_id column and
+    // `OAuth2Client::all()` would return EVERY tenant's clients. A client is
+    // registered on a domain (`domain_id`), so a tenant's clients are those
+    // whose domain belongs to it. For each client we resolve the `has_many`
     // `redirect_uris` deferred explicitly via
     // `oauth2client_redirect_uris` -- `into_inner()` on an unloaded
     // deferred panics. URI resolution needs `&mut tenant`, so the
     // loop is sequential: clients are few in practice.
-    let clients = OAuth2Client::all().exec(&mut tenant.database).await?;
+    let domain_ids: Vec<String> = tenant
+        .all_domains()
+        .await
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let clients: Vec<OAuth2Client> = if domain_ids.is_empty() {
+        Vec::new()
+    } else {
+        OAuth2Client::filter(toasty::stmt::Expr::in_list(
+            OAuth2Client::fields().domain_id(),
+            domain_ids,
+        ))
+        .exec(&mut tenant.database)
+        .await?
+    };
     let mut out = Vec::with_capacity(clients.len());
     for c in clients {
         let uris = tenant
@@ -633,7 +650,11 @@ async fn load_oauth2_clients(tenant: &mut crate::db::Tenant) -> Result<Vec<Oauth
 /// any path in the domain, and `source`/`target` say where the
 /// compared identity is read from.
 async fn load_policies(tenant: &mut crate::db::Tenant) -> Result<Vec<PolicyEntry>> {
-    let rows = Policy::all().exec(&mut tenant.database).await?;
+    // Shared-DB scoping: an unscoped `Policy::all()` would dump every
+    // tenant's access matrix.
+    let rows = Policy::filter(Policy::fields().tenant_id().eq(&tenant.name))
+        .exec(&mut tenant.database)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|p| PolicyEntry {
@@ -807,11 +828,13 @@ async fn collect_passkey_advisories(
     tenant: &mut crate::db::Tenant,
     user_id: uuid::Uuid,
 ) -> Result<Vec<PasskeyAdvisory>> {
+    // Shared-DB scoping: `passkey(None, None)` is refused (Passkey has no
+    // tenant_id column), so fetch this user's passkeys directly — `user_id`
+    // is globally unique and belongs to exactly one tenant.
     Ok(tenant
-        .passkey(None, None)
+        .passkeys_for_user_id(user_id)
         .await?
         .into_iter()
-        .filter(|p| p.user_id == user_id)
         .map(|p| PasskeyAdvisory {
             passkey_id: p.id,
             active: p.active,
@@ -1086,7 +1109,7 @@ mod tests {
 
         // No --secrets: the user entry must carry name/mobile/email
         // even though no decryption happened.
-        let report = dump_data_dir(tmp.path(), false, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
         let alice = report
             .user_entries
             .iter()
@@ -1153,7 +1176,7 @@ mod tests {
         }
 
         // No --secrets: factor present, secret redacted.
-        let report = dump_data_dir(tmp.path(), false, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
         let alice = report
             .user_entries
             .iter()
@@ -1173,7 +1196,7 @@ mod tests {
         // can decide.
         assert_eq!(alice.liveness, Liveness::NoFactor);
         // With --secrets the plaintext base32 secret travels.
-        let report_s = dump_data_dir(tmp.path(), true, None)
+        let report_s = dump_data_dir(tmp.path(), true, None, None)
             .await
             .expect("dump w/ secrets");
         let alice_s = report_s
@@ -1228,7 +1251,7 @@ mod tests {
         // No --secrets: Argon2id hash travels (verifier material,
         // not a decrypted secret). The redirect URIs resolve
         // per-client too.
-        let report = dump_data_dir(tmp.path(), false, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
         let tc = report
             .tenant_configs
             .iter()
@@ -1253,7 +1276,7 @@ mod tests {
         assert_eq!(c.redirect_uris, vec!["https://client.example.com/cb"]);
 
         // With --secrets: same shape, manifest flags secrets_emit.
-        let report_s = dump_data_dir(tmp.path(), true, None).await.expect("dump");
+        let report_s = dump_data_dir(tmp.path(), true, None, None).await.expect("dump");
         let tc_s = report_s
             .tenant_configs
             .iter()
@@ -1325,7 +1348,7 @@ mod tests {
         }
 
         // The policy must appear on the tenant config.
-        let report = dump_data_dir(tmp.path(), false, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
         let tc = report
             .tenant_configs
             .iter()

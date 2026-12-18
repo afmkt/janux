@@ -139,7 +139,13 @@ impl Tenant {
         } else if let Some(domain_name) = domain {
             Totp::filter(Totp::fields().domain_id().eq(domain_name))
         } else {
-            Totp::all()
+            // Shared-DB scoping: Totp carries no tenant_id column, so an
+            // unfiltered listing would span every tenant. A user or domain
+            // filter is always available on the real call paths, so refuse
+            // the unscoped case rather than leak (mirrors Passkey).
+            return Err(anyhow::anyhow!(
+                "TOTP listing requires a user or domain filter"
+            ));
         };
         let rows = query
             .order_by((
@@ -206,9 +212,31 @@ impl Tenant {
         &mut self,
         new_cipher: &crate::crypto::SecretCipher,
     ) -> anyhow::Result<(usize, usize)> {
+        // Shared-DB scoping: Totp carries no tenant_id column, so THIS
+        // tenant's rows are the ones on the tenant's OWN domains (every Totp
+        // is created on a domain the tenant owns). Without this filter the
+        // loop would re-encrypt EVERY tenant's secrets under this pass — and
+        // a second tenant's pass would then double-encrypt the already-rekeyed
+        // rows (decrypting the new ciphertext with the old key fails, so it
+        // would be mistaken for legacy plaintext and encrypted again).
+        let domain_ids: Vec<String> = self
+            .all_domains()
+            .await
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        let mut rows: Vec<Totp> = Vec::new();
+        if !domain_ids.is_empty() {
+            rows = Totp::filter(toasty::stmt::Expr::in_list(
+                Totp::fields().domain_id(),
+                domain_ids,
+            ))
+            .exec(&mut self.database)
+            .await?;
+        }
         let mut count = 0;
         let mut legacy = 0;
-        for t in Totp::all().exec(&mut self.database).await? {
+        for t in rows {
             let (plain, was_legacy) = match crate::crypto::decrypt_secret(&t.secret) {
                 Ok(p) => (p, false),
                 Err(_) => (t.secret.clone(), true),

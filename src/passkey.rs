@@ -103,6 +103,15 @@ impl Tenant {
             Some(name) => Some(self.user(name).await?.id),
             None => None,
         };
+        // Shared-DB scoping: Passkey carries no tenant_id column. A user or
+        // domain filter is always tenant-scoped (a user/domain belongs to one
+        // tenant); the unfiltered (None, None) case would list EVERY tenant's
+        // passkeys, so it is refused (mirrors Totp::totps_page).
+        if uid.is_none() && domain.is_none() {
+            return Err(anyhow::anyhow!(
+                "passkey listing requires a user or domain filter"
+            ));
+        }
         match (uid, domain) {
             (Some(uid), Some(rid)) => Passkey::filter(
                 Passkey::fields()
@@ -117,10 +126,21 @@ impl Tenant {
             (None, Some(rid)) => {
                 Passkey::filter(Passkey::fields().domain_id().eq(rid)).exec(&mut self.database)
             }
-            (None, None) => Passkey::all().exec(&mut self.database),
+            (None, None) => unreachable!("guarded above: unfiltered listing is refused"),
         }
         .await
         .map_err(Into::into)
+    }
+
+    /// Every passkey belonging to one user (by `User.id`), across all of that
+    /// user's domains. Shared-DB safe: `user_id` is globally unique and
+    /// belongs to exactly one tenant, so this can never cross tenants. Used by
+    /// the tenant dump where the unfiltered `passkey(None, None)` is refused.
+    pub async fn passkeys_for_user_id(&mut self, user_id: uuid::Uuid) -> Result<Vec<Passkey>> {
+        Passkey::filter(Passkey::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err(Into::into)
     }
 
     /// Deactivate all passkeys for a user in a realm.

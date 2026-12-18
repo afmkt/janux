@@ -3,6 +3,7 @@ use crate::jwt::InvalidJwt;
 use crate::key::Key;
 use crate::policy::Policy;
 use crate::server::JanuxConfig;
+use crate::tenant::TenantRecord;
 use anyhow::Result;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -15,15 +16,9 @@ use tracing::info;
 use crate::jwt::{JwtOidcParams, jwt_authenticate, jwt_decode};
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::path::Path;
 
 use tokio::fs::*;
-
-/// How many delete-time DB snapshots to keep per tenant (H2). The backups
-/// are raw database files next to the data dir; unbounded accumulation
-/// turns a deletion into a permanent disclosure surface.
-const TENANT_BACKUP_RETENTION: usize = 5;
 
 #[derive(Eq, Clone, Hash, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -610,7 +605,7 @@ impl Tenant {
     }
 }
 
-/// M3 micro-migration: tenant DBs created before `Email.verified` lack the
+/// M3 micro-migration: a database created before `Email.verified` lacks the
 /// column, and toasty's `push_schema` only issues `CREATE TABLE` (never
 /// `ALTER`), so an old DB would fail every email query with "no such
 /// column". Add the column idempotently before the schema push:
@@ -651,7 +646,7 @@ async fn migrate_email_verified(path: &Path) {
     }
 }
 
-/// G-97 micro-migration: tenant DBs created before `Key.retired` lack the
+/// G-97 micro-migration: a database created before `Key.retired` lacks the
 /// column, and toasty's `push_schema` only issues `CREATE TABLE` (never
 /// `ALTER`), so an old DB would fail every key query with "no such column".
 /// Same shape and tolerance rules as `migrate_email_verified`: fresh DBs
@@ -684,7 +679,7 @@ async fn migrate_key_retired(path: &Path) {
     }
 }
 
-/// Add the `redirect_uri` column to `social_providers` for tenant DBs that
+/// Add the `redirect_uri` column to `social_providers` for a database that
 /// predate it. `toasty::push_schema` never emits `ALTER TABLE`, so a provider
 /// row created before this field existed (and a legacy `social_providers` table)
 /// has no callback stored — the social-login authorize request would omit
@@ -718,7 +713,7 @@ async fn migrate_social_redirect_uri(path: &Path) {
     }
 }
 
-/// Add the `oauth2_config` column to `social_providers` for tenant DBs that
+/// Add the `oauth2_config` column to `social_providers` for a database that
 /// predate it. `toasty::push_schema` never emits `ALTER TABLE`, so a row
 /// created before this field existed has no OAuth2 config — an empty column
 /// means "OIDC discovery" (the `#[serde(default)]` on the model), so the
@@ -751,123 +746,71 @@ async fn migrate_social_oauth2(path: &Path) {
     }
 }
 
-/// API-key registry table creation for legacy tenant DBs.
+/// Open a `toasty::Db` for the given model set, from an optional database URL
+/// or a default local turso file path.
 ///
-/// toasty's `push_schema` emits every `CREATE TABLE` in one atomic batch with
-/// no `IF NOT EXISTS`, so on a DB that already holds the older tables the first
-/// `CREATE TABLE` fails with "table already exists" and the whole batch rolls
-/// back, leaving a table added *after* the DB was created (here, `api_keys`)
-/// uncreated — exactly why `GET /api/v1/auth/api-key` fails with
-/// "no such table: api_keys".
+/// - `database_url` is `None` → a local turso file at `default_path`
+///   (`<data_dir>/janux.db`), opened with `.concurrent_writes()` (MVCC) and a
+///   short retry on transient file-lock contention. This is janux's default;
+///   the driver is built directly (toasty's documented escape hatch) because
+///   `concurrent_writes` is a turso-driver option `connect()` does not expose.
+/// - `database_url` is `Some(url)` → toasty's NATIVE url dispatch
+///   (`Builder::connect`), which selects the driver from the scheme
+///   (`turso`, `postgresql`/`postgres`, …; the matching toasty feature must be
+///   enabled — `turso` and `postgresql` are).
 ///
-/// Re-running `push_schema` cannot repair this: the `ApiKey` model's
-/// `belongs_to` drags `tenant_records` into the batch, and on a legacy DB that
-/// table already exists, so the batch rolls back again and `api_keys` is still
-/// never created. Instead, derive the `api_keys` DDL straight from the live
-/// schema — mirroring the turso driver's own `create_table_stmts` (one
-/// `CREATE TABLE`, then a `CREATE INDEX` per non-primary-key index) — and run
-/// only that table's statements, leaving the already-present `tenant_records`
-/// untouched. Deriving from the schema (rather than pinning a hand-written
-/// `CREATE TABLE`) keeps the DDL in lockstep with the `ApiKey` model.
-///
-/// The table must be created on a toasty `concurrent_writes()` (MVCC)
-/// connection — the same journal the list/revoke queries use. A table written
-/// by a plain `new_local` connection lands in a different journal and the query
-/// connection never sees it (verified: `new_local` + `wal_checkpoint` still
-/// leaves the MVCC connection reporting "no such table"). We create it only
-/// *after* the all-models `push_schema` has already failed on "already exists"
-/// (i.e. a legacy DB), so a *fresh* DB — where the atomic batch succeeds and
-/// creates the whole schema including `api_keys` — is never touched. Tolerate
-/// "already exists" so a re-migration (the table already present from a prior
-/// boot) is a no-op.
-async fn ensure_api_keys_table(path: &Path) -> toasty::Result<()> {
-    let driver = toasty_driver_turso::Turso::file(path).concurrent_writes();
-    let mut db = toasty::Db::builder()
-        .models(toasty::models!(crate::apikey::ApiKey))
-        .build(driver)
-        .await?;
-
-    // Derive the `api_keys` DDL from the live schema exactly as the turso
-    // driver does when it creates a table (`create_table_stmts`): one
-    // `CREATE TABLE`, then a `CREATE INDEX` per non-primary-key index. Scoped
-    // so the schema/serializer borrows end before the executor takes `db`
-    // mutably below.
-    let ddls: Vec<String> = {
-        let schema = db.schema();
-        let serializer = toasty_sql::Serializer::sqlite(&schema.db);
-        let table = schema
-            .db
-            .tables
-            .iter()
-            .find(|t| t.name == "api_keys")
-            .expect("api_keys table present in the ApiKey schema");
-        let mut stmts = vec![serializer.serialize(&toasty_sql::Statement::create_table(
-            table,
-            &toasty::Capability::SQLITE,
-        ))];
-        for index in &table.indices {
-            if index.primary_key {
-                continue;
-            }
-            stmts.push(serializer.serialize(&toasty_sql::Statement::create_index(index)));
-        }
-        stmts
-    };
-
-    for ddl in ddls {
-        if let Err(e) = toasty::sql::statement(ddl).exec(&mut db).await {
-            // Idempotent: the table/index already exists (a re-migration, or a
-            // prior boot that created it first). Anything else is a real
-            // failure and must surface.
-            if !e.to_string().contains("already exists") {
-                return Err(e);
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
-    ensure_dir(dir).await?;
-    let path = PathBuf::from(dir).join("janux.db");
-    migrate_email_verified(&path).await;
-    migrate_key_retired(&path).await;
-    migrate_social_redirect_uri(&path).await;
-    migrate_social_oauth2(&path).await;
-    info!("create tenant {}", dir.display());
-    // Retry on transient file-lock contention (a prior toasty/turbo
-    // connection to the same file hasn't released its OS-level lock yet).
-    // 10 attempts × 75 ms = up to 750 ms total wait.
-    let db = loop {
-        let driver = toasty_driver_turso::Turso::file(&path).concurrent_writes();
-        match toasty::Db::builder()
-            .models(toasty::models!(crate::*))
-            .build(driver)
-            .await
-        {
-            Ok(db) => break db,
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("lock") || msg.contains("locked") {
-                    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
-                    continue;
-                } else {
-                    return Err(e);
+/// `push_schema` runs once and tolerates "already exists" (the normal restart
+/// path against an existing schema).
+pub async fn open_toasty_db(
+    models: toasty::ModelSet,
+    database_url: Option<&str>,
+    default_path: &Path,
+) -> toasty::Result<toasty::Db> {
+    let mut builder = toasty::Db::builder();
+    builder.models(models);
+    let db = match database_url {
+        None => {
+            // Default: local turso file with MVCC concurrent writes. Retry on
+            // transient file-lock contention (a prior connection to the same
+            // file has not released its OS-level lock yet): 10 × 75 ms.
+            let mut attempts = 0u32;
+            loop {
+                let driver = toasty_driver_turso::Turso::file(default_path).concurrent_writes();
+                match builder.build(driver).await {
+                    Ok(db) => break db,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if (msg.contains("lock") || msg.contains("locked")) && attempts < 10 {
+                            attempts += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                        } else {
+                            return Err(e);
+                        }
+                    }
                 }
             }
         }
+        // Native url dispatch: toasty's `connect` picks the driver from the
+        // url scheme (turso:, postgresql://, postgres://, …).
+        Some(url) => builder.connect(url).await?,
     };
+    // push_schema, tolerating "already exists" (restart / seed re-init against
+    // an existing schema: the atomic batch rolls back on the first pre-existing
+    // object). The wording is backend-specific:
+    //   SQLite/turso:  "table X already exists" / "index X already exists"
+    //   PostgreSQL:    "relation X already exists" (tables AND indexes) and
+    //                  "type X already exists" (enum types, e.g. SourceResolver)
+    // Any of these means the schema is already in place, so the push is a
+    // no-op; anything else is a real failure and surfaces.
     match db.push_schema().await {
         Ok(_) => Ok(db),
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("table") && msg.contains("already exists") {
-                // Legacy DB: the atomic all-models batch rolled back on the
-                // first pre-existing table, so a table added after this DB was
-                // created (here, `api_keys`) was never reached. Create just that
-                // table on a toasty (MVCC) connection — the journal the
-                // list/revoke queries run on — so they can see it.
-                ensure_api_keys_table(&path).await?;
+            let object = msg.contains("table")
+                || msg.contains("relation")
+                || msg.contains("type")
+                || msg.contains("index");
+            if object && msg.contains("already exists") {
                 Ok(db)
             } else {
                 Err(e)
@@ -876,14 +819,80 @@ async fn connect_tenant(dir: &Path) -> toasty::Result<toasty::Db> {
     }
 }
 
+/// Open the SINGLE shared tenant database.
+///
+/// The shared-database migration collapsed "one SQLite file per tenant" into
+/// one database with a `tenant_id` discriminator on every tenant-scoped table.
+/// By default that is the local file `<data>/janux.db`; when `database_url` is
+/// set, the database lives at that URL instead (e.g. PostgreSQL — see
+/// [`open_toasty_db`], which picks the driver from the URL scheme). This opens
+/// a `toasty::Db` over it with every model (`.concurrent_writes()` MVCC for the
+/// local turso file), runs the file-level micro-migrations once (default local
+/// file only), then pushes the schema once. `toasty::Db` is cheap to clone and
+/// clones share the connection pool (`Db { shared: Arc<Shared> }`), so each
+/// `Tenant.database` holds a clone of this handle — no per-tenant open and no
+/// `Arc<Mutex<Db>>` (migration runbook D2).
+///
+/// The micro-migrations add columns that `push_schema` (CREATE TABLE only,
+/// never ALTER) cannot retrofit. They run BEFORE the schema push, exactly as
+/// the old per-tenant `connect_tenant` did. On a fresh shared DB every table is
+/// still absent, so each ALTER is a tolerated no-op ("no such table"); on a DB
+/// that already carries the column the duplicate is tolerated too.
+///
+/// `push_schema` emits every `CREATE TABLE` in one atomic batch with no
+/// `IF NOT EXISTS`, so re-running it against an existing database fails with
+/// "table already exists" and the batch rolls back — that is the normal restart
+/// path and is tolerated here. The old legacy-repair driver
+/// (`ensure_api_keys_table`) is gone: a fresh shared DB gets `api_keys` from the
+/// same atomic batch, and there are no deployed per-tenant databases to repair
+/// (migration runbook D3 — the shared schema starts clean).
+async fn open_shared_db(
+    database_url: Option<&str>,
+    default_path: &Path,
+) -> toasty::Result<toasty::Db> {
+    // Legacy local-turso micro-migrations only apply to the DEFAULT local
+    // file: an explicit `database_url` names a database this process did not
+    // create, and a fresh shared schema needs no column repair (runbook D3).
+    // They are `ALTER TABLE` against a SQLite file, so they cannot run against
+    // postgres anyway.
+    if database_url.is_none() {
+        if let Some(parent) = default_path.parent() {
+            ensure_dir(parent).await?;
+        }
+        migrate_email_verified(default_path).await;
+        migrate_key_retired(default_path).await;
+        migrate_social_redirect_uri(default_path).await;
+        migrate_social_oauth2(default_path).await;
+    }
+    match database_url {
+        None => info!("opening shared tenant database {}", default_path.display()),
+        // Never log the URL itself: it may carry credentials.
+        Some(_) => info!("opening shared tenant database from database_url"),
+    }
+    open_toasty_db(toasty::models!(crate::*), database_url, default_path).await
+}
+
 pub struct Storage {
     pub raw_path: std::path::PathBuf,
     pub tenants: DashMap<String, Tenant>,
     pub router: DashMap<String, String>,
     pub topology: tokio::sync::Mutex<()>,
+    /// The single shared tenant database every `Tenant` clones (shared-database
+    /// migration). Set once by [`Storage::init`]; `OnceCell::new()` (unset) is
+    /// only valid for router-only test states that never create a tenant.
+    pub shared_db: std::sync::OnceLock<toasty::Db>,
 }
 
 impl Storage {
+    /// A clone of the shared tenant `Db` (cheap — clones share the connection
+    /// pool). Panics if called before [`Storage::init`] set it, which only the
+    /// router-only test states do (and those never create a tenant).
+    fn shared_handle(&self) -> toasty::Db {
+        self.shared_db
+            .get()
+            .expect("shared database is initialized by Storage::init")
+            .clone()
+    }
     pub async fn domain_cors(&self, domain: &str, cors: Vec<String>) -> Result<()> {
         let tenant = self.tenant_by_domain(domain);
         if let Some(mut item) = tenant {
@@ -996,22 +1005,34 @@ impl Storage {
 
     pub async fn new_tenant(&self, name: &str) -> Result<RefMut<'_, String, Tenant>> {
         let _guard = self.topology.lock().await;
-        let path = self.tenant_path(name)?;
-        // Duplicate check against the TENANT map (M8). The old check looked
-        // at `router`, which is keyed by DOMAIN: it never caught a real
-        // tenant duplicate (that fell through to the misleading "directory
-        // exists but was not loaded" error below) and wrongly refused a new
-        // tenant whose name merely collided with a registered domain.
-        if self.tenants.contains_key(name) {
-            return Err(anyhow::anyhow!("Tenant '{}' already exists", name));
-        }
-        if path.exists() {
+        if !Self::valid_tenant_name(name) {
             return Err(anyhow::anyhow!(
-                "Tenant '{}' directory exists but was not loaded",
+                "Invalid tenant name '{}': 1-64 characters of [a-z0-9-]",
                 name
             ));
         }
-        let db = connect_tenant(&path).await?;
+        // Duplicate check against the TENANT map (M8). The old check looked
+        // at `router`, which is keyed by DOMAIN: it never caught a real
+        // tenant duplicate and wrongly refused a new tenant whose name merely
+        // collided with a registered domain.
+        if self.tenants.contains_key(name) {
+            return Err(anyhow::anyhow!("Tenant '{}' already exists", name));
+        }
+        // Shared-database replacement for the old `path.exists()` directory
+        // guard: a tenant IS a `TenantRecord` row in the shared DB, so the
+        // durable duplicate check is that row's presence. Insert the row FIRST
+        // — it is the cascade root every child `belongs_to` points at — then
+        // build the in-memory tenant from a clone of the shared Db.
+        let mut db = self.shared_handle();
+        if TenantRecord::get_by_id(&mut db, name).await.is_ok() {
+            return Err(anyhow::anyhow!("Tenant '{}' already exists", name));
+        }
+        toasty::create!(TenantRecord {
+            id: name.to_string(),
+        })
+        .exec(&mut db)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to create tenant '{}': {e}", name))?;
         let tenant = Tenant::new(name, db).await?;
 
         match self.tenants.entry(name.to_string()) {
@@ -1045,91 +1066,35 @@ impl Storage {
         }
 
         self.tenants.remove(name);
-        let directory = self.directory();
-        let tenant_dir = self.tenant_path(name)?;
-        if tenant_dir.is_dir() {
-            let pdir = directory.parent().unwrap_or(directory.as_path());
-            let backup_dir = pdir.join("backups");
-            ensure_dir(backup_dir.as_path()).await?;
 
-            let timestamp = std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("Time went backwards")
-                .as_secs();
-
-            let backup_name = format!("{}-{:x}", name, timestamp);
-            let backup_path = backup_dir.join(&backup_name);
-            create_dir_all(&backup_path).await.ok(); // ignore race if concurrent delete
-
-            let db_src = tenant_dir.join("janux.db");
-            if let Ok(content) = read(&db_src).await {
-                match write(backup_path.join("janux.db"), &content).await {
-                    Err(e) => {
-                        tracing::error!(tenant = name, "Failed to backup db: {}", e);
-                    }
-                    Ok(()) => {
-                        // H2: the turso/libSQL store keeps un-checkpointed
-                        // transactions in the WAL sidecar — a backup of
-                        // janux.db alone can miss (or corrupt) the newest
-                        // writes, so carry the sidecars when present.
-                        for sidecar in ["janux.db-wal", "janux.db-shm"] {
-                            let src = tenant_dir.join(sidecar);
-                            if let Ok(bytes) = read(&src).await
-                                && let Err(e) = write(backup_path.join(sidecar), &bytes).await
-                            {
-                                tracing::error!(tenant = name, "Failed to backup {sidecar}: {e}");
-                            }
-                        }
-                        tracing::info!(tenant = name, backup = %backup_path.display(), "Tenant db backed up");
-                    }
-                }
-            }
-
-            // H2: prune to the newest TENANT_BACKUP_RETENTION snapshots of
-            // THIS tenant — backups are raw DB files that accumulate
-            // forever otherwise. Entries whose suffix is not a hex
-            // timestamp are left alone (fail-safe against odd names).
-            let prefix = format!("{name}-");
-            let mut snapshots: Vec<(u64, PathBuf)> = Vec::new();
-            if let Ok(mut entries) = read_dir(&backup_dir).await {
-                while let Ok(Some(entry)) = entries.next_entry().await {
-                    let path = entry.path();
-                    if let Some(file) = path.file_name().and_then(|f| f.to_str())
-                        && let Some(suffix) = file.strip_prefix(prefix.as_str())
-                        && let Ok(ts) = u64::from_str_radix(suffix, 16)
-                    {
-                        snapshots.push((ts, path));
-                    }
-                }
-            }
-            snapshots.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
-            for (_, stale) in snapshots.iter().skip(TENANT_BACKUP_RETENTION) {
-                if let Err(e) = remove_dir_all(stale).await {
-                    tracing::warn!(
-                        tenant = name,
-                        backup = %stale.display(),
-                        "Failed to prune stale tenant backup: {e}"
-                    );
-                }
-            }
-        }
-
-        if try_exists(&tenant_dir).await.ok().unwrap_or(false) {
-            remove_dir_all(&tenant_dir).await?;
-        }
+        // Shared-database delete: the old code snapshotted the tenant's
+        // janux.db file (+ WAL sidecars) into backups/ and pruned to a retention
+        // count. There is no per-tenant file any more, so deletion goes through
+        // the ORM: `TenantRecord::delete()` fires toasty's application-level
+        // cascade (migration runbook D1 / ground rule 2), lowering the whole
+        // tenant graph — domains, users, credentials, keys, policies, clients,
+        // grants, tasks, configs, providers — in ONE transaction. Raw SQL or
+        // file removal would bypass that cascade, so this MUST go through
+        // `Model::delete()`. Recovery is deliberately not preserved (runbook D1
+        // open item 2): the tenant's data is gone permanently.
+        let mut db = self.shared_handle();
+        TenantRecord::delete_by_id(&mut db, name)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to delete tenant '{}': {e}", name))?;
 
         tracing::info!(tenant = name, "Tenant deleted successfully");
         Ok(())
     }
 
     async fn load_tenant(&mut self, name: &str) -> Result<()> {
-        let path = self.tenant_path(name)?;
+        // Shared-DB discovery: every tenant clones the one shared `Db` opened
+        // by `Storage::init` (there is no per-tenant file to open any more).
+        let db = self.shared_handle();
         match self.tenants.entry(name.into()) {
             Entry::Occupied(_v) => {
                 return Err(anyhow::anyhow!("Tenant '{}' already loaded", name));
             }
             Entry::Vacant(v) => {
-                let db = connect_tenant(&path).await?;
                 let mut tenant = Tenant::new(name, db).await?;
                 let domains = tenant.all_domains().await;
                 v.insert(tenant);
@@ -1139,26 +1104,21 @@ impl Storage {
                             v.insert(name.into());
                         }
                         Entry::Occupied(v) => {
-                            let owner = v.get();
-                            let parent = path
-                                .parent()
-                                .map(|p| p.to_string_lossy().to_string())
-                                .unwrap_or_default();
+                            let owner = v.get().clone();
+                            // A domain name is a GLOBAL primary key
+                            // (`Domain.id` = hostname), so two tenants can never
+                            // own the same hostname. The old error blamed a stale
+                            // tenant directory; there are no per-tenant
+                            // directories any more, so the honest cause is two
+                            // seed/config tenants claiming one domain.
                             return Err(anyhow::anyhow!(
                                 "Domain '{}' is already claimed by tenant '{}'.\
                                    Tenant '{}' cannot also claim it.\
-                                   Likely cause: a stale tenant directory '{}/{}' exists in the \
-                                   data dir from a previous run (or an older janux.toml) that seeded \
-                                   tenant '{}' with this domain.\
-                                   Fix: rm -rf '{}/{}'  or make janux.toml domain lists disjoint.",
+                                   Domain names are globally unique in the shared \
+                                   database — make the janux.toml domain lists disjoint.",
                                 d.id,
                                 owner,
                                 name,
-                                parent,
-                                owner,
-                                owner,
-                                parent,
-                                owner,
                             ));
                         }
                     }
@@ -1191,11 +1151,12 @@ impl Storage {
                 d.save(self).await?;
             }
         }
-        Storage::init(&self.raw_path).await
-    }
-
-    fn directory(&self) -> std::path::PathBuf {
-        self.raw_path.join("tenants")
+        // Rebuild the router + caches from the shared DB, REUSING this
+        // Storage's handle (not a fresh open) so the revocation store —
+        // initialized with this same handle in `init_with_database` — tenant
+        // access, and router all stay on ONE connection pool over the ONE
+        // database. (Re-opening here would fork a second pool.)
+        Self::from_open_db(self.shared_handle(), self.raw_path.clone()).await
     }
 
     pub fn valid_tenant_name(name: &str) -> bool {
@@ -1206,74 +1167,91 @@ impl Storage {
                 .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
     }
 
-    fn tenant_path(&self, name: &str) -> Result<PathBuf> {
-        if !Self::valid_tenant_name(name) {
-            return Err(anyhow::anyhow!(
-                "Invalid tenant name '{}': 1-64 characters of [a-z0-9-]",
-                name
-            ));
-        }
-        let dir = self.directory();
-        let path = dir.join(name);
-        if path.parent() != Some(dir.as_path()) {
-            return Err(anyhow::anyhow!("Tenant path escapes the data directory"));
-        }
-        Ok(path)
+    // Convenience wrapper for the default (no `database_url`) path; the server
+    // entrypoint uses `init_with_database`, so the bin build never calls this
+    // (tests and default callers do).
+    #[allow(dead_code)]
+    pub async fn init(path: &Path) -> Result<Self> {
+        Self::init_with_database(path, None).await
     }
 
-    pub async fn init(path: &Path) -> Result<Self> {
-        let dir = path.join("tenants");
-        ensure_dir(dir.as_path()).await?;
-        InvalidJwt::init_global(path).await?;
+    /// Initialize storage with an optional `database_url`. The WHOLE system
+    /// runs against ONE database: every table — tenant data AND the
+    /// `invalid_jwts` revocation table — lives in a single instance, a local
+    /// turso file `<path>/janux.db` by default or the configured URL
+    /// (`postgresql://user:pass@host/db`, …; the scheme selects the driver via
+    /// toasty's native dispatch). The revocation store shares this same
+    /// database's handle. See [`open_toasty_db`].
+    pub async fn init_with_database(path: &Path, database_url: Option<&str>) -> Result<Self> {
+        // An empty/whitespace `database_url` means "use the default local
+        // file" — normalize it to `None` here (the single entry point for the
+        // configured URL) so the micro-migration gating below never sees a
+        // blank URL.
+        let database_url = database_url.map(str::trim).filter(|s| !s.is_empty());
+        // The data dir must exist before the shared DB file is opened inside it.
+        ensure_dir(path).await?;
+        // ONE database for everything: open the shared DB with every model
+        // (`models!(crate::*)` includes InvalidJWT, so `invalid_jwts` is created
+        // here as a normal table), then hand the revocation store a clone of the
+        // SAME handle. Tenant data and revocations share one instance and one
+        // connection pool; toasty checks a connection out of the pool per query,
+        // so concurrent access from different threads stays safe.
+        let db = open_shared_db(database_url, &path.join("janux.db")).await?;
+        InvalidJwt::init_global_with_db(db.clone()).await?;
+        Self::from_open_db(db, path.to_path_buf()).await
+    }
+
+    /// Build a `Storage` on an ALREADY-OPEN shared database handle, then
+    /// discover tenants (`TenantRecord` rows) and rebuild the domain router.
+    ///
+    /// Extracted from [`init_with_database`](Self::init_with_database) so
+    /// [`seed`](Self::seed) can rebuild the router AFTER seeding while REUSING
+    /// the same handle rather than opening a second one — keeping the
+    /// revocation store, tenant access, and router on a SINGLE connection pool
+    /// over the one database.
+    async fn from_open_db(db: toasty::Db, raw_path: std::path::PathBuf) -> Result<Self> {
         let mut storage = Self {
-            raw_path: path.to_path_buf(),
+            raw_path,
             tenants: DashMap::new(),
             router: DashMap::new(),
             topology: tokio::sync::Mutex::new(()),
+            shared_db: std::sync::OnceLock::new(),
         };
-        let mut entries = read_dir(dir.as_path()).await?;
+        storage
+            .shared_db
+            .set(db)
+            .expect("shared database set exactly once");
+        // Discovery: the tenant set is the `TenantRecord` rows in the shared DB
+        // (the old layout dir-scanned `tenants/`). No migration fallback is
+        // needed — nothing is deployed, so the shared schema starts clean
+        // (runbook D3). A fresh install with zero tenants is valid, so this
+        // never aborts on an empty set; per-tenant load failures are logged and
+        // skipped rather than taking the whole server down.
+        let mut db = storage.shared_handle();
+        let mut names: Vec<String> = TenantRecord::all()
+            .exec(&mut db)
+            .await?
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        names.sort();
         let mut loaded = 0usize;
         let mut failed = Vec::new();
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if path.is_dir() {
-                let tenant_name = path.file_name().and_then(|n| n.to_str()).unwrap();
-                if let Err(e) = storage.load_tenant(tenant_name).await {
-                    tracing::error!(tenant = tenant_name, "Failed to load tenant: {}", e);
-                    failed.push((tenant_name.to_string(), e));
-                } else {
-                    loaded += 1;
-                }
+        for name in names {
+            if let Err(e) = storage.load_tenant(&name).await {
+                tracing::error!(tenant = name, "Failed to load tenant: {e}");
+                failed.push(name);
+            } else {
+                loaded += 1;
             }
-        }
-        let total = loaded + failed.len();
-        if !failed.is_empty() && loaded == 0 {
-            for (name, err) in &failed {
-                tracing::error!(tenant = name, "Tenant boot failed: {}", err);
-            }
-            anyhow::bail!(
-                "No tenants could be loaded from '{}'. Failed {}/{}: {}. Aborting.",
-                dir.display(),
-                total,
-                total,
-                failed
-                    .iter()
-                    .map(|(n, _)| n.clone())
-                    .collect::<Vec<String>>()
-                    .join(", ")
-            );
         }
         if !failed.is_empty() {
             tracing::warn!(
                 loaded,
                 "Loaded {}/{} tenants. Failed: {}.",
                 loaded,
-                total,
-                failed
-                    .iter()
-                    .map(|(n, _)| n.clone())
-                    .collect::<Vec<String>>()
-                    .join(", ")
+                loaded + failed.len(),
+                failed.join(", ")
             );
         }
         Ok(storage)
@@ -1308,9 +1286,13 @@ pub struct RekeyReport {
 /// under the new key. Argon2 client-secret HASHES are one-way and need no
 /// rekey. After a successful run the caller MUST persist the new key in
 /// the config — the data dir no longer decrypts with the old one.
-pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyReport> {
+pub async fn rekey_data_dir(
+    data_dir: &Path,
+    new_key_hex: &str,
+    database_url: Option<&str>,
+) -> Result<RekeyReport> {
     let new_cipher = crate::crypto::parse_key_hex(new_key_hex)?;
-    let storage = Storage::init(data_dir).await?;
+    let storage = Storage::init_with_database(data_dir, database_url).await?;
     let mut report = RekeyReport::default();
     for id in storage.tenant_ids() {
         let Some(mut tenant) = storage.tenant_by_id(&id) else {
@@ -1319,7 +1301,11 @@ pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyR
         report.tenants += 1;
 
         // Signing-key privates (ciphertext bytes; pre-H2 rows are
-        // plaintext PEM).
+        // plaintext PEM). `Key.id` is an arbitrary NAME and the PK is
+        // (id, tenant_id), so the write is scoped by BOTH: a bare
+        // `update_by_id(name)` would match every tenant's key of that name
+        // in the shared DB and overwrite them with this tenant's ciphertext.
+        let tenant_name = tenant.name.clone();
         for key in tenant.all_keys().await? {
             let stored = String::from_utf8_lossy(&key.private).to_string();
             let (plain, was_legacy) = match crate::crypto::decrypt_secret(&stored) {
@@ -1327,10 +1313,14 @@ pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyR
                 Err(_) => (stored, true),
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
-            Key::update_by_id(key.id.as_str())
-                .private(ct.into_bytes())
-                .exec(&mut tenant.database)
-                .await?;
+            toasty::update!(Key::filter(
+                Key::fields()
+                    .id()
+                    .eq(key.id.as_str())
+                    .and(Key::fields().tenant_id().eq(&tenant_name))
+            ) { private: ct.into_bytes() })
+            .exec(&mut tenant.database)
+            .await?;
             report.signing_keys += 1;
             if was_legacy {
                 report.legacy_upgraded += 1;
@@ -1399,8 +1389,12 @@ pub async fn rekey_data_dir(data_dir: &Path, new_key_hex: &str) -> Result<RekeyR
 /// key namespaces (a key `kid` is unique within a tenant, not globally) and must
 /// not be pointed at by a single-tenant verifier. Public keys only - the private
 /// signing half is never read, so this path needs no encryption key.
-pub async fn export_jwks(data_dir: &Path, domain: Option<&str>) -> Result<()> {
-    let storage = Storage::init(data_dir).await?;
+pub async fn export_jwks(
+    data_dir: &Path,
+    domain: Option<&str>,
+    database_url: Option<&str>,
+) -> Result<()> {
+    let storage = Storage::init_with_database(data_dir, database_url).await?;
 
     let tenant_names: Vec<String> = match domain {
         Some(dom) => {
@@ -1771,12 +1765,15 @@ mod tests {
         );
     }
 
-    /// regression H2b: tenant-delete backups are pruned to the newest
-    /// TENANT_BACKUP_RETENTION snapshots of that tenant, and the fresh
-    /// backup carries the DB (plus WAL sidecars when the store left any).
+    /// Shared-database migration: `delete_tenant` no longer snapshots a
+    /// per-tenant file (there is none). It drops the tenant's router entries
+    /// and cascades the whole tenant graph through the ORM —
+    /// `TenantRecord::delete()` lowers every descendant row in one
+    /// transaction. Recovery is deliberately not preserved (runbook D1 open
+    /// item 2): the data is gone permanently.
     #[tokio::test]
-    async fn tenant_delete_backups_are_pruned_to_retention() {
-        let (storage, tmp) = refresh_test_env().await;
+    async fn tenant_delete_cascades_rows_and_drops_router() {
+        let (storage, _tmp) = refresh_test_env().await;
         storage.new_tenant("prune-me").await.expect("tenant");
         storage
             .add_domain("prune.local", "prune-me")
@@ -1786,50 +1783,57 @@ mod tests {
             storage.tenant_by_domain("prune.local").is_some(),
             "the domain routes before the delete"
         );
-
-        // Pre-seed seven stale snapshots with ancient hex timestamps.
-        let backups = tmp.path().join("backups");
-        std::fs::create_dir_all(&backups).expect("backups dir");
-        for ts in 1..=7u64 {
-            std::fs::create_dir_all(backups.join(format!("prune-me-{ts:x}")))
-                .expect("stale backup");
+        // Give the tenant a couple of rows the cascade must remove.
+        {
+            let mut tenant = storage.tenant_by_id("prune-me").expect("tenant");
+            tenant.user_create("carol").await.expect("user");
+            tenant
+                .email_create_verified("carol", "carol@prune.local")
+                .await
+                .expect("email");
         }
 
         storage.delete_tenant("prune-me").await.expect("delete");
 
-        // Cascade: the domain stops routing the moment the tenant is gone.
+        // The tenant and its domains stop routing / are gone from the map.
         assert!(
             storage.tenant_by_domain("prune.local").is_none(),
             "tenant delete must drop the domain's router entry"
         );
+        assert!(
+            storage.tenant_by_id("prune-me").is_none(),
+            "the tenant must be gone from the tenants map"
+        );
 
-        let remaining: Vec<String> = std::fs::read_dir(&backups)
-            .expect("read backups")
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        assert_eq!(
-            remaining.len(),
-            TENANT_BACKUP_RETENTION,
-            "retention must prune stale snapshots: {remaining:?}"
-        );
-        // The oldest stale entries are gone; the fresh (largest timestamp)
-        // backup survives and holds the database file.
+        // The ORM cascade removed the tenant's rows from the SHARED database
+        // (verified through a fresh handle on the shared Db).
+        let mut db = storage.shared_handle();
         assert!(
-            !remaining.iter().any(|n| n == "prune-me-1"),
-            "the oldest snapshot must be pruned"
+            crate::tenant::TenantRecord::get_by_id(&mut db, "prune-me").await.is_err(),
+            "the TenantRecord row must be deleted"
         );
-        let newest = remaining
-            .iter()
-            .max_by_key(|n| {
-                n.strip_prefix("prune-me-")
-                    .and_then(|s| u64::from_str_radix(s, 16).ok())
-                    .unwrap_or(0)
-            })
-            .expect("newest backup");
         assert!(
-            backups.join(newest).join("janux.db").exists(),
-            "the fresh backup must contain the database file"
+            crate::domain::Domain::filter(crate::domain::Domain::fields().tenant_id().eq("prune-me"))
+                .exec(&mut db)
+                .await
+                .expect("domain query")
+                .is_empty(),
+            "the tenant's domains must cascade"
+        );
+        assert!(
+            crate::email::Email::filter(crate::email::Email::fields().tenant_id().eq("prune-me"))
+                .exec(&mut db)
+                .await
+                .expect("email query")
+                .is_empty(),
+            "the tenant's emails must cascade"
+        );
+        // The OTHER tenant's rows are untouched (the cascade is tenant-scoped).
+        assert!(
+            crate::tenant::TenantRecord::get_by_id(&mut db, "test-tenant")
+                .await
+                .is_ok(),
+            "another tenant must survive the delete"
         );
     }
 
@@ -2952,16 +2956,15 @@ mod tests {
 
         assert!(!tmp.path().join("evil").exists());
         assert!(!std::path::Path::new("/tmp/janux-g72-abs").exists());
-        // ...and the tenants directory holds no stray entries.
-        let mut entries = tokio::fs::read_dir(tmp.path().join("tenants"))
+        // Shared-DB layout: rejected names must leave no `TenantRecord` row
+        // (and no tenant) behind. The old `tenants/` directory is gone.
+        let mut db = storage.shared_handle();
+        let count = crate::tenant::TenantRecord::all()
+            .exec(&mut db)
             .await
-            .expect("read_dir");
-        let mut count = 0;
-        while let Some(entry) = entries.next_entry().await.expect("entry") {
-            let _ = entry;
-            count += 1;
-        }
-        assert_eq!(count, 0, "rejected names must not create directories");
+            .expect("tenant_records query")
+            .len();
+        assert_eq!(count, 0, "rejected names must not create tenant rows");
     }
 
     #[tokio::test]
@@ -2971,16 +2974,21 @@ mod tests {
         let storage = Storage::init(tmp.path()).await.expect("storage init");
 
         storage.new_tenant("g72-tenant").await.expect("create");
+        assert!(storage.tenant_by_id("g72-tenant").is_some());
+        // Shared-database migration: there is no per-tenant file any more —
+        // every tenant lives in the single shared DB inside the data dir, and
+        // the `tenants/` directory layout is gone.
         assert!(
-            tmp.path()
-                .join("tenants")
-                .join("g72-tenant")
-                .join("janux.db")
-                .exists()
+            tmp.path().join("janux.db").exists(),
+            "the shared DB lives inside the data dir"
+        );
+        assert!(
+            !tmp.path().join("tenants").exists(),
+            "the per-tenant directory layout is gone"
         );
 
         storage.delete_tenant("g72-tenant").await.expect("delete");
-        assert!(!tmp.path().join("tenants").join("g72-tenant").exists());
+        assert!(storage.tenant_by_id("g72-tenant").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3017,23 +3025,28 @@ mod tests {
         } else {
             "tenant-a"
         };
+        // Shared-DB ownership check: the domain ROW is global (PK = hostname),
+        // so "holds the domain" means OWNS it (tenant_id), not merely that a
+        // row with that id resolves. `all_domains()` is tenant-scoped.
         assert!(
             storage
                 .tenant_by_id(&owner)
                 .expect("owner")
-                .domain("contested.example.com")
+                .all_domains()
                 .await
-                .is_ok(),
-            "winner's database must hold the domain"
+                .iter()
+                .any(|d| d.id == "contested.example.com"),
+            "winner must own the domain"
         );
         assert!(
-            storage
+            !storage
                 .tenant_by_id(loser)
                 .expect("loser")
-                .domain("contested.example.com")
+                .all_domains()
                 .await
-                .is_err(),
-            "loser's database must not hold the domain"
+                .iter()
+                .any(|d| d.id == "contested.example.com"),
+            "loser must not own the domain"
         );
     }
 
@@ -3068,13 +3081,16 @@ mod tests {
             match storage.router.get(&domain) {
                 Some(owner) => {
                     let owner = owner.clone();
+                    // Shared-DB ownership check: `all_domains()` is
+                    // tenant-scoped, so "holds the domain" means OWNS it.
                     assert!(
                         storage
                             .tenant_by_id(&owner)
                             .expect("owner")
-                            .domain(&domain)
+                            .all_domains()
                             .await
-                            .is_ok(),
+                            .iter()
+                            .any(|d| d.id == domain),
                         "round {round}: router points at a tenant without the domain"
                     );
                     let other = if owner == "tenant-a" {
@@ -3083,24 +3099,26 @@ mod tests {
                         "tenant-a"
                     };
                     assert!(
-                        storage
+                        !storage
                             .tenant_by_id(other)
                             .expect("other")
-                            .domain(&domain)
+                            .all_domains()
                             .await
-                            .is_err(),
+                            .iter()
+                            .any(|d| d.id == domain),
                         "round {round}: domain leaked into a second tenant"
                     );
                 }
                 None => {
                     for t in ["tenant-a", "tenant-b"] {
                         assert!(
-                            storage
+                            !storage
                                 .tenant_by_id(t)
                                 .expect("tenant")
-                                .domain(&domain)
+                                .all_domains()
                                 .await
-                                .is_err(),
+                                .iter()
+                                .any(|d| d.id == domain),
                             "round {round}: unregistered domain still in tenant '{t}'"
                         );
                     }
@@ -3320,19 +3338,11 @@ mod tests {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
         let storage = Storage::init(tmp.path()).await.expect("storage init");
-        // new_tenant registers the tenant + database but does NOT insert the
-        // TenantRecord row that Domain/Email belongs_to points at; insert it so
-        // the cascade root exists. The RefMut is scoped so the map lock
-        // releases before add_domain re-acquires it.
-        {
-            let mut tenant = storage.new_tenant("test-tenant").await.expect("tenant");
-            toasty::create!(TenantRecord {
-                id: "test-tenant".to_string(),
-            })
-            .exec(&mut tenant.database)
-            .await
-            .expect("tenant record");
-        }
+        // Shared-DB: `new_tenant` inserts the `TenantRecord` row (the cascade
+        // root that Domain/Email belongs_to points at) itself, so no manual
+        // insert is needed. The returned RefMut is a dropped temporary, so the
+        // map lock releases before add_domain re-acquires it.
+        storage.new_tenant("test-tenant").await.expect("tenant");
         storage
             .add_domain(DOMAIN, "test-tenant")
             .await
@@ -3455,10 +3465,11 @@ mod tests {
             "a deleted user must not refresh back into a session"
         );
     }
-    /// M3 deploy safety: a tenant DB written before `Email.verified` gains
-    /// the column on the next load (toasty's `push_schema` only CREATEs,
-    /// never ALTERs), legacy rows come back unverified — the honest default
-    /// — and email queries work again.
+    /// M3 deploy safety: a shared DB written before `Email.verified` gains the
+    /// column on the next load (toasty's `push_schema` only CREATEs, never
+    /// ALTERs), legacy rows come back unverified — the honest default — and
+    /// email queries work again. (Shared-database migration: the column is
+    /// restored on the single shared file, not a per-tenant one.)
     #[tokio::test]
     async fn legacy_tenant_db_gains_email_verified_column_on_reload() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -3476,13 +3487,7 @@ mod tests {
         }
 
         // Simulate a pre-M3 database: drop the column behind toasty's back.
-        let db_path = tmp
-            .path()
-            .join("tenants")
-            .join("legacy")
-            .join("janux.db")
-            .display()
-            .to_string();
+        let db_path = tmp.path().join("janux.db").display().to_string();
         {
             let db = turso::Builder::new_local(&db_path)
                 .build()
@@ -3520,10 +3525,11 @@ mod tests {
         assert!(emails[0].verified);
     }
 
-    /// G-97 micro-migration: a tenant DB created before `Key.retired`
-    /// gains the column on reload, the legacy row comes back NOT retired
-    /// (nothing is retired retroactively — it keeps signing), and the
-    /// key queries + signer seat work on the migrated schema.
+    /// G-97 micro-migration: a shared DB created before `Key.retired` gains
+    /// the column on reload, the legacy row comes back NOT retired (nothing is
+    /// retired retroactively — it keeps signing), and the key queries + signer
+    /// seat work on the migrated schema. (Shared-database migration: restored
+    /// on the single shared file.)
     #[tokio::test]
     async fn legacy_tenant_db_gains_key_retired_column_on_reload() {
         // Signing keys are encrypted at rest (H2); the process-wide
@@ -3547,13 +3553,7 @@ mod tests {
         }
 
         // Simulate a pre-G-97 database: drop the column behind toasty's back.
-        let db_path = tmp
-            .path()
-            .join("tenants")
-            .join("legacy")
-            .join("janux.db")
-            .display()
-            .to_string();
+        let db_path = tmp.path().join("janux.db").display().to_string();
         {
             let db = turso::Builder::new_local(&db_path)
                 .build()
@@ -3623,7 +3623,7 @@ mod tests {
             .expect("resend config");
         }
 
-        let report = crate::db::rekey_data_dir(tmp.path(), &new_hex)
+        let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
             .await
             .expect("rekey");
         assert_eq!(report.tenants, 1);
@@ -4006,77 +4006,11 @@ mod tests {
         );
     }
 
-    /// API-key registry micro-migration: a tenant DB created before the
-    /// `api_keys` table lacks it, and toasty's `push_schema` can't add it —
-    /// its atomic batch rolls back on the first existing table. On reload
-    /// `connect_tenant` recreates the table (via `ensure_api_keys_table`), so
-    /// listing / revoking API keys works without a manual `CREATE TABLE`.
-    #[tokio::test]
-    async fn legacy_tenant_db_gains_api_keys_table_on_reload() {
-        // Signing keys are encrypted at rest (H2); the process-wide
-        // encryption key is first-call-wins across test envs.
-        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
-        let tmp = tempfile::tempdir().expect("tempdir");
-
-        // First boot on the current schema; create a user so the tenant is a
-        // real one (its tables exist), then drop the registry table to
-        // simulate a pre-registry DB.
-        {
-            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
-            storage.new_tenant("legacy").await.expect("tenant");
-            storage.add_domain(DOMAIN, "legacy").await.expect("domain");
-            let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
-            tenant.user_create("alice").await.expect("user");
-        }
-
-        // Simulate a pre-registry database: drop the table behind toasty's
-        // back (and its indexes, so the migration must recreate them too).
-        let db_path = tmp
-            .path()
-            .join("tenants")
-            .join("legacy")
-            .join("janux.db")
-            .display()
-            .to_string();
-        {
-            let db = turso::Builder::new_local(&db_path)
-                .build()
-                .await
-                .expect("open legacy db");
-            let conn = db.connect().expect("connect");
-            conn.execute("DROP TABLE api_keys", ())
-                .await
-                .expect("drop table");
-        }
-
-        // Prove the pre-condition: the drop took effect on the journal the
-        // server reads, so without the migration the query below would fail
-        // with "no such table: api_keys".
-        {
-            let driver = toasty_driver_turso::Turso::file(&db_path).concurrent_writes();
-            let mut probe = toasty::Db::builder()
-                .models(toasty::models!(crate::apikey::ApiKey))
-                .build(driver)
-                .await
-                .expect("probe build");
-            let gone = crate::apikey::ApiKey::all().exec(&mut probe).await;
-            assert!(
-                gone.is_err(),
-                "api_keys must be gone before reload, but query returned {gone:?}"
-            );
-        }
-
-        // Reload: `connect_tenant` must recreate the table, so the registry
-        // query works again. The row is gone (the table was dropped), but the
-        // query itself no longer fails with "no such table: api_keys".
-        let storage = crate::db::Storage::init(tmp.path())
-            .await
-            .expect("reload storage");
-        let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
-        let page = tenant
-            .api_keys_page(uuid::Uuid::new_v4(), DOMAIN, 50, 0)
-            .await
-            .expect("api_keys query works after migration");
-        assert!(page.items.is_empty(), "the dropped table comes back empty");
-    }
+    // The old `legacy_tenant_db_gains_api_keys_table_on_reload` test is gone
+    // with the shared-database migration. It exercised `ensure_api_keys_table`
+    // (the bespoke legacy-repair driver for a pre-`api_keys` tenant DB), which
+    // has been removed: a fresh shared DB gets `api_keys` from the single
+    // atomic `push_schema` batch, and there are no deployed per-tenant
+    // databases to repair (runbook D3). API-key listing/revocation are covered
+    // by the `api_key_*` tests above.
 }

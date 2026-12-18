@@ -243,7 +243,8 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn roles_page(&mut self, limit: usize, offset: usize) -> Result<Page<Role>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows = Role::all()
+        // Shared-DB scoping: an unscoped `Role::all()` lists every tenant.
+        let rows = Role::filter(Role::fields().tenant_id().eq(&self.name))
             .order_by(Role::fields().id().asc())
             .limit(fetch)
             .offset(offset)
@@ -326,10 +327,15 @@ impl Tenant {
         self.require_below(caller, &role).await?;
 
         // Policies: DB rows first, then the per-domain cache entries.
+        // Shared-DB scoping: a role id is only unique WITHIN a tenant (the
+        // Role PK is (tenant_id, id)), so filtering policies by `role_id`
+        // alone would also catch (and delete) another tenant's policies that
+        // reference a same-named role. Scope by tenant_id too.
         let policies = crate::policy::Policy::filter(
             crate::policy::Policy::fields()
                 .role_id()
-                .eq(name.to_string()),
+                .eq(name.to_string())
+                .and(crate::policy::Policy::fields().tenant_id().eq(&self.name)),
         )
         .exec(&mut self.database)
         .await?;
@@ -342,10 +348,16 @@ impl Tenant {
 
         // Memberships: tokens minted before the delete keep naming the
         // role until they expire, but the name now resolves to no level,
-        // no policies, and no grant.
-        let memberships = UserRole::filter(UserRole::fields().role_id().eq(name.to_string()))
-            .exec(&mut self.database)
-            .await?;
+        // no policies, and no grant. (tenant_id-scoped for the same reason
+        // as the policies above.)
+        let memberships = UserRole::filter(
+            UserRole::fields()
+                .role_id()
+                .eq(name.to_string())
+                .and(UserRole::fields().tenant_id().eq(&self.name)),
+        )
+        .exec(&mut self.database)
+        .await?;
         for m in &memberships {
             UserRole::delete_by_tenant_id_and_user_id_and_role_id(
                 &mut self.database,

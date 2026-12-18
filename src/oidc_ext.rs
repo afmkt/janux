@@ -878,10 +878,10 @@ pub async fn backchannel_logout_targets(
 /// detached task with 3 in-memory attempts across ~16 seconds — a restart
 /// or an RP outage longer than a few seconds dropped the notification
 /// permanently, and the pre-minted logout token expired after 120 s
-/// anyway. Task rows live in the tenant database and survive both: the
-/// worker RE-MINTS a fresh logout token for every attempt (the 120 s
-/// expiry bounds each try, not the retry window) and backs off
-/// exponentially until `BACKCHANNEL_MAX_ATTEMPTS`.
+/// anyway. Task rows live in the shared database (tagged with `tenant_id`)
+/// and survive both: the worker RE-MINTS a fresh logout token for every
+/// attempt (the 120 s expiry bounds each try, not the retry window) and
+/// backs off exponentially until `BACKCHANNEL_MAX_ATTEMPTS`.
 #[derive(Debug, toasty::Model, Clone)]
 pub struct BackchannelTask {
     #[key]
@@ -969,7 +969,12 @@ pub async fn backchannel_pass(storage: &crate::db::Storage) {
         };
         // Task volume is tiny (one row per RP per logout, deleted on
         // success) — a full scan beats a timestamp-filter dependency.
-        let Ok(tasks) = BackchannelTask::all().exec(&mut tenant.database).await else {
+        // Shared-DB scoping: only THIS tenant's tasks (an unscoped
+        // `BackchannelTask::all()` would deliver every tenant's logout).
+        let Ok(tasks) = BackchannelTask::filter(BackchannelTask::fields().tenant_id().eq(&tenant.name))
+            .exec(&mut tenant.database)
+            .await
+        else {
             continue;
         };
         for task in tasks {

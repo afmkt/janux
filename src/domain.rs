@@ -200,7 +200,9 @@ impl Tenant {
             .map_err(Into::into)
     }
     pub async fn all_domains(&mut self) -> Vec<Domain> {
-        let ret = Domain::all()
+        // Shared-DB scoping: `Domain::all()` would return EVERY tenant's
+        // domains from the one shared database.
+        let ret = Domain::filter(Domain::fields().tenant_id().eq(self.name.clone()))
             .exec(&mut self.database)
             .await
             .unwrap_or_default();
@@ -212,7 +214,7 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn domains_page(&mut self, limit: usize, offset: usize) -> Page<Domain> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows: Vec<Domain> = Domain::all()
+        let rows: Vec<Domain> = Domain::filter(Domain::fields().tenant_id().eq(self.name.clone()))
             .order_by(Domain::fields().id().asc())
             .limit(fetch)
             .offset(offset)

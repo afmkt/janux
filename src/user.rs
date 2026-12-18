@@ -391,7 +391,8 @@ impl Tenant {
     #[allow(dead_code)] // data-layer primitive; production paths use the
     // DB-paginated `users_page` (G-144), tests use this.
     pub async fn all_users(&mut self) -> Result<Vec<User>> {
-        User::all()
+        // Shared-DB scoping: an unscoped `User::all()` lists every tenant.
+        User::filter(User::fields().tenant_id().eq(&self.name))
             .exec(&mut self.database)
             .await
             .map_err(Into::into)
@@ -399,7 +400,7 @@ impl Tenant {
     /// Total number of users (G-144: SCIM `totalResults` needs the count
     /// without materializing the table).
     pub async fn users_count(&mut self) -> Result<u64> {
-        User::all()
+        User::filter(User::fields().tenant_id().eq(&self.name))
             .count()
             .exec(&mut self.database)
             .await
@@ -410,7 +411,7 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn users_page(&mut self, limit: usize, offset: usize) -> Result<Page<User>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows = User::all()
+        let rows = User::filter(User::fields().tenant_id().eq(&self.name))
             .order_by(User::fields().id().asc())
             .limit(fetch)
             .offset(offset)
@@ -476,7 +477,10 @@ impl Tenant {
         // G-105: fold to the canonical spelling stored by `mobile_create`.
         let key = crate::otp::canonical_mobile(mobile)
             .ok_or_else(|| anyhow::anyhow!("invalid mobile number"))?;
-        let mobile = OTP::get_by_id(&mut self.database, &key).await?;
+        // Shared-DB scoping: match the full (id, tenant_id) PK — a bare
+        // `get_by_id(mobile)` would resolve the same mobile in another tenant
+        // to that tenant's user.
+        let mobile = OTP::get_by_id_and_tenant_id(&mut self.database, &key, &self.name).await?;
         mobile
             .user()
             .exec(&mut self.database)

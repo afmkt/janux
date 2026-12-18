@@ -79,7 +79,13 @@ impl Tenant {
 
     /// Get all config entries for a given type.
     pub async fn config_list(&mut self, prefix: &str) -> Vec<(String, serde_json::Value)> {
-        match Config::all().exec(&mut self.database).await.ok() {
+        // Shared-DB scoping: an unscoped `Config::all()` returns every
+        // tenant's config rows from the one shared database.
+        match Config::filter(Config::fields().tenant_id().eq(&self.name))
+            .exec(&mut self.database)
+            .await
+            .ok()
+        {
             Some(rows) => rows
                 .into_iter()
                 .filter_map(|r| {

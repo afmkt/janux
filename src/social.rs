@@ -407,7 +407,9 @@ impl SocialProvider {
 
 impl Tenant {
     pub async fn all_providers(&mut self) -> Vec<SocialProvider> {
-        SocialProvider::all()
+        // Shared-DB scoping: an unscoped `SocialProvider::all()` lists every
+        // tenant's providers (and their encrypted secrets).
+        SocialProvider::filter(SocialProvider::fields().tenant_id().eq(&self.name))
             .exec(&mut self.database)
             .await
             .unwrap_or_default()
@@ -418,7 +420,7 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn providers_page(&mut self, limit: usize, offset: usize) -> Page<SocialProvider> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows = SocialProvider::all()
+        let rows = SocialProvider::filter(SocialProvider::fields().tenant_id().eq(&self.name))
             .order_by(SocialProvider::fields().id().asc())
             .limit(fetch)
             .offset(offset)
@@ -577,10 +579,26 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         } else {
-            OAuth2::all()
-                .exec(&mut self.database)
+            // Shared-DB scoping: OAuth2 carries no tenant_id column, so a
+            // tenant's bindings are those whose PROVIDER belongs to it
+            // (SocialProvider.tenant_id). An unscoped `OAuth2::all()` would
+            // return every tenant's social bindings.
+            let provider_ids: Vec<uuid::Uuid> = self
+                .all_providers()
                 .await
-                .map_err(Into::into)
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            if provider_ids.is_empty() {
+                return Ok(vec![]);
+            }
+            OAuth2::filter(toasty::stmt::Expr::in_list(
+                OAuth2::fields().provider_id(),
+                provider_ids,
+            ))
+            .exec(&mut self.database)
+            .await
+            .map_err(Into::into)
         }
     }
 

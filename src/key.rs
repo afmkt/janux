@@ -18,13 +18,20 @@ use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use toasty::*;
 #[derive(Debug, toasty::Model, Clone)]
-#[unique(public, private)]
 pub struct Key {
     #[key]
     pub id: String,
     #[key]
     #[index]
     pub tenant_id: String,
+    /// NOTE: `public`/`private` carry NO unique index (the model used to be
+    /// `#[unique(public, private)]`). They are large `bytea` (PEM key
+    /// material, `private` encrypted at rest), and a btree index over them
+    /// exceeds PostgreSQL's ~2704-byte index-row limit — so the constraint is
+    /// unbuildable on postgres. It was also never load-bearing: keys are
+    /// looked up by the `(id, tenant_id)` PK / `domain_id` / `tenant_id` (never
+    /// by key material), they are randomly generated so identical pairs cannot
+    /// occur, and the PK already guarantees row uniqueness.
     pub public: Vec<u8>,
     pub private: Vec<u8>,
     #[index]
@@ -124,13 +131,18 @@ impl Tenant {
     }
 
     pub async fn key(&mut self, name: &str) -> Result<Key> {
-        Key::get_by_id(&mut self.database, name)
+        // Shared-DB scoping: `Key.id` is an arbitrary NAME (two tenants may
+        // both seed a key called "jwt") and the PK is (id, tenant_id), so a
+        // bare `get_by_id(name)` is tenant-blind and could load ANOTHER
+        // tenant's key material onto the signing path. Match the full PK.
+        Key::get_by_id_and_tenant_id(&mut self.database, name, &self.name)
             .await
             .map_err(Into::into)
     }
 
     pub async fn all_keys(&mut self) -> Result<Vec<Key>> {
-        Key::all()
+        // Shared-DB scoping: key material must never cross tenants.
+        Key::filter(Key::fields().tenant_id().eq(self.name.clone()))
             .exec(&mut self.database)
             .await
             .map_err(Into::into)
@@ -141,7 +153,7 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn keys_page(&mut self, limit: usize, offset: usize) -> Result<Page<Key>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows = Key::all()
+        let rows = Key::filter(Key::fields().tenant_id().eq(self.name.clone()))
             .order_by(Key::fields().id().asc())
             .limit(fetch)
             .offset(offset)
@@ -198,11 +210,17 @@ impl Tenant {
                 k.domain_id
             ));
         }
-        Key::update_by_id(name)
-            .retired(true)
-            .exec(&mut self.database)
-            .await
-            .map_err(Into::<anyhow::Error>::into)?;
+        // Scoped by the full PK (id, tenant_id): `update_by_id(name)` alone
+        // would retire every tenant's key of that name in the shared DB.
+        toasty::update!(Key::filter(
+            Key::fields()
+                .id()
+                .eq(name)
+                .and(Key::fields().tenant_id().eq(&self.name))
+        ) { retired: true })
+        .exec(&mut self.database)
+        .await
+        .map_err(Into::<anyhow::Error>::into)?;
         // Re-seat the in-memory signer if it was the retired key. The
         // guard above guarantees a signable sibling exists. (Compute the
         // flag before inserting: a DashMap `Ref` held across `insert` on
@@ -234,8 +252,18 @@ impl Tenant {
             ));
         }
 
-        // Remove from persistent storage
-        if let Err(e) = Key::delete_by_id(&mut self.database, name).await {
+        // Remove from persistent storage — scoped by the full PK
+        // (id, tenant_id) so a same-named key of another tenant is untouched.
+        if let Err(e) = Key::filter(
+            Key::fields()
+                .id()
+                .eq(name)
+                .and(Key::fields().tenant_id().eq(&self.name)),
+        )
+        .delete()
+        .exec(&mut self.database)
+        .await
+        {
             return Err(anyhow::anyhow!(
                 "failed to delete key '{}' from DB: {}",
                 name,

@@ -300,6 +300,19 @@ where
 #[derive(Debug, Deserialize, Clone)]
 pub struct JanuxConfig {
     pub data_dir: String,
+    /// Optional database connection URL. janux runs against ONE database:
+    /// every table — tenant data and the `invalid_jwts` revocation table —
+    /// lives in a single instance. When unset, that instance is a local turso
+    /// file `<data_dir>/janux.db`. When set, the database lives at this URL
+    /// instead — the scheme selects the driver via toasty's native dispatch
+    /// (`turso:`, `postgresql://`/`postgres://`, …; the matching `toasty`
+    /// feature must be enabled — `turso` and `postgresql` are).
+    ///
+    /// Example: `database_url = "postgresql://user:pass@host:5432/janux"`
+    ///
+    /// NOTE: the URL may contain credentials — keep the config file private.
+    #[serde(default)]
+    pub database_url: Option<String>,
     pub bind: BindConfig,
     pub seed: Option<Vec<TenantDTO>>,
     #[serde(default)]

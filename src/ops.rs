@@ -76,7 +76,7 @@ pub async fn live() -> Json<HealthyResponse> {
 }
 
 /// Readiness probe: the server state is injected and the data
-/// directory backing the tenant databases is still present.
+/// directory backing the shared tenant database is still present.
 ///
 /// Deliberately takes NO tenant guard (README §6): probes must not
 /// serialize behind in-flight tenant requests, so this checks the

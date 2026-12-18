@@ -164,7 +164,13 @@ async fn main() {
     // material (never the encryption key), so run it before the encryption-key
     // requirement and before seeding the storage.
     if let Some(Commands::Jwks { domain }) = &cli.command {
-        match db::export_jwks(Path::new(&server_config.data_dir), domain.as_deref()).await {
+        match db::export_jwks(
+            Path::new(&server_config.data_dir),
+            domain.as_deref(),
+            server_config.database_url.as_deref(),
+        )
+        .await
+        {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("JWKS export failed: {e:#}");
@@ -200,7 +206,13 @@ async fn main() {
     // side) and BEFORE the server boots — it re-encrypts every at-rest
     // secret under the new key and exits.
     if let Some(Commands::Rekey { new_key }) = &cli.command {
-        match db::rekey_data_dir(Path::new(&server_config.data_dir), new_key).await {
+        match db::rekey_data_dir(
+            Path::new(&server_config.data_dir),
+            new_key,
+            server_config.database_url.as_deref(),
+        )
+        .await
+        {
             Ok(report) => {
                 println!(
                     "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s), {} config secret(s); {} legacy plaintext row(s) upgraded.",
@@ -246,6 +258,7 @@ async fn main() {
             Path::new(&server_config.data_dir),
             *secrets,
             domain.as_deref(),
+            server_config.database_url.as_deref(),
         )
         .await;
         let report = match report {
@@ -283,9 +296,12 @@ async fn main() {
         return;
     }
 
-    let mut db = db::Storage::init(Path::new(&server_config.data_dir))
-        .await
-        .unwrap();
+    let mut db = db::Storage::init_with_database(
+        Path::new(&server_config.data_dir),
+        server_config.database_url.as_deref(),
+    )
+    .await
+    .unwrap();
     db = db
         .seed(&server_config)
         .await

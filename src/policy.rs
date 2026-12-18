@@ -372,7 +372,9 @@ impl Tenant {
     /// candidate policies with at most two hash-map probes and no DB query.
     /// Called once when a tenant is first loaded.
     pub async fn all_policy_entries(&mut self) -> Result<PolicyCache> {
-        let policies = Policy::all()
+        // Shared-DB scoping: an unscoped `Policy::all()` would load every
+        // tenant's policies into THIS tenant's cache.
+        let policies = Policy::filter(Policy::fields().tenant_id().eq(self.name.clone()))
             .exec(&mut self.database)
             .await
             .map_err(Into::<anyhow::Error>::into)?;
@@ -392,7 +394,7 @@ impl Tenant {
     /// fetched and folded into `next_offset` internally.
     pub async fn policies_page(&mut self, limit: usize, offset: usize) -> Result<Page<Policy>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let rows = Policy::all()
+        let rows = Policy::filter(Policy::fields().tenant_id().eq(self.name.clone()))
             .order_by(Policy::fields().id().asc())
             .limit(fetch)
             .offset(offset)

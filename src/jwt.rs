@@ -222,11 +222,13 @@ pub struct InvalidJwt {
     cache: LazyLock<EphemCache<String, jiff::Timestamp>>,
 }
 
-/// The single process-wide revocation store. There is exactly one `jwt.db`
-/// per data dir, so the store is a module-level singleton (same pattern as
-/// the OIDC_* caches): every writer (/revoke, refresh rotation, logout) and
-/// every revocation check (userinfo, the API middleware) must see the SAME
-/// instance, or revocations silently don't propagate between them.
+/// The single process-wide revocation store. The `invalid_jwts` table lives
+/// in the ONE shared database (alongside every other table) and the store
+/// shares that database's handle, so there is exactly one instance — a
+/// module-level singleton (same pattern as the OIDC_* caches): every writer
+/// (/revoke, refresh rotation, logout) and every revocation check (userinfo,
+/// the API middleware) must see the SAME instance, or revocations silently
+/// don't propagate between them.
 static INVALID_JWT: tokio::sync::OnceCell<InvalidJwt> = tokio::sync::OnceCell::const_new();
 
 /// Under `#[cfg(test)]` the revocation store's toasty connection task is
@@ -252,29 +254,63 @@ fn test_store_runtime() -> &'static tokio::runtime::Runtime {
 }
 
 impl InvalidJwt {
-    /// Initialize the process-wide revocation store backed by `<dir>/jwt.db`.
-    /// The first call wins; later calls (e.g. `Storage::init` re-running
-    /// during seed) reuse the existing store.
+    /// Initialize the process-wide revocation store, SHARING an already-open
+    /// database handle.
+    ///
+    /// `invalid_jwts` is a normal table in the ONE shared database — the
+    /// tenant DB's `push_schema` (`models!(crate::*)` includes `InvalidJWT`)
+    /// creates it alongside every other table — so the revocation store opens
+    /// no database of its own. It borrows a handle to the shared DB and
+    /// hydrates the in-memory cache. The first call wins.
+    ///
+    /// Concurrency: `toasty::Db` is a cheap `Arc`-backed handle to a connection
+    /// pool; every query (here and in every method below) clones the handle and
+    /// checks a connection out of the shared pool for the duration of the call.
+    /// That is the same pattern the tenant DB already uses, so readers and
+    /// writers on different threads share the one pool safely.
+    ///
+    /// This is the production path: `Storage::init_with_database` opens the one
+    /// database and hands its handle here, so tenant data and revocations live
+    /// in a single instance/file and share a single pool.
+    pub async fn init_global_with_db(db: toasty::Db) -> Result<()> {
+        INVALID_JWT
+            .get_or_try_init(|| async { InvalidJwt::build(db).await })
+            .await
+            .map(|_| ())
+    }
+
+    /// Standalone / test initialization: opens the shared `janux.db` under
+    /// `dir` as the store's handle and shares it.
+    ///
+    /// Production uses [`init_global_with_db`] to reuse `Storage`'s handle;
+    /// this exists for tests that bind the process-wide singleton on the
+    /// process-lifetime runtime before any `Storage` exists (G-127). The first
+    /// call wins.
+    #[allow(dead_code)] // test/standalone path; the server uses init_global_with_db
     pub async fn init_global(dir: &Path) -> Result<()> {
+        let dir = dir.to_path_buf();
         INVALID_JWT
             .get_or_try_init(|| async {
                 #[cfg(test)]
                 {
-                    // Spawn the build on the process-lifetime runtime so the
-                    // toasty connection it forks outlives every per-test runtime
-                    // (G-127); we await the join on the caller's runtime, so no
-                    // `block_on` (it would hit tokio's enter-a-runtime guard when
-                    // a task already owns a runtime).
-                    let dir = dir.to_path_buf();
+                    // Spawn on the process-lifetime runtime so the toasty
+                    // connections the open + cache hydration fork outlive every
+                    // per-test runtime (G-127); we await the join on the
+                    // caller's runtime, so no `block_on` (it would hit tokio's
+                    // enter-a-runtime guard when a task already owns a runtime).
                     test_store_runtime()
-                        .spawn(async move { InvalidJwt::create(&dir).await })
+                        .spawn(async move {
+                            let db = InvalidJwt::open(&dir).await?;
+                            InvalidJwt::build(db).await
+                        })
                         .await
                         .map_err(|e| anyhow::anyhow!("revocation store init: {e}"))?
                         .map_err(|e| anyhow::anyhow!("revocation store init: {e}"))
                 }
                 #[cfg(not(test))]
                 {
-                    InvalidJwt::create(dir).await
+                    let db = InvalidJwt::open(&dir).await?;
+                    InvalidJwt::build(db).await
                 }
             })
             .await
@@ -297,28 +333,27 @@ impl InvalidJwt {
         INVALID_JWT.get()
     }
 
-    async fn connect(dir: &Path) -> toasty::Result<toasty::Db> {
-        let path: PathBuf = PathBuf::from(dir).join("jwt.db");
-        let driver = toasty_driver_turso::Turso::file(path).concurrent_writes();
-        let db = toasty::Db::builder()
-            .models(toasty::models!(crate::jwt::InvalidJWT))
-            .build(driver)
-            .await
-            .unwrap();
-        match db.push_schema().await {
-            Ok(_) => Ok(db),
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("table") && msg.contains("already exists") {
-                    Ok(db)
-                } else {
-                    Err(e)
-                }
-            }
-        }
+    /// Open a database handle for the standalone/test revocation store: the
+    /// shared `janux.db` under `dir`. `invalid_jwts` is part of the shared
+    /// schema, so `push_schema` is a no-op when the table is already there.
+    /// Production does NOT use this — `Storage` opens the one database and
+    /// shares its handle via [`init_global_with_db`].
+    async fn open(dir: &Path) -> toasty::Result<toasty::Db> {
+        crate::db::open_toasty_db(
+            toasty::models!(crate::jwt::InvalidJWT),
+            None,
+            &PathBuf::from(dir).join("janux.db"),
+        )
+        .await
     }
-    pub async fn create(dir: &Path) -> Result<Self> {
-        let mut db = InvalidJwt::connect(dir).await?;
+
+    /// Build a store instance on an existing database handle: hydrate the
+    /// in-memory revocation cache from `invalid_jwts`. The handle IS the one
+    /// shared database; every query (here and in the methods below) clones it
+    /// per call and checks a connection out of the shared pool, so concurrent
+    /// access on different threads is safe.
+    async fn build(db: toasty::Db) -> Result<Self> {
+        let mut db = db;
         // TTL and capacity are backstops only: every revocation expires on
         // its own within the 30-day refresh-family window and gc() prunes
         // the rest, so the cache normally tracks exactly the live set.
@@ -338,6 +373,15 @@ impl InvalidJwt {
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
         Ok(InvalidJwt { db, cache })
+    }
+
+    /// Create a standalone store instance backed by `janux.db` under `dir`.
+    /// Test/standalone helper — production shares `Storage`'s handle via
+    /// [`init_global_with_db`].
+    #[allow(dead_code)]
+    pub async fn create(dir: &Path) -> Result<Self> {
+        let db = InvalidJwt::open(dir).await?;
+        InvalidJwt::build(db).await
     }
 
     /// Revocation entries are keyed by the SHA-256 of the identifier rather
@@ -482,9 +526,9 @@ mod tests {
     use super::*;
 
     /// regression: a revocation recorded by ANOTHER instance sharing
-    /// the data dir — present in `jwt.db` but absent from this instance's
-    /// cache — must still reject the token. The read-through finds it. An
-    /// unknown identifier must stay accepted.
+    /// the data dir — present in the shared database but absent from this
+    /// instance's cache — must still reject the token. The read-through finds
+    /// it. An unknown identifier must stay accepted.
     #[tokio::test]
     async fn read_through_finds_revocations_missed_by_the_cache() {
         let tmp = tempfile::tempdir().expect("tempdir");
