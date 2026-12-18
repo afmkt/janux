@@ -67,8 +67,10 @@ address = "0.0.0.0"
 port = 8080
 
 # ── Seed configuration ────────────────────────────────────────────────────────
-# Populates tenant DB records on startup. Idempotent — roles/users/policies are
-# upserted, so the server can reboot against the same file.
+# Populates tenant DB records on startup. Users are upserted; roles, policies,
+# social providers, and oauth2 clients are first-boot-wins — an existing row
+# is left untouched and config drift is logged as a boot warning — so the
+# server can reboot against the same file.
 #
 # Each [[seed]] entry creates (or updates) one tenant: its domains,
 # built-in roles, bootstrap users, RBAC policies, provider config,
@@ -276,7 +278,10 @@ presets = [
 # platform encryption_key; `redirect_uri` must be an absolute http(s) URL whose
 # host is one of this tenant's own domains (the upstream IdP validates it, so it
 # is registered once and pinned here — never derived per request). Seeding is
-# idempotent: rebooting against this file leaves an existing id untouched.
+# first-boot-wins: a provider matching an existing row's (client_id,
+# issuer_url) is left untouched, so editing `id`/`redirect_uri` here AFTER the
+# first boot applies nothing (the boot log warns about the drift) — remove the
+# row in the admin UI and restart, or wipe the volumes, to apply an edit.
 #
 # Uncomment an entry and fill in real credentials to enable it. A provider with
 # placeholder credentials would list a button that fails at login, so none are

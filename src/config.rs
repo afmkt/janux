@@ -625,10 +625,15 @@ pub struct SocialDTO {
     #[serde(default)]
     pub presets: Vec<ProviderPreset>,
     /// Real providers seeded as login options on boot. Each becomes a
-    /// `SocialProvider` row (idempotent — a row with the same seed `id` is
-    /// left untouched), so the login page lists a `Continue with {name}`
-    /// button: the seed `id` is stored as the row's display `name` and is
-    /// what the button (and the OIDC discovery document) advertise.
+    /// `SocialProvider` row (first-boot-wins: the dedup key is the row's
+    /// `(tenant_id, client_id, issuer_url)` UNIQUE constraint, NOT the seed
+    /// `id` — a matching row is left untouched and any drift between it and
+    /// the config is logged as a boot warning), so the login page lists a
+    /// `Continue with {name}` button: the seed `id` is stored as the row's
+    /// display `name` and is what the button (and the OIDC discovery
+    /// document) advertise. Editing an existing entry's `id` or
+    /// `redirect_uri` after first boot therefore changes nothing until the
+    /// row is removed (admin UI or DB) or the volumes are wiped.
     #[serde(default)]
     pub providers: Vec<SocialProviderDTO>,
 }
@@ -651,9 +656,11 @@ impl SocialDTO {
         tenant
             .config_set(SOCIAL_PRESETS, serde_json::json!(&self.presets))
             .await?;
-        // Seed real providers as login options. Idempotent: a row with the same
-        // `id` is left untouched, so rebooting against the same `janux.toml` is
-        // a no-op — mirroring the other seed steps.
+        // Seed real providers as login options. First-boot-wins: a row matching
+        // (tenant_id, client_id, issuer_url) is left untouched, so rebooting
+        // against the same `janux.toml` is a no-op. Unlike the user/policy
+        // steps this does NOT converge config edits into the row —
+        // `provider_seed` logs a warning when the config has drifted instead.
         for p in &self.providers {
             tenant
                 .provider_seed(

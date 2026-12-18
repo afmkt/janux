@@ -36,6 +36,8 @@ additional files on top (later files override earlier; `JANUX__*` env vars overr
 
 The seed shape is pinned by the `seed_toml_bootstraps_builtin_roles` test, so a typo fails at `cargo test` time instead of as a lockout on first boot.
 
+The seed's runtime semantics — which items converge, which are first-boot-wins with a boot-time drift warning, and what editing the config does to rows that already exist — are documented in [`docs/config.md`](docs/config.md).
+
 ---
 
 

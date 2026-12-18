@@ -118,10 +118,18 @@ fn is_nothing_target(v: &TargetResolver) -> bool {
     *v == TargetResolver::Nothing
 }
 impl PolicyDTO {
+    /// Seed one `[[policies]]` row — first-boot-wins, via
+    /// [`Tenant::policy_seed`]: an existing row matching the UNIQUE key
+    /// `(tenant_id, resource, domain_id, role_id, action)` is left untouched
+    /// (with a boot warning when the config's non-key fields drifted), and
+    /// only a brand-new row is created. NOT the blind re-INSERT this used to
+    /// do through `policy_create`: a NULL `action` slipped past the UNIQUE
+    /// index (SQLite treats NULLs as distinct) and DUPLICATED the row on
+    /// every boot, while a non-NULL `action` failed the boot on the
+    /// constraint violation.
     pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
         tenant
-            .policy_create(
-                &crate::role::Caller::Bootstrap,
+            .policy_seed(
                 &self.domain,
                 self.action.clone(),
                 &self.resource,
@@ -132,7 +140,56 @@ impl PolicyDTO {
                 self.allowed,
             )
             .await
-            .map(|_| ())
+    }
+}
+
+/// Diff a seed entry against the existing policy row it matched and log what
+/// the first-boot-wins seed will NOT apply. A reboot against an UNCHANGED
+/// file stays a silent no-op; a config edit that changes a NON-KEY field
+/// (`source`/`target`/`mfa`/`allowed`) is reported instead of vanishing.
+/// The UNIQUE key fields cannot drift here — a changed `resource`/`role`/
+/// `action` is a different row, so the seed creates it and the OLD row
+/// survives; remove it via the admin API if that is not what you want.
+fn warn_policy_seed_drift(
+    existing: &Policy,
+    seed_source: &SourceResolver,
+    seed_target: &TargetResolver,
+    seed_mfa: bool,
+    seed_allowed: bool,
+) {
+    let mut drift: Vec<String> = Vec::new();
+    if existing.source != *seed_source {
+        drift.push(format!(
+            "source {:?} -> {:?} (config)",
+            existing.source, seed_source
+        ));
+    }
+    if existing.target != *seed_target {
+        drift.push(format!(
+            "target {:?} -> {:?} (config)",
+            existing.target, seed_target
+        ));
+    }
+    if existing.mfa != seed_mfa {
+        drift.push(format!("mfa {} -> {} (config)", existing.mfa, seed_mfa));
+    }
+    if existing.allowed != seed_allowed {
+        drift.push(format!(
+            "allowed {} -> {} (config)",
+            existing.allowed, seed_allowed
+        ));
+    }
+    if !drift.is_empty() {
+        tracing::warn!(
+            domain = %existing.domain_id,
+            resource = %existing.resource,
+            role = %existing.role_id,
+            drifted = %drift.join("; "),
+            "policy seed entry matches an existing row but the config has \
+             drifted — first-boot-wins seeding does NOT apply config edits; \
+             remove the row via the admin API (or the DB) and restart, or wipe \
+             the data volume, to apply"
+        );
     }
 }
 /// A policy rule that binds a role, domain, HTTP action, and resource path to
@@ -459,6 +516,69 @@ impl Tenant {
 
         Ok(ret)
     }
+
+    /// Boot-time seeding for one `[[policies]]` row — mirrors
+    /// [`SocialProvider::provider_seed`](crate::social::SocialProvider::provider_seed):
+    /// FIRST-BOOT-WINS on the UNIQUE key
+    /// `(tenant_id, resource, domain_id, role_id, action)`. A matching row is
+    /// left untouched — when the config's non-key fields have drifted,
+    /// [`warn_policy_seed_drift`] logs the difference and the config edit is
+    /// still NOT applied. Only a brand-new row is created, delegating to
+    /// [`policy_create`] (in-memory cache push included). The lookup filters
+    /// the four non-NULL key columns and matches `action` in Rust: a NULL
+    /// `action` never collides in SQLite's UNIQUE index, so a DB-level
+    /// equality match on the full key would miss it — the very hole the old
+    /// blind re-INSERT fell through.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn policy_seed(
+        &mut self,
+        domain: &str,
+        action: Option<HttpMethod>,
+        resource: &str,
+        role_name: &str,
+        source: &SourceResolver,
+        target: &TargetResolver,
+        mfa: bool,
+        allowed: bool,
+    ) -> Result<()> {
+        // policy_create's storage rule: a blank resource matches ANY path and
+        // is stored as the empty string — the lookup must use the same value.
+        let resource_str = if resource.trim().is_empty() {
+            String::new()
+        } else {
+            resource.to_string()
+        };
+        let role = self.role(role_name).await?;
+        let candidates = Policy::filter(
+            Policy::fields()
+                .tenant_id()
+                .eq(self.name.clone())
+                .and(Policy::fields().domain_id().eq(domain))
+                .and(Policy::fields().resource().eq(resource_str))
+                .and(Policy::fields().role_id().eq(&role.id)),
+        )
+        .exec(&mut self.database)
+        .await
+        .unwrap_or_default();
+        if let Some(existing) = candidates.into_iter().find(|p| p.action == action) {
+            warn_policy_seed_drift(&existing, source, target, mfa, allowed);
+            return Ok(());
+        }
+        self.policy_create(
+            &crate::role::Caller::Bootstrap,
+            domain,
+            action,
+            resource,
+            role_name,
+            source,
+            target,
+            mfa,
+            allowed,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Delete the policy matching `(domain, resource, action, role)` from the
     /// database and remove it from the in-memory [`PolicyCache`], keeping the
     /// cache consistent with the DB.

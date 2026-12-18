@@ -412,6 +412,122 @@ mod tests {
             .expect("store init task");
     }
 
+    /// `[[policies]]` seeding is first-boot-wins on the UNIQUE key
+    /// `(tenant_id, resource, domain_id, role_id, action)`: a re-seed against
+    /// the same file must NOT duplicate the row — the old blind re-INSERT did
+    /// exactly that for a NULL `action` (SQLite's UNIQUE index treats NULLs as
+    /// distinct) and hard-failed the boot for a non-NULL `action` (constraint
+    /// violation). Both shapes are pinned here.
+    #[tokio::test]
+    async fn seed_policies_do_not_duplicate_on_reboot() {
+        init_revocation_store().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("pol-reboot")
+            .await
+            .expect("tenant");
+        storage
+            .add_domain("pol-reboot.test", "pol-reboot")
+            .await
+            .expect("domain");
+        let mut tenant = storage.tenant_by_id("pol-reboot").expect("tenant");
+        tenant
+            .role_create(&crate::role::Caller::Bootstrap, "user", 0)
+            .await
+            .expect("role");
+
+        let mut dto = crate::policy::PolicyDTO {
+            domain: "pol-reboot.test".to_string(),
+            resource: "/app".to_string(),
+            action: None,
+            role: "user".to_string(),
+            source: Default::default(),
+            target: Default::default(),
+            mfa: false,
+            allowed: true,
+        };
+        dto.save(&mut tenant).await.expect("seed 1");
+        dto.save(&mut tenant)
+            .await
+            .expect("re-seed with NULL action");
+        // The non-NULL-action shape: the old path failed the boot here.
+        dto.action = Some(crate::db::HttpMethod::GET);
+        dto.resource = "/app2".to_string();
+        dto.save(&mut tenant).await.expect("seed 2");
+        dto.save(&mut tenant)
+            .await
+            .expect("re-seed with non-NULL action");
+
+        let rows = crate::policy::Policy::filter(
+            crate::policy::Policy::fields().tenant_id().eq("pol-reboot"),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .expect("policy query");
+        assert_eq!(
+            rows.len(),
+            2,
+            "each policy must survive reboots exactly once (NULL and non-NULL action)"
+        );
+    }
+
+    /// First-boot-wins for policies: a re-seed whose NON-KEY fields drifted
+    /// (`allowed` here) leaves the stored row untouched — the config edit is
+    /// NOT applied (same contract as social providers / oauth2 clients).
+    #[tokio::test]
+    async fn seed_policy_does_not_apply_config_drift() {
+        init_revocation_store().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("pol-drift")
+            .await
+            .expect("tenant");
+        storage
+            .add_domain("pol-drift.test", "pol-drift")
+            .await
+            .expect("domain");
+        let mut tenant = storage.tenant_by_id("pol-drift").expect("tenant");
+        tenant
+            .role_create(&crate::role::Caller::Bootstrap, "user", 0)
+            .await
+            .expect("role");
+        let dto = crate::policy::PolicyDTO {
+            domain: "pol-drift.test".to_string(),
+            resource: "/app".to_string(),
+            action: None,
+            role: "user".to_string(),
+            source: Default::default(),
+            target: Default::default(),
+            mfa: false,
+            allowed: true,
+        };
+        dto.save(&mut tenant).await.expect("seed");
+        // A later config flips the verdict on the SAME key (domain/resource/
+        // role/action unchanged). First-boot-wins must NOT rewrite the row.
+        let drifted = crate::policy::PolicyDTO {
+            allowed: false,
+            ..dto.clone()
+        };
+        drifted.save(&mut tenant).await.expect("re-seed");
+        let rows = crate::policy::Policy::filter(
+            crate::policy::Policy::fields().tenant_id().eq("pol-drift"),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .expect("policy query");
+        assert_eq!(rows.len(), 1, "the drifted re-seed must not duplicate the row");
+        assert!(
+            rows[0].allowed,
+            "the stored verdict must survive the drifted re-seed"
+        );
+    }
+
     /// regression H8: `bootstrap_tenant` — the path `admin/tenant/create`
     /// walks — must produce an immediately operable tenant: the full
     /// builtin catalog including `scim`, and the first admin user holding
@@ -649,11 +765,11 @@ mod tests {
         );
     }
 
-    /// `[[seed.oauth2_clients]]` mirrors the provider seed: idempotent upsert
-    /// by `client_id` — an existing client (including a deactivated one) is
-    /// left untouched, so admin-side edits win over the file — and the first
-    /// boot provisions the client on the tenant's first seeded domain with the
-    /// admin form's defaults.
+    /// `[[seed.oauth2_clients]]` mirrors the provider seed: first-boot-wins
+    /// by `client_id` (drift is logged at boot, never applied) — an existing
+    /// client (including a deactivated one) is left untouched, so admin-side
+    /// edits win over the file — and the first boot provisions the client on
+    /// the tenant's first seeded domain with the admin form's defaults.
     #[tokio::test]
     async fn seed_oauth2_clients_upserts_idempotently() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
@@ -717,6 +833,18 @@ redirect_uris = ["https://rp.example.com/cb"]
             assert!(
                 !c.verify_secret_with_grace("rotated-secret").unwrap_or(false),
                 "the new file secret must NOT replace the live one"
+            );
+            // Non-secret drift is equally inert: the stored redirect URIs
+            // survive the changed file (the boot log warns about the drift).
+            let uris = tenant
+                .oauth2client_redirect_uris("my-app")
+                .await
+                .expect("redirect uris");
+            let uris: Vec<&str> = uris.iter().map(|u| u.uri.as_str()).collect();
+            assert_eq!(
+                uris,
+                vec!["https://rp.example.com/cb"],
+                "the stored redirect URIs must survive the drifted re-seed"
             );
         }
 

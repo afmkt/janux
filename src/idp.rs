@@ -366,7 +366,11 @@ impl crate::db::Tenant {
     /// an existing client with this id (ACTIVE or deactivated) is left entirely
     /// untouched, so admin-side edits, secret rotations, and deactivations win
     /// over the config file, and a restart never resurrects a deleted client.
-    /// Only a brand-new client is created; the plaintext secret is hashed and
+    /// When the config has DRIFTED from the matched row,
+    /// [`Self::warn_oauth2client_seed_drift`] logs the differing fields — the
+    /// config edit is still NOT applied (`client_secret` is one-way hashed at
+    /// write, so secret drift is undetectable here by design). Only a
+    /// brand-new client is created; the plaintext secret is hashed and
     /// encrypted at rest by the same `oauth2client_create` path the admin UI
     /// uses.
     #[allow(clippy::too_many_arguments)]
@@ -392,6 +396,17 @@ impl crate::db::Tenant {
         if let Ok(existing) = OAuth2Client::get_by_id(&mut self.database, id).await
             && self.domain_belongs_to_tenant(&existing.domain_id).await
         {
+            self.warn_oauth2client_seed_drift(
+                &existing,
+                domain,
+                redirect_uris,
+                grant_types,
+                response_types,
+                auth_method,
+                default_scopes,
+                aud_is_domain,
+            )
+            .await;
             return Ok(());
         }
         self.oauth2client_create(
@@ -406,6 +421,97 @@ impl crate::db::Tenant {
             aud_is_domain,
         )
         .await
+    }
+
+    /// Diff a seed entry against the existing client row it matched and log
+    /// what the first-boot-wins seed will NOT apply — the same contract
+    /// [`SocialProvider::provider_seed`] has: a reboot against an UNCHANGED
+    /// file is a silent no-op, but a config edit that drifted from the live
+    /// row (admin-side edits, rotations, and deactivations all win) is
+    /// reported instead of vanishing. `client_secret` is one-way hashed at
+    /// write, so secret drift is undetectable here and never part of the diff.
+    #[allow(clippy::too_many_arguments)]
+    async fn warn_oauth2client_seed_drift(
+        &mut self,
+        existing: &OAuth2Client,
+        seed_domain: &str,
+        seed_redirect_uris: &[&str],
+        seed_grant_types: &str,
+        seed_response_types: &str,
+        seed_auth_method: &str,
+        seed_scope: &str,
+        seed_aud_is_domain: bool,
+    ) {
+        let mut drift: Vec<String> = Vec::new();
+        if existing.domain_id != seed_domain {
+            drift.push(format!(
+                "domain '{}' -> '{}' (config)",
+                existing.domain_id, seed_domain
+            ));
+        }
+        // Redirect URIs compare as SETS: order and duplicates are not drift.
+        let stored = self
+            .oauth2client_redirect_uris(&existing.id)
+            .await
+            .unwrap_or_default();
+        let mut stored_uris: Vec<&str> = stored.iter().map(|r| r.uri.as_str()).collect();
+        stored_uris.sort_unstable();
+        stored_uris.dedup();
+        let mut seed_uris: Vec<&str> = seed_redirect_uris.to_vec();
+        seed_uris.sort_unstable();
+        seed_uris.dedup();
+        if stored_uris != seed_uris {
+            drift.push(format!(
+                "redirect_uris {:?} -> {:?} (config)",
+                stored_uris, seed_uris
+            ));
+        }
+        // Space-separated lists compare order-insensitively.
+        fn norm(s: &str) -> Vec<&str> {
+            let mut v: Vec<&str> = s.split_whitespace().collect();
+            v.sort_unstable();
+            v
+        }
+        if norm(&existing.grant_types) != norm(seed_grant_types) {
+            drift.push(format!(
+                "grant_types '{}' -> '{}' (config)",
+                existing.grant_types, seed_grant_types
+            ));
+        }
+        if norm(&existing.response_types) != norm(seed_response_types) {
+            drift.push(format!(
+                "response_types '{}' -> '{}' (config)",
+                existing.response_types, seed_response_types
+            ));
+        }
+        if norm(&existing.scope) != norm(seed_scope) {
+            drift.push(format!(
+                "scope '{}' -> '{}' (config)",
+                existing.scope, seed_scope
+            ));
+        }
+        if existing.token_endpoint_auth_method != seed_auth_method {
+            drift.push(format!(
+                "token_endpoint_auth_method '{}' -> '{}' (config)",
+                existing.token_endpoint_auth_method, seed_auth_method
+            ));
+        }
+        if existing.aud_is_domain != seed_aud_is_domain {
+            drift.push(format!(
+                "aud_is_domain {} -> {} (config)",
+                existing.aud_is_domain, seed_aud_is_domain
+            ));
+        }
+        if !drift.is_empty() {
+            tracing::warn!(
+                client_id = %existing.id,
+                drifted = %drift.join("; "),
+                "oauth2 client seed entry matches an existing row but the config \
+                 has drifted — first-boot-wins seeding does NOT apply config \
+                 edits (admin-side edits, rotations, and deactivations win); \
+                 remove the client and restart, or wipe the data volume, to apply"
+            );
+        }
     }
 
     /// Insert-or-reactivate the client row and its per-client `RedirectURI`

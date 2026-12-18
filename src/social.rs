@@ -487,9 +487,15 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    /// Seed one social provider on boot, idempotently: a row with the same
-    /// `id` already present is left untouched, so rebooting against the same
-    /// `janux.toml` is a no-op (mirrors the other seed steps). Delegates to
+    /// Seed one social provider on boot. FIRST-BOOT-WINS: the dedup key is the
+    /// row's UNIQUE `(tenant_id, client_id, issuer_url)` constraint — NOT the
+    /// seed `id`. A matching row is left entirely untouched (the seed never
+    /// updates an existing row's `name`, `redirect_uri`, `scopes`,
+    /// `oauth2_config`, or `client_secret`), so rebooting against the same
+    /// `janux.toml` is a no-op. When the matching row has DRIFTED from the
+    /// config, [`warn_provider_seed_drift`] logs the differing fields — the
+    /// config edit is still NOT applied; to apply one, remove the row (admin
+    /// UI or DB) and restart, or wipe the data volume. New rows delegate to
     /// [`provider_create`], so the same fail-closed `redirect_uri` validation
     /// and at-rest secret encryption apply. `oauth2_config` empty ⇒ an OIDC
     /// provider (discovery via `issuer_url`); non-empty ⇒ an OAuth2-only
@@ -505,15 +511,22 @@ impl Tenant {
         scopes: Vec<String>,
         oauth2_config: String,
     ) -> Result<()> {
-        if SocialProvider::get_by_tenant_id_and_client_id_and_issuer_url(
+        if let Ok(existing) = SocialProvider::get_by_tenant_id_and_client_id_and_issuer_url(
             &mut self.database,
             &self.name,
             client_id,
             issuer_url,
         )
         .await
-        .is_ok()
         {
+            warn_provider_seed_drift(
+                &existing,
+                id,
+                redirect_uri,
+                &scopes,
+                &oauth2_config,
+                client_secret,
+            );
             return Ok(());
         }
         self.provider_create(
@@ -680,6 +693,73 @@ impl Tenant {
         .await
         .map(|_| ())
         .map_err(Into::into)
+    }
+}
+
+/// Diff a seed entry against the existing `SocialProvider` row it matched and
+/// log what the first-boot-wins seed will NOT apply. A reboot against an
+/// UNCHANGED file stays a silent no-op, but a config edit that changes
+/// `name` / `redirect_uri` / `scopes` / `oauth2_config` / `client_secret` of
+/// an already-seeded provider used to vanish without a trace — surfacing only
+/// as the upstream IdP rejecting the STALE stored `redirect_uri` at authorize
+/// time, far from the cause. Secret VALUES never reach the log:
+/// `client_secret` is compared decrypted, but only the fact of a difference is
+/// reported.
+fn warn_provider_seed_drift(
+    existing: &SocialProvider,
+    seed_name: &str,
+    seed_redirect_uri: &str,
+    seed_scopes: &[String],
+    seed_oauth2_config: &str,
+    seed_client_secret: &str,
+) {
+    let mut drift: Vec<String> = Vec::new();
+    if existing.name != seed_name {
+        drift.push(format!(
+            "name '{}' -> '{}' (config)",
+            existing.name, seed_name
+        ));
+    }
+    let stored_redirect = existing.redirect_uri.trim();
+    let seed_redirect = seed_redirect_uri.trim();
+    if stored_redirect != seed_redirect {
+        drift.push(format!(
+            "redirect_uri '{}' -> '{}' (config)",
+            stored_redirect, seed_redirect
+        ));
+    }
+    // Order-insensitive: reordering the scope list in the file is not drift.
+    let mut stored_scopes = existing.scopes.clone();
+    stored_scopes.sort();
+    let mut seed_scopes_sorted = seed_scopes.to_vec();
+    seed_scopes_sorted.sort();
+    if stored_scopes != seed_scopes_sorted {
+        drift.push(format!(
+            "scopes {:?} -> {:?} (config)",
+            stored_scopes, seed_scopes_sorted
+        ));
+    }
+    if existing.oauth2_config.trim() != seed_oauth2_config.trim() {
+        drift.push("oauth2_config differs (config)".to_string());
+    }
+    match decrypt_secret(&existing.client_secret) {
+        Ok(stored) if stored != seed_client_secret => {
+            drift.push("client_secret differs (config value ignored)".to_string());
+        }
+        Ok(_) => {}
+        Err(_) => {
+            drift.push("client_secret could not be decrypted for comparison".to_string());
+        }
+    }
+    if !drift.is_empty() {
+        tracing::warn!(
+            provider = %existing.name,
+            tenant = %existing.tenant_id,
+            drifted = %drift.join("; "),
+            "social provider seed entry matches an existing row but the config has \
+             drifted — first-boot-wins seeding does NOT apply config edits; remove \
+             the row (admin UI or DB) and restart, or wipe the data volume, to apply"
+        );
     }
 }
 
@@ -3129,6 +3209,72 @@ mod tests {
         let providers = tenant.all_providers().await;
         assert_eq!(providers.len(), 1, "the re-seed must not duplicate the row");
         assert_eq!(providers[0].name, "google");
+    }
+
+    /// First-boot-wins, pinned: a re-seed that matches the existing row by
+    /// (tenant_id, client_id, issuer_url) but carries DIFFERENT `id` /
+    /// `redirect_uri` must leave the stored row untouched — the config edit is
+    /// not applied (`provider_seed` warns instead). This is the drift trap:
+    /// the login button label and the callback sent to the IdP keep the
+    /// FIRST-seeded values until the row is removed or the volume wiped.
+    #[tokio::test]
+    async fn provider_seed_does_not_apply_config_drift_to_existing_row() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("seed-drift")
+            .await
+            .expect("tenant");
+        storage
+            .add_domain("seed-drift.test", "seed-drift")
+            .await
+            .expect("domain");
+        let mut tenant = storage.tenant_by_id("seed-drift").expect("tenant");
+        let cb = "https://seed-drift.test/api/v1/auth/social/gh/verify";
+        tenant
+            .provider_seed(
+                "gh",
+                "cid",
+                "csecret",
+                "https://github.com",
+                cb,
+                vec!["user:email".to_string()],
+                "".to_string(),
+            )
+            .await
+            .expect("seed");
+        // A later config edits the SAME provider (same client_id + issuer_url):
+        // renamed id, new callback. First-boot-wins must NOT rewrite the row.
+        tenant
+            .provider_seed(
+                "gh-renamed",
+                "cid",
+                "csecret",
+                "https://github.com",
+                "https://seed-drift.test/api/v1/auth/social/gh-renamed/verify",
+                vec!["user:email".to_string()],
+                "".to_string(),
+            )
+            .await
+            .expect("re-seed");
+        let providers = tenant.all_providers().await;
+        assert_eq!(
+            providers.len(),
+            1,
+            "the drifted re-seed must not duplicate the row"
+        );
+        assert_eq!(
+            providers[0].name, "gh",
+            "the stored name must survive the drifted re-seed"
+        );
+        assert_eq!(
+            providers[0].redirect_uri, cb,
+            "the stored redirect_uri must survive the drifted re-seed"
+        );
     }
 
     /// End-to-end: the `request` handler must hand the provider's REGISTERED
