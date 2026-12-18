@@ -215,12 +215,11 @@ async fn main() {
         {
             Ok(report) => {
                 println!(
-                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s), {} config secret(s); {} legacy plaintext row(s) upgraded.",
+                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s); {} legacy plaintext row(s) upgraded.",
                     report.tenants,
                     report.signing_keys,
                     report.provider_secrets,
                     report.totp_secrets,
-                    report.config_secrets,
                     report.legacy_upgraded
                 );
                 println!(
@@ -254,11 +253,16 @@ async fn main() {
             eprintln!("--secrets requires --yes (decrypting and printing secrets is not silent)");
             std::process::exit(2);
         }
+        // Mail/SMS config is file-based: the dump reports what this
+        // janux.toml's seed entries declare — janux.toml is the source of
+        // truth for it, never a database row.
+        let seed: &[crate::seed::TenantDTO] = server_config.seed.as_deref().unwrap_or(&[]);
         let report = dump::dump_data_dir(
             Path::new(&server_config.data_dir),
             *secrets,
             domain.as_deref(),
             server_config.database_url.as_deref(),
+            seed,
         )
         .await;
         let report = match report {
@@ -310,6 +314,7 @@ async fn main() {
         db,
         server_config.trust_forwarded_headers,
         server_config.forward_auth_redirect,
+        &server_config,
     )
     .await
     .expect("Can not create server state");

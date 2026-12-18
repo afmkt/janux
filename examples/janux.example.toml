@@ -67,10 +67,11 @@ address = "0.0.0.0"
 port = 8080
 
 # ── Seed configuration ────────────────────────────────────────────────────────
-# Populates tenant DB records on startup. Users are upserted; roles, policies,
-# social providers, and oauth2 clients are first-boot-wins — an existing row
-# is left untouched and config drift is logged as a boot warning — so the
-# server can reboot against the same file.
+# Populates tenant DB records on startup. Every seeded item follows the
+# `on_conflict` flag below: "warning" (default) creates missing rows and
+# leaves existing ones untouched (config drift is logged at boot); "update"
+# overwrites existing rows from the file — so the server can reboot against
+# the same file either way.
 #
 # Each [[seed]] entry creates (or updates) one tenant: its domains,
 # built-in roles, bootstrap users, RBAC policies, provider config,
@@ -143,6 +144,21 @@ domains = [{ id = "localhost", pages_dir = "/app/pages-override", cors = [] }, {
 # Pre-built roles. Created before users and policies so that
 # policy_create can resolve them.
 roles = ["root", "admin", "scim", "user", "guest"]
+
+# ON CONFLICT policy for SEED DATA — the rows janux writes into its own
+# tables from janux.toml (users, domains, policies, social providers,
+# oauth2 clients). One contract:
+#   "warning" (default): missing rows are created; an existing row is NEVER
+#     touched — config drift is logged at boot as a WARN naming the fields.
+#   "update": the file is authoritative — existing rows are overwritten from
+#     the config on every boot, and a deactivated oauth2 client is
+#     resurrected from it.
+# Seeding never deletes anything, and fields the config does not declare are
+# never touched. Everything else here is NOT seeded and has no conflict:
+# mail/SMS backends, picker presets, per-domain session settings and
+# pages_dir are file-based configuration — read at boot, never stored
+# (edit this file, restart). See docs/config.md.
+# on_conflict = "update"
 
 # Bootstrap accounts (optional — a seed entry needs only `name` + `domains`;
 # omitting `users`/`policies` simply seeds none). `email` (optional) vouches
@@ -277,11 +293,11 @@ presets = [
 # `id` is the button label. `client_secret` is encrypted at rest with the
 # platform encryption_key; `redirect_uri` must be an absolute http(s) URL whose
 # host is one of this tenant's own domains (the upstream IdP validates it, so it
-# is registered once and pinned here — never derived per request). Seeding is
-# first-boot-wins: a provider matching an existing row's (client_id,
-# issuer_url) is left untouched, so editing `id`/`redirect_uri` here AFTER the
-# first boot applies nothing (the boot log warns about the drift) — remove the
-# row in the admin UI and restart, or wipe the volumes, to apply an edit.
+# is registered once and pinned here — never derived per request). A re-seed
+# follows `on_conflict`: a provider matching an existing row's (client_id,
+# issuer_url) is left untouched under the default "warning" (the boot log warns
+# about the drift); "update" overwrites its mutable fields from here. Removing
+# a provider is an admin-UI action — seeding never deletes.
 #
 # Uncomment an entry and fill in real credentials to enable it. A provider with
 # placeholder credentials would list a button that fails at login, so none are

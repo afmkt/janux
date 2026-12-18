@@ -2,8 +2,8 @@
 //!
 //! - **Dynamic Client Registration** — RFC 7591 `POST /register` and the
 //!   RFC 7592 §4 read operation `GET /register/{client_id}`. Gated by a
-//!   per-tenant switch (`oidc.dcr` in the tenant config store); default
-//!   off because open registration lets anyone mint client rows.
+//!   per-tenant switch (the `dcr_enabled` column on the tenant record);
+//!   default off because open registration lets anyone mint client rows.
 //! - **RP-Initiated Logout 1.0** — `GET|POST /end_session`.
 //! - **Back-Channel Logout 1.0** — logout-token fan-out triggered from
 //!   `/end_session` and the first-party `auth/logout`.
@@ -1225,9 +1225,7 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
     // can remove it from the jar, so RP-initiated logout expires it on
     // both response paths (harmless when no cookie was ever set).
     // #1: reuse the tenant's cookie Domain so the clear matches the jar.
-    let scope = crate::config::SessionDTO::load(&mut tenant, &domain)
-        .await
-        .cookie_scope;
+    let scope = state.session_config(&domain).cookie_scope;
     crate::verify::set_session_cookie(res, None, scope.as_deref());
 
     // G-166: RP-initiated logout is a session mutation — record who was
@@ -1901,7 +1899,7 @@ mod tests {
             let mut tenant = storage.tenant_by_id("ext-tenant").expect("tenant");
             tenant.key_create(HTTP_DOMAIN, "key1").await.expect("key");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)

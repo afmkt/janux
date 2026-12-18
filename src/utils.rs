@@ -1426,9 +1426,14 @@ mod tests {
                 .router
                 .insert((*d).to_string(), "test-tenant".to_string());
         }
-        ServerState::create_with(storage, trust_forwarded_headers, false)
-            .await
-            .expect("server state")
+        ServerState::create_with(
+            storage,
+            trust_forwarded_headers,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state")
     }
 
     fn req_with(

@@ -39,10 +39,10 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::config::{OTPDTO, ResendDTO};
 use crate::db::{HttpMethod, Storage};
 use crate::idp::OAuth2Client;
 use crate::policy::{Policy, SourceResolver, TargetResolver};
+use crate::seed::TenantDTO;
 use crate::user::User;
 
 #[allow(unused_imports)]
@@ -398,6 +398,7 @@ pub async fn dump_data_dir(
     secrets: bool,
     domain: Option<&str>,
     database_url: Option<&str>,
+    seed: &[TenantDTO],
 ) -> Result<DumpReport> {
     // The --secrets path decrypts AES-encrypted fields. The caller
     // (main.rs) has already installed the process-wide key from the
@@ -442,9 +443,13 @@ pub async fn dump_data_dir(
         }
 
         // ── Tenant-level config ──
+        // Mail/SMS config is FILE-BASED: the dump reports what the source
+        // janux.toml's seed entry declares for this tenant, never a database
+        // row. Every other section is tenant DATA and comes from the store.
+        let seed_entry = seed.iter().find(|t| t.tenant_name() == id.as_str());
         report
             .tenant_configs
-            .push(build_tenant_config(&mut tenant, &id, secrets).await?);
+            .push(build_tenant_config(&mut tenant, &id, secrets, seed_entry).await?);
     }
 
     report.account_warnings = AccountWarnings {
@@ -475,15 +480,19 @@ pub fn to_toml(report: &DumpReport) -> Result<String> {
 /// Build a per-tenant `TenantConfig`. Every tenant-level loader runs
 /// here: mail/SMS/social providers/signing keys/domains/OAuth2 clients
 /// and the RBAC policy graph. Decryption-bearing fields are gated on --secrets.
+/// Mail/SMS come from the source janux.toml's seed entry (file-based
+/// configuration — janux.toml is the single source of truth for them);
+/// everything else is tenant DATA read from the store.
 async fn build_tenant_config(
     tenant: &mut crate::db::Tenant,
     id: &str,
     secrets: bool,
+    seed_entry: Option<&TenantDTO>,
 ) -> Result<TenantConfig> {
     Ok(TenantConfig {
         name: id.to_string(),
-        mail: load_mail(tenant, secrets).await,
-        sms: load_sms(tenant, secrets).await,
+        mail: mail_from_seed(seed_entry, secrets),
+        sms: sms_from_seed(seed_entry, secrets),
         social_providers: load_social_providers(tenant, secrets).await?,
         signing_keys: load_signing_keys(tenant, secrets).await?,
         domains: load_domains(tenant).await,
@@ -494,53 +503,54 @@ async fn build_tenant_config(
 
 // ─── Tenant-level loaders ─────────────────────────────────────────────────
 
-/// Load the tenant's mail config, if any. Reports the *first configured*
-/// backend in the same priority order `build_mailer` uses
+/// The tenant's mail config from the seed file, if any. Reports the *first
+/// configured* backend in the same priority order `build_mailer` uses
 /// (resend → zonemail → smtp); only that backend's transport fields are
 /// populated.
-async fn load_mail(tenant: &mut crate::db::Tenant, secrets: bool) -> Option<MailEntry> {
-    if let Some(dto) = ResendDTO::load(tenant).await {
+fn mail_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<MailEntry> {
+    let cfg = dto?.mail_config()?;
+    if let Some(d) = &cfg.resend {
         return Some(MailEntry {
             backend: "resend".to_string(),
-            from: dto.from,
-            resend_key: Some(redacted_or(dto.resend_key, secrets)),
-            template: dto.template,
-            verify_url: dto.verify_url,
-            base_url: dto.base_url,
+            from: d.from.clone(),
+            resend_key: Some(redacted_or(d.resend_key.clone(), secrets)),
+            template: d.template.clone(),
+            verify_url: d.verify_url.clone(),
+            base_url: d.base_url.clone(),
             api_token: None,
             smtp: None,
             status: Class::Portable,
         });
     }
-    if let Some(dto) = crate::config::ZonemailDTO::load(tenant).await {
+    if let Some(d) = &cfg.zonemail {
         return Some(MailEntry {
             backend: "zonemail".to_string(),
-            from: dto.from,
+            from: d.from.clone(),
             resend_key: None,
-            template: dto.template,
-            verify_url: dto.verify_url,
-            base_url: Some(dto.base_url),
-            api_token: dto.api_token.map(|t| redacted_or(t, secrets)),
+            template: d.template.clone(),
+            verify_url: d.verify_url.clone(),
+            base_url: Some(d.base_url.clone()),
+            api_token: d.api_token.clone().map(|t| redacted_or(t, secrets)),
             smtp: None,
             status: Class::Portable,
         });
     }
-    if let Some(dto) = crate::config::SmtpRelayDTO::load(tenant).await {
+    if let Some(d) = &cfg.smtp {
         return Some(MailEntry {
             backend: "smtp".to_string(),
-            from: dto.from,
+            from: d.from.clone(),
             resend_key: None,
-            template: dto.template,
-            verify_url: dto.verify_url,
+            template: d.template.clone(),
+            verify_url: d.verify_url.clone(),
             base_url: None,
             api_token: None,
             smtp: Some(SmtpMailEntry {
-                host: dto.host,
-                port: dto.port,
-                user: dto.user,
-                password: dto.password.map(|p| redacted_or(p, secrets)),
-                tls: dto.tls.to_string(),
-                insecure: dto.insecure,
+                host: d.host.clone(),
+                port: d.port,
+                user: d.user.clone(),
+                password: d.password.clone().map(|p| redacted_or(p, secrets)),
+                tls: d.tls.to_string(),
+                insecure: d.insecure,
             }),
             status: Class::Portable,
         });
@@ -548,16 +558,16 @@ async fn load_mail(tenant: &mut crate::db::Tenant, secrets: bool) -> Option<Mail
     None
 }
 
-/// Load the tenant's SMS (OTP) config, if any.
-async fn load_sms(tenant: &mut crate::db::Tenant, secrets: bool) -> Option<SmsEntry> {
-    let dto = OTPDTO::load(tenant).await?;
+/// The tenant's SMS (OTP) config from the seed file, if any.
+fn sms_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<SmsEntry> {
+    let d = dto?.sms_config()?;
     Some(SmsEntry {
-        api_key: redacted_or(dto.api_key, secrets),
-        api_secret: redacted_or(dto.api_secret, secrets),
-        template_code: dto.template_code,
-        sign_name: dto.sign_name,
-        region_id: dto.region_id,
-        endpoint: dto.endpoint,
+        api_key: redacted_or(d.api_key.clone(), secrets),
+        api_secret: redacted_or(d.api_secret.clone(), secrets),
+        template_code: d.template_code.clone(),
+        sign_name: d.sign_name.clone(),
+        region_id: d.region_id.clone(),
+        endpoint: d.endpoint.clone(),
         status: Class::Portable,
     })
 }
@@ -1109,7 +1119,7 @@ mod tests {
 
         // No --secrets: the user entry must carry name/mobile/email
         // even though no decryption happened.
-        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
         let alice = report
             .user_entries
             .iter()
@@ -1176,7 +1186,7 @@ mod tests {
         }
 
         // No --secrets: factor present, secret redacted.
-        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
         let alice = report
             .user_entries
             .iter()
@@ -1196,7 +1206,7 @@ mod tests {
         // can decide.
         assert_eq!(alice.liveness, Liveness::NoFactor);
         // With --secrets the plaintext base32 secret travels.
-        let report_s = dump_data_dir(tmp.path(), true, None, None)
+        let report_s = dump_data_dir(tmp.path(), true, None, None, &[])
             .await
             .expect("dump w/ secrets");
         let alice_s = report_s
@@ -1251,7 +1261,7 @@ mod tests {
         // No --secrets: Argon2id hash travels (verifier material,
         // not a decrypted secret). The redirect URIs resolve
         // per-client too.
-        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
         let tc = report
             .tenant_configs
             .iter()
@@ -1276,7 +1286,7 @@ mod tests {
         assert_eq!(c.redirect_uris, vec!["https://client.example.com/cb"]);
 
         // With --secrets: same shape, manifest flags secrets_emit.
-        let report_s = dump_data_dir(tmp.path(), true, None, None).await.expect("dump");
+        let report_s = dump_data_dir(tmp.path(), true, None, None, &[]).await.expect("dump");
         let tc_s = report_s
             .tenant_configs
             .iter()
@@ -1348,7 +1358,7 @@ mod tests {
         }
 
         // The policy must appear on the tenant config.
-        let report = dump_data_dir(tmp.path(), false, None, None).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
         let tc = report
             .tenant_configs
             .iter()

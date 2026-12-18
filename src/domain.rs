@@ -1,3 +1,4 @@
+use crate::config::OnConflict;
 use crate::db::Tenant;
 use crate::idp::OAuth2Client;
 use crate::key::Key;
@@ -20,35 +21,64 @@ pub struct DomainDTO {
     pub cert: Option<String>,
     pub key: Option<String>,
     /// Filesystem root of the per-domain frontend page overrides (scaffold
-    /// dumped by `janux dump-frontend`). Config-file-only by design — see
-    /// `crate::pages`. Stored in the tenant Config store (`pages.<domain>`,
-    /// the migration-free extension point) rather than as a Domain column.
+    /// dumped by `janux dump-frontend`). NOT seeded: janux reads it from this
+    /// config file at boot and serves overrides straight from disk — the
+    /// directory is never stored in the database (see `crate::pages`).
     pub pages_dir: Option<String>,
     /// Tenant-scoped redirect target for an UNAUTHENTICATED forward-auth
     /// probe (the `JanuxConfig::forward_auth_redirect` 303). An absolute
     /// origin, e.g. `https://auth.example.com`; janux appends `/login`.
-    /// Per-domain, config-file-only (see `crate::config::SessionDTO`).
+    /// File-based: read from janux.toml at boot into the `ServerState`
+    /// session map — never stored, `on_conflict` does not apply.
     #[serde(default)]
     pub redirect_url: Option<String>,
     /// The registrable domain to scope this domain's session cookie to
     /// (sub-domain SSO). When set the session cookie carries
     /// `Domain=<cookie_scope>`, sharing one login across the sibling
-    /// domains janux serves under it. Per-domain, config-file-only.
+    /// domains janux serves under it. File-based: read from janux.toml at
+    /// boot (validated fail-closed) — never stored.
     #[serde(default)]
     pub cookie_scope: Option<String>,
 }
 impl DomainDTO {
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        if tenant.domain(&self.id).await.is_ok() {
-            tenant
-                .domain_update(
-                    &self.id,
-                    self.cors.clone(),
-                    self.acme_email.clone(),
-                    self.cert.clone(),
-                    self.key.clone(),
-                )
-                .await?;
+    /// Seed one `domains` row, honoring the tenant's `on_conflict` policy
+    /// via [`OnConflict`](crate::config::OnConflict) — the same contract as
+    /// every other seed item: the mutable row fields (`cors`, `acme_email`,
+    /// `cert`, `key`) follow the flag (`warning` (default) leaves an existing
+    /// value untouched and logs drift — secret values are never logged;
+    /// `update` overwrites them from the config), and a missing domain is
+    /// created in both modes.
+    ///
+    /// `pages_dir`, `redirect_url` and `cookie_scope` are NOT seeded: they
+    /// are file-based configuration, read from janux.toml at boot into the
+    /// `ServerState` maps and never stored — there is nothing here to
+    /// conflict with, and `on_conflict` does not apply to them.
+    pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
+        if let Ok(existing) = tenant.domain(&self.id).await {
+            let drift = self.seed_drift(&existing);
+            if !drift.is_empty() {
+                match on_conflict {
+                    OnConflict::Warning => warn_domain_seed_drift(&existing, &drift),
+                    OnConflict::Update => {
+                        tenant
+                            .domain_update(
+                                &self.id,
+                                self.cors.clone(),
+                                self.acme_email.clone(),
+                                self.cert.clone(),
+                                self.key.clone(),
+                            )
+                            .await?;
+                        tracing::info!(
+                            domain = %self.id,
+                            tenant = %tenant.name,
+                            drifted = %drift.join("; "),
+                            "domain seed: on_conflict = \"update\" — applied \
+                             the config to the existing domain"
+                        );
+                    }
+                }
+            }
         } else {
             tenant
                 .domain_create(
@@ -60,36 +90,52 @@ impl DomainDTO {
                 )
                 .await?;
         }
-        // Declarative: an absent `pages_dir` REMOVES a previously seeded
-        // binding, so deleting it from the config file actually disables
-        // the override on restart (seeding is otherwise upsert-only).
-        match &self.pages_dir {
-            Some(dir) => {
-                tenant
-                    .config_set(
-                        &crate::pages::pages_config_key(&self.id),
-                        serde_json::json!(dir),
-                    )
-                    .await?;
-            }
-            None => {
-                tenant
-                    .config_delete(&crate::pages::pages_config_key(&self.id))
-                    .await?;
-            }
-        }
-
-        // Per-domain session config (sub-domain SSO + tenant-scoped
-        // forward-auth redirect). Absent both = host-only cookie + bare
-        // /login — the pre-feature default.
-        crate::config::SessionDTO {
-            redirect_url: self.redirect_url.clone(),
-            cookie_scope: self.cookie_scope.clone(),
-        }
-        .save(tenant, &self.id)
-        .await?;
         Ok(())
     }
+
+    /// The fields in which a seed entry differs from the existing domain row —
+    /// neutral phrasing so both conflict modes can log it. `cors` compares as
+    /// a SET: order and duplicates are not drift. `acme_email`/`cert`/`key`
+    /// are credentials — only the FACT of a difference is logged, never the
+    /// value.
+    fn seed_drift(&self, existing: &Domain) -> Vec<String> {
+        let mut drift: Vec<String> = Vec::new();
+        let mut stored: Vec<&str> = existing.cors.iter().map(String::as_str).collect();
+        stored.sort_unstable();
+        let mut seed: Vec<&str> = self.cors.iter().map(String::as_str).collect();
+        seed.sort_unstable();
+        if stored != seed {
+            drift.push(format!("cors {:?} -> {:?} (config)", stored, seed));
+        }
+        if existing.acme_email != self.acme_email {
+            drift.push("acme_email differs (config)".to_string());
+        }
+        if existing.cert != self.cert {
+            drift.push("cert differs (config)".to_string());
+        }
+        if existing.key != self.key {
+            drift.push("key differs (config)".to_string());
+        }
+        drift
+    }
+}
+
+/// `on_conflict = "warning"` (the default): the existing domain wins — log
+/// what the config wanted to change and the ways to apply it.
+fn warn_domain_seed_drift(existing: &Domain, drift: &[String]) {
+    if drift.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        domain = %existing.id,
+        tenant = %existing.tenant_id,
+        drifted = %drift.join("; "),
+        "domain seed entry matches an existing domain but the config has \
+         drifted — on_conflict = \"warning\" (the default) does NOT apply \
+         config edits; set on_conflict = \"update\", remove the domain via \
+         the admin API (or the DB) and restart, or wipe the data volume, to \
+         apply"
+    );
 }
 #[derive(Debug, toasty::Model, Clone)]
 pub struct Domain {

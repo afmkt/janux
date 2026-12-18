@@ -371,11 +371,14 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 }));
                 return;
             }
+            // File-based SMS config, resolved from the boot map (an owned
+            // clone — no borrow crosses the tenant guard).
+            let otp_cfg = state.otp_config(domain.as_str());
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // A tenant without SMS provider config fails closed with a
                 // clean error (same shape as the add flow) instead of
                 // panicking the request task.
-                let cfg = match OTPDTO::load(&mut tenant).await {
+                let cfg = match otp_cfg {
                     Some(c) => c,
                     None => {
                         res.status_code(StatusCode::UNAUTHORIZED);
@@ -1055,11 +1058,14 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
         if !mobile.is_empty() {
+            // File-based SMS config, resolved from the boot map (an owned
+            // clone — no borrow crosses the tenant guard).
+            let otp_cfg = state.otp_config(domain.as_str());
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 if tenant.user_by_mobile(&mobile).await.is_ok() {
                     err_msg = "Mobile already in use".to_string();
                 } else {
-                    let cfg = match OTPDTO::load(&mut tenant).await {
+                    let cfg = match otp_cfg {
                         Some(c) => c,
                         None => {
                             err_msg = "Failed to load OTP config".to_string();
@@ -1261,6 +1267,9 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }));
         return;
     }
+    // File-based SMS config, resolved from the boot map before the tenant
+    // guard is taken (an owned clone — no borrow crosses the guard).
+    let otp_cfg = state.otp_config(domain.as_str());
     let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
         Some(t) => t,
         None => {
@@ -1337,7 +1346,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }));
         return;
     }
-    let cfg = match OTPDTO::load(&mut tenant).await {
+    let cfg = match otp_cfg {
         Some(c) => c,
         None => {
             res.status_code(StatusCode::UNAUTHORIZED);
@@ -1584,7 +1593,7 @@ mod tests {
             // fixture user must already own her credential.
             tenant.mobile_create("alice", MOBILE).await.expect("mobile");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)
@@ -2268,8 +2277,8 @@ mod tests {
     /// "http" that stalls seconds per request with no client timeout.
     async fn otp_throttle_env() -> (crate::server::ServerState, tempfile::TempDir) {
         init_revocation_store().await;
-        // Provider keys are encrypted at rest on save; the key is
-        // process-wide and first-call-wins, matching the social test envs.
+        // Process-wide encryption key, first-call-wins (signing keys at
+        // rest), matching the social test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
         let storage = crate::db::Storage::init(tmp.path())
@@ -2286,22 +2295,30 @@ mod tests {
                 .key_create(DOMAIN, "key1")
                 .await
                 .expect("signing key");
-            let config: [(&str, &str); 6] = [
-                ("otp.api_secret", "secret"),
-                ("otp.api_key", "key"),
-                ("otp.template_code", "tpl"),
-                ("otp.sign_name", "sign"),
-                ("otp.region_id", "cn-hangzhou"),
-                ("otp.endpoint", "127.0.0.1:9"),
-            ];
-            for (key, value) in config {
-                tenant
-                    .config_set(key, serde_json::json!(value))
-                    .await
-                    .expect("config");
-            }
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        // SMS config is FILE-BASED: the boot map is fed from the seed
+        // config exactly as a real deployment's janux.toml feeds it — the
+        // config store no longer exists.
+        let dto: crate::seed::TenantDTO = toml::from_str(&format!(
+            r#"
+name = "test-tenant"
+domains = [{{ id = "{DOMAIN}", cors = [] }}]
+
+[alisms]
+api_secret = "secret"
+api_key = "key"
+template_code = "tpl"
+sign_name = "sign"
+region_id = "cn-hangzhou"
+endpoint = "127.0.0.1:9"
+"#
+        ))
+        .expect("seed dto parses");
+        let config = crate::server::JanuxConfig {
+            seed: Some(vec![dto]),
+            ..Default::default()
+        };
+        let state = crate::server::ServerState::create_with(storage, false, false, &config)
             .await
             .expect("server state");
         (state, tmp)
@@ -2607,39 +2624,6 @@ mod tests {
             StatusCode::UNAUTHORIZED,
             "the login ceremony must not consume an add token"
         );
-    }
-
-    /// regression: provider credentials are send-capable secrets — the
-    /// config table must hold ciphertext, `OTPDTO::load` must still hand
-    /// consumers plaintext, and legacy plaintext values must keep loading
-    /// through the fallback.
-    #[tokio::test]
-    async fn otp_provider_keys_are_encrypted_at_rest() {
-        let (state, _tmp) = otp_throttle_env().await;
-        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-
-        // The env seeds legacy plaintext values; load falls back.
-        let legacy = OTPDTO::load(&mut tenant).await.expect("legacy load");
-        assert_eq!(legacy.api_secret, "secret");
-        assert_eq!(legacy.api_key, "key");
-
-        // Re-saving encrypts at rest.
-        legacy.save(&mut tenant).await.expect("save");
-        let raw = tenant
-            .config_get("otp.api_secret")
-            .await
-            .expect("raw value");
-        let raw = raw.as_str().expect("string");
-        assert_ne!(raw, "secret", "the config table must hold ciphertext");
-        assert_eq!(
-            crate::crypto::decrypt_secret(raw).expect("ciphertext"),
-            "secret"
-        );
-
-        // And load round-trips back to plaintext for consumers.
-        let reloaded = OTPDTO::load(&mut tenant).await.expect("reload");
-        assert_eq!(reloaded.api_secret, "secret");
-        assert_eq!(reloaded.api_key, "key");
     }
 
     /// H3: the admin-driven `mobile/attach` is level-gated exactly like every

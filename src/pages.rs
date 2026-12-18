@@ -7,8 +7,10 @@
 //!    as a scaffold, plus a `.janux-version` marker recording the binary
 //!    version that produced it.
 //! 2. The operator prunes/edits `<dir>` (branding, copy, or full flows)
-//!    and points a domain at it via `pages_dir` in the seed config
-//!    (persisted in the tenant Config store, key `pages.<domain>`).
+//!    and points a domain at it via `pages_dir` in the seed config.
+//!    `pages_dir` is file-based: janux reads it from the config file at
+//!    boot into `ServerState::pages_dirs` and NEVER stores it — there is no
+//!    database row, no seeding step, and nothing for `on_conflict` to gate.
 //! 3. At request time [`serve`] resolves per file: disk override first,
 //!    embedded asset second, 404 last. A pruned scaffold therefore only
 //!    overrides the files the operator kept.
@@ -47,11 +49,6 @@ pub struct Assets;
 /// warns on drift (the embedded fallback assets evolve while a dumped
 /// scaffold stays frozen).
 pub const VERSION_MARKER: &str = ".janux-version";
-
-/// Tenant Config store key holding the override dir for a domain.
-pub fn pages_config_key(domain: &str) -> String {
-    format!("pages.{domain}")
-}
 
 /// Version stamped into dumped scaffolds and compared on boot.
 pub fn version() -> &'static str {

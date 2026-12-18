@@ -1,3 +1,4 @@
+use crate::config::OnConflict;
 use crate::db::Tenant;
 use crate::email::Email;
 use crate::otp::OTP;
@@ -26,33 +27,38 @@ pub struct UserDTO {
     /// Optional email credential attached (VERIFIED) at seed time — the
     /// G-131 bootstrap path. Seeded users are credential-less and strict
     /// signup refuses a pre-existing username, so the first admin can never
-    /// sign in unless the seed vouches for an address: seeding is the trust
-    /// anchor (Bootstrap caller) and runs on every boot, which also makes
-    /// "add the email, restart" the repair path for an already-booted
-    /// credential-less admin. Set it to an inbox the deployment operator
-    /// controls.
+    /// sign in unless the seed vouches for an address. The credential is
+    /// attached at first boot, and on every later boot that the tenant's
+    /// `on_conflict` policy allows a write (`update`; under the `warning`
+    /// default a missing credential is drift — warned about, not applied).
+    /// Set it to an inbox the deployment operator controls.
     #[serde(default)]
     pub email: Option<String>,
 }
 
 impl UserDTO {
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        let mut user = tenant.user(&self.name).await;
-        if user.is_err() {
-            user = tenant.user_create(&self.name).await;
-        }
+    /// Seed one `users` row, honoring the tenant's `on_conflict` policy via
+    /// [`OnConflict`](crate::config::OnConflict) — the SAME contract as every
+    /// other seed item, no exceptions:
+    /// - a missing user is created and converged freely (an INSERT is never
+    ///   a conflict) — including the vouched email credential;
+    /// - an existing user: `warning` (default) leaves it untouched — `active`,
+    ///   `roles`, and a missing `email` are drift like any other field,
+    ///   logged as a boot WARN and NOT applied; `update` overwrites them
+    ///   from the config (the `roles` diff applies both ways — dropping a
+    ///   role from the config strips it from the user).
+    ///
+    /// Consequence: the G-131 "add the email, restart" repair applies under
+    /// `on_conflict = "update"` (or at first boot); under the `warning`
+    /// default the drift warning names it instead.
+    pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
+        let existing = tenant.user(&self.name).await.ok();
+        let existed = existing.is_some();
+        let user = match existing {
+            Some(u) => Ok(u),
+            None => tenant.user_create(&self.name).await,
+        };
         if let Ok(user) = user {
-            if user.active != self.active {
-                if self.active {
-                    tenant
-                        .user_activate(&crate::role::Caller::Bootstrap, &self.name)
-                        .await?;
-                } else {
-                    tenant
-                        .user_deactivate(&crate::role::Caller::Bootstrap, &self.name)
-                        .await?;
-                }
-            }
             // Seeding must be idempotent across restarts: query the roles
             // that actually exist instead of trusting the deferred relation,
             // which is unloaded during the seed phase and would read empty
@@ -64,34 +70,149 @@ impl UserDTO {
                 .into_iter()
                 .map(|r| r.id)
                 .collect();
-            if current_roles != self.roles {
-                for role in &self.roles {
-                    if !current_roles.contains(role) {
-                        tenant
-                            .user_add_role(&crate::role::Caller::Bootstrap, &self.name, role)
-                            .await?;
+            if !existed {
+                // A brand-new row is an INSERT — converge it freely, email
+                // included.
+                self.converge(tenant, &user, &current_roles).await?;
+                self.attach_email(tenant).await?;
+            } else {
+                let drift = self.seed_drift(&user, &current_roles, tenant).await?;
+                if !drift.is_empty() {
+                    match on_conflict {
+                        OnConflict::Warning => warn_user_seed_drift(&user, &drift),
+                        OnConflict::Update => {
+                            self.converge(tenant, &user, &current_roles).await?;
+                            self.attach_email(tenant).await?;
+                            tracing::info!(
+                                user = %user.name,
+                                tenant = %user.tenant_id,
+                                drifted = %drift.join("; "),
+                                "user seed: on_conflict = \"update\" — applied \
+                                 the config to the existing user"
+                            );
+                        }
                     }
                 }
-                for role in &current_roles {
-                    if !self.roles.contains(role) {
-                        tenant
-                            .user_del_role(&crate::role::Caller::Bootstrap, &self.name, role)
-                            .await?;
-                    }
-                }
-            }
-            // G-131: attach the vouched email as a VERIFIED credential.
-            // Idempotent across restarts (re-attaching the same user's
-            // address is an upgrade/no-op); an address owned by another
-            // user fails the boot loudly instead of silently stealing it.
-            if let Some(email) = &self.email {
-                tenant
-                    .email_create_verified(&self.name, &email.to_lowercase())
-                    .await?;
             }
         }
         Ok(())
     }
+
+    /// Apply the config's `active`/`roles` state to the user row — the
+    /// convergence both modes share (a fresh user runs it unconditionally; an
+    /// existing one runs it under `on_conflict = "update"`).
+    async fn converge(
+        &self,
+        tenant: &mut Tenant,
+        user: &User,
+        current_roles: &[String],
+    ) -> Result<()> {
+        if user.active != self.active {
+            if self.active {
+                tenant
+                    .user_activate(&crate::role::Caller::Bootstrap, &self.name)
+                    .await?;
+            } else {
+                tenant
+                    .user_deactivate(&crate::role::Caller::Bootstrap, &self.name)
+                    .await?;
+            }
+        }
+        // Role diff: add what the config has, strip what it dropped.
+        if !same_role_set(current_roles, &self.roles) {
+            for role in &self.roles {
+                if !current_roles.contains(role) {
+                    tenant
+                        .user_add_role(&crate::role::Caller::Bootstrap, &self.name, role)
+                        .await?;
+                }
+            }
+            for role in current_roles {
+                if !self.roles.contains(role) {
+                    tenant
+                        .user_del_role(&crate::role::Caller::Bootstrap, &self.name, role)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Attach the vouched email as a VERIFIED credential (G-131). Idempotent
+    /// across restarts (re-attaching the same user's address is a no-op); an
+    /// address owned by ANOTHER user fails the boot loudly instead of
+    /// silently stealing it. Runs only where the flag allows a write: a
+    /// fresh user, or an existing one under `on_conflict = "update"`.
+    async fn attach_email(&self, tenant: &mut Tenant) -> Result<()> {
+        if let Some(email) = &self.email {
+            tenant
+                .email_create_verified(&self.name, &email.to_lowercase())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The fields in which a seed entry differs from the existing user row —
+    /// neutral phrasing so both conflict modes can log it. Roles compare as
+    /// SETS: order is not drift. The declared email participates too: a
+    /// credential the user does not have yet is drift like any other field.
+    async fn seed_drift(
+        &self,
+        user: &User,
+        current_roles: &[String],
+        tenant: &mut Tenant,
+    ) -> Result<Vec<String>> {
+        let mut drift: Vec<String> = Vec::new();
+        if user.active != self.active {
+            drift.push(format!(
+                "active {} -> {} (config)",
+                user.active, self.active
+            ));
+        }
+        let mut stored: Vec<&str> = current_roles.iter().map(String::as_str).collect();
+        stored.sort_unstable();
+        let mut wanted: Vec<&str> = self.roles.iter().map(String::as_str).collect();
+        wanted.sort_unstable();
+        if stored != wanted {
+            drift.push(format!("roles {:?} -> {:?} (config)", stored, wanted));
+        }
+        if let Some(email) = &self.email
+            && tenant.user_by_email(email).await.is_err()
+        {
+            drift.push(format!(
+                "email {} missing (config)",
+                email.to_lowercase()
+            ));
+        }
+        Ok(drift)
+    }
+}
+
+/// Role lists compare order-insensitively (the diff in [`UserDTO::converge`]
+/// is set-shaped either way).
+fn same_role_set(a: &[String], b: &[String]) -> bool {
+    let mut x: Vec<&str> = a.iter().map(String::as_str).collect();
+    let mut y: Vec<&str> = b.iter().map(String::as_str).collect();
+    x.sort_unstable();
+    y.sort_unstable();
+    x == y
+}
+
+/// `on_conflict = "warning"` (the default): the existing user wins — log what
+/// the config wanted to change and the ways to apply it.
+fn warn_user_seed_drift(user: &User, drift: &[String]) {
+    if drift.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        user = %user.name,
+        tenant = %user.tenant_id,
+        drifted = %drift.join("; "),
+        "user seed entry matches an existing user but the config has drifted \
+         — on_conflict = \"warning\" (the default) does NOT apply config \
+         edits; set on_conflict = \"update\", remove the user via the admin \
+         API (or the DB) and restart, or wipe the data volume, to apply"
+    );
 }
 
 #[derive(Debug, toasty::Model, Clone)]
@@ -1058,7 +1179,7 @@ mod tests {
             let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
             tenant.user_create("alice").await.expect("user");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)
@@ -1218,7 +1339,7 @@ mod tests {
                 .await
                 .expect("grant");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)
@@ -1954,7 +2075,7 @@ mod tests {
                 .await
                 .expect("grant");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)

@@ -954,7 +954,7 @@ mod tests {
             tenant.user_create("alice").await.expect("user");
             tenant.user_create("bob").await.expect("user");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)

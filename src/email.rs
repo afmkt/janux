@@ -1,6 +1,4 @@
 use crate::cache::EphemCache;
-#[cfg(test)]
-use crate::config::ResendDTO;
 use crate::db::AuthType;
 use crate::db::JwtVerify;
 use crate::db::Tenant;
@@ -8,7 +6,7 @@ use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 
-use crate::mailer::{MailCommon, Mailer, build_mailer};
+use crate::mailer::{MailCommon, Mailer, TenantMailConfig, build_mailer};
 use crate::tenant::TenantRecord;
 use crate::utils::extract;
 use anyhow::Result;
@@ -405,9 +403,10 @@ fn build_magic_link(
 }
 
 /// Phase 1 of the magic-link ceremony — runs WHILE the tenant guard is
-/// held: mint the ceremony JWT, load the Resend config, render the link
-/// and the email body. Local-only, no network. Returns everything phase 2
-/// needs, including the resolved `user_name` the verify cache maps to.
+/// held: mint the ceremony JWT, build the mailer from the boot-resolved
+/// backend config, render the link and the email body. Local-only, no
+/// network. Returns everything phase 2 needs, including the resolved
+/// `user_name` the verify cache maps to.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_magic_link<'a>(
     tenant: &mut RefMut<'a, String, Tenant>,
@@ -417,6 +416,7 @@ async fn prepare_magic_link<'a>(
     email: String,
     signup: bool,
     ctx: MagicLinkContext<'_>,
+    mail: Option<&TenantMailConfig>,
 ) -> Result<(String, String, Box<dyn Mailer>, String, String), String> {
     let token = tenant
         .jwt_authenticate(
@@ -432,8 +432,8 @@ async fn prepare_magic_link<'a>(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = "Janux login".to_string();
-    let mailer = build_mailer(tenant)
-        .await
+    let mailer = mail
+        .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(
         mailer.common().verify_url.as_str(),
@@ -514,6 +514,9 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
         if !req_request.name.is_empty() {
+            // File-based mail config, resolved before the tenant guard is
+            // taken (an owned clone — no borrow crosses the guard).
+            let mail_cfg = state.mail_config(domain.as_str());
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // carry the login page's parked return context through
                 // the email hop (both existing-user and signup branches).
@@ -536,6 +539,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         req_request.email.clone(),
                         false,
                         ctx,
+                        mail_cfg.as_ref(),
                     )
                     .await
                 } else {
@@ -550,6 +554,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         req_request.email.clone(),
                         true,
                         ctx,
+                        mail_cfg.as_ref(),
                     )
                     .await
                 };
@@ -1120,6 +1125,7 @@ async fn prepare_add_email_ceremony(
     domain: &str,
     user_name: &str,
     email: &str,
+    mail: Option<&TenantMailConfig>,
 ) -> Result<PreparedAddMail, String> {
     let token = tenant
         .jwt_authenticate(
@@ -1134,8 +1140,8 @@ async fn prepare_add_email_ceremony(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = "Confirm your email";
-    let mailer = build_mailer(tenant)
-        .await
+    let mailer = mail
+        .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(
         mailer.common().verify_url.as_str(),
@@ -1253,6 +1259,9 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
         if !email.is_empty() {
+            // File-based mail config, resolved before the tenant guard is
+            // taken (an owned clone — no borrow crosses the guard).
+            let mail_cfg = state.mail_config(domain.as_str());
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // An owned address is refused outright — ownership disputes
                 // are never settled by whoever asks (class).
@@ -1265,6 +1274,7 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         domain.as_str(),
                         &user,
                         &email,
+                        mail_cfg.as_ref(),
                     )
                     .await
                     {
@@ -1604,7 +1614,7 @@ mod tests {
                 .await
                 .expect("email");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)
@@ -2344,8 +2354,8 @@ mod tests {
     /// Tenant whose Resend config points at the given base URL.
     async fn email_request_env(base_url: &str) -> (crate::server::ServerState, tempfile::TempDir) {
         init_revocation_store().await;
-        // Provider keys are encrypted at rest on save; the key is
-        // process-wide and first-call-wins, matching the social test envs.
+        // Process-wide encryption key, first-call-wins (signing keys at
+        // rest), matching the social test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
         let storage = crate::db::Storage::init(tmp.path())
@@ -2362,24 +2372,29 @@ mod tests {
                 .key_create(DOMAIN, "key1")
                 .await
                 .expect("signing key");
-            let config: [(&str, String); 5] = [
-                ("resend.from", "noreply@example.com".to_string()),
-                ("resend.key", "re_test_key".to_string()),
-                ("resend.template", String::new()),
-                (
-                    "resend.verify_url",
-                    "http://localhost:8080/email/verify".to_string(),
-                ),
-                ("resend.base_url", base_url.to_string()),
-            ];
-            for (key, value) in config {
-                tenant
-                    .config_set(key, serde_json::json!(value))
-                    .await
-                    .expect("config");
-            }
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        // Mail config is FILE-BASED: the boot map is fed from the seed
+        // config exactly as a real deployment's janux.toml feeds it — the
+        // config store no longer exists.
+        let dto: crate::seed::TenantDTO = toml::from_str(&format!(
+            r#"
+name = "test-tenant"
+domains = [{{ id = "{DOMAIN}", cors = [] }}]
+
+[resend]
+from = "noreply@example.com"
+resend_key = "re_test_key"
+template = ""
+verify_url = "http://localhost:8080/email/verify"
+base_url = "{base_url}"
+"#
+        ))
+        .expect("seed dto parses");
+        let config = crate::server::JanuxConfig {
+            seed: Some(vec![dto]),
+            ..Default::default()
+        };
+        let state = crate::server::ServerState::create_with(storage, false, false, &config)
             .await
             .expect("server state");
         (state, tmp)
@@ -2713,34 +2728,6 @@ mod tests {
             StatusCode::UNAUTHORIZED,
             "the login ceremony must not consume an add token"
         );
-    }
-
-    /// regression: the Resend API key is a send-capable credential — the
-    /// config table must hold ciphertext, `ResendDTO::load` must still
-    /// hand consumers plaintext, and legacy plaintext values must keep
-    /// loading through the fallback.
-    #[tokio::test]
-    async fn resend_key_is_encrypted_at_rest() {
-        let (state, _tmp) = email_request_env("http://127.0.0.1:1").await;
-        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-
-        // The env seeds a legacy plaintext key; load falls back.
-        let legacy = ResendDTO::load(&mut tenant).await.expect("legacy load");
-        assert_eq!(legacy.resend_key, "re_test_key");
-
-        // Re-saving encrypts at rest.
-        legacy.save(&mut tenant).await.expect("save");
-        let raw = tenant.config_get("resend.key").await.expect("raw value");
-        let raw = raw.as_str().expect("string");
-        assert_ne!(raw, "re_test_key", "the config table must hold ciphertext");
-        assert_eq!(
-            crate::crypto::decrypt_secret(raw).expect("ciphertext"),
-            "re_test_key"
-        );
-
-        // And load round-trips back to plaintext for consumers.
-        let reloaded = ResendDTO::load(&mut tenant).await.expect("reload");
-        assert_eq!(reloaded.resend_key, "re_test_key");
     }
 
     /// regression: a broken email template must surface as an error the

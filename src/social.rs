@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use dashmap::DashMap;
 
+use crate::config::OnConflict;
 use crate::crypto::{decrypt_secret, encrypt_secret};
 use crate::db::JwtVerify;
 use crate::db::Tenant;
@@ -487,17 +488,23 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    /// Seed one social provider on boot. FIRST-BOOT-WINS: the dedup key is the
+    /// Seed one social provider on boot, honoring the entry's
+    /// [`OnConflict`](crate::config::OnConflict) policy. The dedup key is the
     /// row's UNIQUE `(tenant_id, client_id, issuer_url)` constraint — NOT the
-    /// seed `id`. A matching row is left entirely untouched (the seed never
-    /// updates an existing row's `name`, `redirect_uri`, `scopes`,
-    /// `oauth2_config`, or `client_secret`), so rebooting against the same
-    /// `janux.toml` is a no-op. When the matching row has DRIFTED from the
-    /// config, [`warn_provider_seed_drift`] logs the differing fields — the
-    /// config edit is still NOT applied; to apply one, remove the row (admin
-    /// UI or DB) and restart, or wipe the data volume. New rows delegate to
-    /// [`provider_create`], so the same fail-closed `redirect_uri` validation
-    /// and at-rest secret encryption apply. `oauth2_config` empty ⇒ an OIDC
+    /// seed `id` (which is stored as the row's display `name`, the login
+    /// button's label).
+    ///
+    /// - `Warning` (default): a matching row is left entirely untouched, and
+    ///   [`warn_provider_seed_drift`] logs the differing fields when the
+    ///   config has drifted — the config edit is NOT applied.
+    /// - `Update`: the config is authoritative — the row's mutable fields
+    ///   (`name`, `redirect_uri`, `scopes`, `oauth2_config`, `client_secret`)
+    ///   are overwritten from the config, with the same fail-closed
+    ///   `redirect_uri` validation and at-rest encryption as creation.
+    ///
+    /// Either mode is a silent no-op when nothing differs, so rebooting
+    /// against an unchanged `janux.toml` stays free. New rows (no key match)
+    /// delegate to [`provider_create`]. `oauth2_config` empty ⇒ an OIDC
     /// provider (discovery via `issuer_url`); non-empty ⇒ an OAuth2-only
     /// provider whose endpoints come from that config.
     #[allow(clippy::too_many_arguments)]
@@ -510,6 +517,7 @@ impl Tenant {
         redirect_uri: &str,
         scopes: Vec<String>,
         oauth2_config: String,
+        on_conflict: OnConflict,
     ) -> Result<()> {
         if let Ok(existing) = SocialProvider::get_by_tenant_id_and_client_id_and_issuer_url(
             &mut self.database,
@@ -519,7 +527,7 @@ impl Tenant {
         )
         .await
         {
-            warn_provider_seed_drift(
+            let drift = provider_seed_drift(
                 &existing,
                 id,
                 redirect_uri,
@@ -527,7 +535,39 @@ impl Tenant {
                 &oauth2_config,
                 client_secret,
             );
-            return Ok(());
+            if drift.is_empty() {
+                return Ok(());
+            }
+            match on_conflict {
+                OnConflict::Warning => {
+                    warn_provider_seed_drift(&existing, &drift);
+                    return Ok(());
+                }
+                OnConflict::Update => {
+                    // Fail closed exactly like creation: the stored URI must
+                    // stay an absolute http(s) URL on one of this tenant's
+                    // domains — `update` mode does not bypass the guard.
+                    let redirect_uri = self.validate_provider_redirect_uri(redirect_uri).await?;
+                    let secret = encrypt_secret(client_secret)?;
+                    let name = id.to_string();
+                    SocialProvider::update_by_id(existing.id)
+                        .name(name.clone())
+                        .redirect_uri(redirect_uri)
+                        .scopes(scopes)
+                        .oauth2_config(oauth2_config)
+                        .client_secret(secret)
+                        .exec(&mut self.database)
+                        .await?;
+                    tracing::info!(
+                        provider = %name,
+                        tenant = %self.name,
+                        drifted = %drift.join("; "),
+                        "social provider seed: on_conflict = \"update\" — applied \
+                         the config to the existing row"
+                    );
+                    return Ok(());
+                }
+            }
         }
         self.provider_create(
             id,
@@ -696,23 +736,21 @@ impl Tenant {
     }
 }
 
-/// Diff a seed entry against the existing `SocialProvider` row it matched and
-/// log what the first-boot-wins seed will NOT apply. A reboot against an
-/// UNCHANGED file stays a silent no-op, but a config edit that changes
-/// `name` / `redirect_uri` / `scopes` / `oauth2_config` / `client_secret` of
-/// an already-seeded provider used to vanish without a trace — surfacing only
-/// as the upstream IdP rejecting the STALE stored `redirect_uri` at authorize
-/// time, far from the cause. Secret VALUES never reach the log:
-/// `client_secret` is compared decrypted, but only the fact of a difference is
-/// reported.
-fn warn_provider_seed_drift(
+/// The fields in which a seed entry differs from the existing `SocialProvider`
+/// row it matched — neutral phrasing (no remedy, no "ignored") so both conflict
+/// modes can log it. Secret VALUES never reach the log: `client_secret` is
+/// compared decrypted, but only the fact of a difference is reported. A config
+/// edit that changed `name`/`redirect_uri`/… used to vanish without a trace —
+/// surfacing only as the upstream IdP rejecting the STALE stored `redirect_uri`
+/// at authorize time, far from the cause.
+fn provider_seed_drift(
     existing: &SocialProvider,
     seed_name: &str,
     seed_redirect_uri: &str,
     seed_scopes: &[String],
     seed_oauth2_config: &str,
     seed_client_secret: &str,
-) {
+) -> Vec<String> {
     let mut drift: Vec<String> = Vec::new();
     if existing.name != seed_name {
         drift.push(format!(
@@ -744,23 +782,31 @@ fn warn_provider_seed_drift(
     }
     match decrypt_secret(&existing.client_secret) {
         Ok(stored) if stored != seed_client_secret => {
-            drift.push("client_secret differs (config value ignored)".to_string());
+            drift.push("client_secret differs (config)".to_string());
         }
         Ok(_) => {}
         Err(_) => {
             drift.push("client_secret could not be decrypted for comparison".to_string());
         }
     }
-    if !drift.is_empty() {
-        tracing::warn!(
-            provider = %existing.name,
-            tenant = %existing.tenant_id,
-            drifted = %drift.join("; "),
-            "social provider seed entry matches an existing row but the config has \
-             drifted — first-boot-wins seeding does NOT apply config edits; remove \
-             the row (admin UI or DB) and restart, or wipe the data volume, to apply"
-        );
+    drift
+}
+
+/// `on_conflict = "warning"` (the default): the existing row wins — log what
+/// the config wanted to change and the ways to apply it.
+fn warn_provider_seed_drift(existing: &SocialProvider, drift: &[String]) {
+    if drift.is_empty() {
+        return;
     }
+    tracing::warn!(
+        provider = %existing.name,
+        tenant = %existing.tenant_id,
+        drifted = %drift.join("; "),
+        "social provider seed entry matches an existing row but the config \
+         has drifted — on_conflict = \"warning\" (the default) does NOT \
+         apply config edits; set on_conflict = \"update\", remove the row \
+         (admin UI or DB) and restart, or wipe the data volume, to apply"
+    );
 }
 
 // Parsed token response fields; kept for protocol completeness even where
@@ -2572,14 +2618,17 @@ pub async fn all_providers(req: &mut Request, depot: &mut Depot, res: &mut Respo
 pub async fn social_presets(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state).unwrap_or("");
-    let Some(mut tenant) = state.storage.tenant_by_domain(domain) else {
+    // The domain must resolve to a tenant (404 otherwise); the presets
+    // themselves are file-based config, resolved at boot.
+    if state.storage.tenant_by_domain(domain).is_none() {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::not_found("Unknown domain")));
         return;
-    };
+    }
     // The picker's presets come entirely from the operator's `[seed.social]`
-    // config; a tenant with none gets an empty list (free-text issuer input).
-    let presets = crate::config::SocialDTO::load(&mut tenant).await;
+    // config — janux.toml is the source of truth, never stored; a domain
+    // with none gets an empty list (free-text issuer input).
+    let presets = state.presets_for(domain);
     res.status_code(StatusCode::OK);
     res.render(Json(ApiResponse::ok(presets)));
 }
@@ -2750,7 +2799,7 @@ mod tests {
                 .await
                 .expect("provider");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)
@@ -3190,6 +3239,7 @@ mod tests {
                 cb,
                 default_scopes(),
                 "".to_string(),
+                OnConflict::Warning,
             )
             .await
             .expect("seed");
@@ -3203,6 +3253,7 @@ mod tests {
                 cb,
                 default_scopes(),
                 "".to_string(),
+                OnConflict::Warning,
             )
             .await
             .expect("re-seed");
@@ -3225,10 +3276,7 @@ mod tests {
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("seed-drift")
-            .await
-            .expect("tenant");
+        storage.new_tenant("seed-drift").await.expect("tenant");
         storage
             .add_domain("seed-drift.test", "seed-drift")
             .await
@@ -3244,6 +3292,7 @@ mod tests {
                 cb,
                 vec!["user:email".to_string()],
                 "".to_string(),
+                OnConflict::Warning,
             )
             .await
             .expect("seed");
@@ -3258,6 +3307,7 @@ mod tests {
                 "https://seed-drift.test/api/v1/auth/social/gh-renamed/verify",
                 vec!["user:email".to_string()],
                 "".to_string(),
+                OnConflict::Warning,
             )
             .await
             .expect("re-seed");
@@ -3274,6 +3324,99 @@ mod tests {
         assert_eq!(
             providers[0].redirect_uri, cb,
             "the stored redirect_uri must survive the drifted re-seed"
+        );
+    }
+
+    /// `on_conflict = "update"`: a re-seed matching the existing row by
+    /// (tenant_id, client_id, issuer_url) but carrying a new `id` /
+    /// `redirect_uri` / scopes / secret REWRITES the row from the config — the
+    /// file is authoritative — without duplicating it. The fail-closed
+    /// redirect_uri validation still applies: a foreign callback host is
+    /// refused, not stored.
+    #[tokio::test]
+    async fn provider_seed_update_mode_applies_config() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("seed-upd").await.expect("tenant");
+        storage
+            .add_domain("seed-upd.test", "seed-upd")
+            .await
+            .expect("domain");
+        let mut tenant = storage.tenant_by_id("seed-upd").expect("tenant");
+        let cb = "https://seed-upd.test/api/v1/auth/social/gh/verify";
+        tenant
+            .provider_seed(
+                "gh",
+                "cid",
+                "csecret",
+                "https://github.com",
+                cb,
+                vec!["user:email".to_string()],
+                "".to_string(),
+                OnConflict::Warning,
+            )
+            .await
+            .expect("seed");
+        // Same key, changed config: rename + new callback + new secret + a scope.
+        let cb2 = "https://seed-upd.test/api/v1/auth/social/gh2/verify";
+        tenant
+            .provider_seed(
+                "gh2",
+                "cid",
+                "csecret2",
+                "https://github.com",
+                cb2,
+                vec!["user:email".to_string(), "repo".to_string()],
+                "".to_string(),
+                OnConflict::Update,
+            )
+            .await
+            .expect("update re-seed");
+        let providers = tenant.all_providers().await;
+        assert_eq!(
+            providers.len(),
+            1,
+            "update mode must rewrite, never duplicate"
+        );
+        assert_eq!(providers[0].name, "gh2");
+        assert_eq!(providers[0].redirect_uri, cb2);
+        assert_eq!(
+            providers[0].scopes,
+            vec!["user:email".to_string(), "repo".to_string()]
+        );
+        // The new secret is what's stored (re-encrypted at rest).
+        assert_eq!(
+            decrypt_secret(&providers[0].client_secret).unwrap(),
+            "csecret2"
+        );
+
+        // A foreign redirect host is still refused in update mode — the
+        // fail-closed guard is not bypassed by the flag.
+        let err = tenant
+            .provider_seed(
+                "gh2",
+                "cid",
+                "csecret2",
+                "https://github.com",
+                "https://evil.example/cb",
+                vec![],
+                "".to_string(),
+                OnConflict::Update,
+            )
+            .await
+            .expect_err("a foreign redirect host must fail closed");
+        assert!(
+            err.to_string().contains("not one of this tenant's domains"),
+            "{err:#}"
+        );
+        let providers = tenant.all_providers().await;
+        assert_eq!(
+            providers[0].redirect_uri, cb2,
+            "the refused update left the row untouched"
         );
     }
 

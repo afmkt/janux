@@ -21,7 +21,6 @@
 //! in a trait is not yet `dyn`-compatible.
 
 use crate::config::{ResendDTO, SmtpRelayDTO, SmtpTls, ZonemailDTO};
-use crate::db::Tenant;
 use resend_rs::types::CreateEmailBaseOptions;
 use resend_rs::*;
 
@@ -242,15 +241,26 @@ impl Mailer for SmtpRelayMailer {
     }
 }
 
-/// Select a mail backend for the tenant. `mail.backend` forces one
-/// (`"resend"`/`"zonemail"`/`"smtp"`); otherwise the first *configured*
-/// backend wins in the order `resend → zonemail → smtp`. Returns `None` when
-/// no backend is configured — the email factor is then unavailable.
-pub async fn build_mailer(tenant: &mut Tenant) -> Option<Box<dyn Mailer>> {
-    let backend = tenant
-        .config_get(crate::config::MAIL_BACKEND)
-        .await
-        .and_then(|v| v.as_str().map(str::to_ascii_lowercase));
+/// The resolved mail-backend configuration for one domain, assembled at boot
+/// from the seed file. Mail backends are file-based configuration: nothing
+/// about them is stored in the database, and `on_conflict` does not apply —
+/// edit janux.toml and restart. `forced` mirrors `mail.backend` (None = the
+/// first *configured* backend wins in the order resend → zonemail → smtp).
+#[derive(Debug, Clone)]
+pub struct TenantMailConfig {
+    pub forced: Option<String>,
+    pub resend: Option<ResendDTO>,
+    pub zonemail: Option<ZonemailDTO>,
+    pub smtp: Option<SmtpRelayDTO>,
+}
+
+/// Select a mail backend from the boot-resolved config. `mail.backend`
+/// (`forced`) pins one backend (`"resend"`/`"zonemail"`/`"smtp"`); otherwise
+/// the first *configured* backend wins in the order
+/// `resend → zonemail → smtp`. Returns `None` when no backend is configured
+/// — the email factor is then unavailable.
+pub fn build_mailer(cfg: &TenantMailConfig) -> Option<Box<dyn Mailer>> {
+    let backend = cfg.forced.as_deref().map(str::to_ascii_lowercase);
     let order: Vec<&str> = match backend.as_deref() {
         Some(b) => vec![b],
         None => vec!["resend", "zonemail", "smtp"],
@@ -258,49 +268,49 @@ pub async fn build_mailer(tenant: &mut Tenant) -> Option<Box<dyn Mailer>> {
     for name in order {
         match name {
             "resend" => {
-                let Some(dto) = ResendDTO::load(tenant).await else {
+                let Some(dto) = cfg.resend.as_ref() else {
                     continue;
                 };
                 return Some(Box::new(ResendMailer {
                     common: MailCommon {
-                        from: dto.from,
-                        template: dto.template,
-                        verify_url: dto.verify_url,
+                        from: dto.from.clone(),
+                        template: dto.template.clone(),
+                        verify_url: dto.verify_url.clone(),
                     },
-                    api_key: dto.resend_key,
-                    base_url: dto.base_url,
+                    api_key: dto.resend_key.clone(),
+                    base_url: dto.base_url.clone(),
                 }));
             }
             "zonemail" => {
-                let Some(dto) = ZonemailDTO::load(tenant).await else {
+                let Some(dto) = cfg.zonemail.as_ref() else {
                     continue;
                 };
                 return Some(Box::new(ZonemailMailer {
                     common: MailCommon {
-                        from: dto.from,
-                        template: dto.template,
-                        verify_url: dto.verify_url,
+                        from: dto.from.clone(),
+                        template: dto.template.clone(),
+                        verify_url: dto.verify_url.clone(),
                     },
-                    base_url: dto.base_url,
-                    api_token: dto.api_token,
+                    base_url: dto.base_url.clone(),
+                    api_token: dto.api_token.clone(),
                 }));
             }
             "smtp" => {
-                let Some(dto) = SmtpRelayDTO::load(tenant).await else {
+                let Some(dto) = cfg.smtp.as_ref() else {
                     continue;
                 };
                 return Some(Box::new(SmtpRelayMailer {
                     common: MailCommon {
-                        from: dto.from,
-                        template: dto.template,
-                        verify_url: dto.verify_url,
+                        from: dto.from.clone(),
+                        template: dto.template.clone(),
+                        verify_url: dto.verify_url.clone(),
                     },
-                    host: dto.host,
+                    host: dto.host.clone(),
                     port: dto.port,
                     tls: dto.tls,
                     insecure: dto.insecure,
-                    user: dto.user,
-                    password: dto.password,
+                    user: dto.user.clone(),
+                    password: dto.password.clone(),
                 }));
             }
             other => {
@@ -416,14 +426,22 @@ mod tests {
     }
 
     #[test]
-    fn smtp_tls_round_trips_through_parse_and_display() {
+    fn smtp_tls_round_trips_through_serde_and_display() {
+        // The production path is serde (the `tls = "..."` field of
+        // `[seed.smtp]`, lowercase-renamed on the enum) — not a hand-rolled
+        // parser.
         for s in ["plain", "opportunistic", "required", "implicit"] {
-            let t = SmtpTls::parse(s).expect("parses");
-            assert_eq!(t.to_string(), s);
+            let dto: crate::config::SmtpRelayDTO = toml::from_str(&format!(
+                "host = \"h\"\nfrom = \"f\"\ntemplate = \"t\"\nverify_url = \"u\"\ntls = \"{s}\""
+            ))
+            .expect("dto parses");
+            assert_eq!(dto.tls.to_string(), s);
         }
-        assert_eq!(
-            SmtpTls::parse("bogus"),
-            None,
+        assert!(
+            toml::from_str::<crate::config::SmtpRelayDTO>(
+                "host = \"h\"\nfrom = \"f\"\ntemplate = \"t\"\nverify_url = \"u\"\ntls = \"bogus\""
+            )
+            .is_err(),
             "unknown tls mode is rejected"
         );
         // The secure default: a self-hoster that omits `tls` gets STARTTLS,

@@ -1,107 +1,7 @@
 use crate::db::Tenant;
-use crate::tenant::TenantRecord;
-use crate::utils::{ApiProblem, ApiResponse};
 use anyhow::Result;
 use salvo::oapi::ToSchema;
-use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
-use toasty::Deferred;
-#[derive(Debug, toasty::Model, Clone)]
-pub struct Config {
-    #[key]
-    #[index]
-    pub tenant_id: String,
-    #[key]
-    pub id: String,
-
-    pub value: String,
-
-    #[auto]
-    pub created_at: jiff::Timestamp,
-    #[auto]
-    pub updated_at: jiff::Timestamp,
-
-    #[belongs_to(key = tenant_id, references = id)]
-    pub tenant_record: Deferred<TenantRecord>,
-}
-
-impl Tenant {
-    pub async fn config_set(&mut self, name: &str, data_json: serde_json::Value) -> Result<Config> {
-        let jsonx = serde_json::to_string(&data_json);
-        if jsonx.is_err() {
-            return Err(anyhow::anyhow!("Failed to serialize config data to JSON"));
-        }
-        let json = jsonx.unwrap();
-        match Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name).await {
-            Ok(mut record) => {
-                record
-                    .update()
-                    .value(json.clone())
-                    .exec(&mut self.database)
-                    .await?;
-                record.value = json;
-                Ok(record)
-            }
-            Err(_) => toasty::create!(Config {
-                id: name.to_string(),
-                tenant_id: self.name.clone(),
-                value: json,
-            })
-            .exec(&mut self.database)
-            .await
-            .map_err(Into::into),
-        }
-    }
-
-    /// Get a config entry by type and name.
-    pub async fn config_get(&mut self, name: &str) -> Option<serde_json::Value> {
-        Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name)
-            .await
-            .ok()
-            .and_then(|r| serde_json::from_str(&r.value).ok())
-    }
-
-    /// Delete a config entry. Deleting a missing key is a no-op, NOT an
-    /// error — declarative seeding (e.g. `pages_dir` removed from the seed
-    /// config) must succeed on tenants that never carried the key.
-    pub async fn config_delete(&mut self, name: &str) -> Result<()> {
-        if Config::get_by_tenant_id_and_id(&mut self.database, &self.name, name)
-            .await
-            .is_err()
-        {
-            return Ok(());
-        }
-        Config::delete_by_tenant_id_and_id(&mut self.database, &self.name, name)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
-    }
-
-    /// Get all config entries for a given type.
-    pub async fn config_list(&mut self, prefix: &str) -> Vec<(String, serde_json::Value)> {
-        // Shared-DB scoping: an unscoped `Config::all()` returns every
-        // tenant's config rows from the one shared database.
-        match Config::filter(Config::fields().tenant_id().eq(&self.name))
-            .exec(&mut self.database)
-            .await
-            .ok()
-        {
-            Some(rows) => rows
-                .into_iter()
-                .filter_map(|r| {
-                    if r.id.starts_with(prefix) {
-                        serde_json::from_str(&r.value)
-                            .ok()
-                            .map(|v| (r.id.clone(), v))
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-            None => vec![],
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ResendDTO {
@@ -115,66 +15,11 @@ pub struct ResendDTO {
     pub base_url: Option<String>,
 }
 
-const RESEND_FROM: &str = "resend.from";
-pub const RESEND_KEY: &str = "resend.key";
-const RESEND_TEMPLATE: &str = "resend.template";
-const RESEND_VERIFY_URL: &str = "resend.verify_url";
-const RESEND_BASE_URL: &str = "resend.base_url";
-
-impl ResendDTO {
-    pub async fn load(tenant: &mut Tenant) -> Option<Self> {
-        let from = tenant.config_get(RESEND_FROM).await?;
-        let key = tenant.config_get(RESEND_KEY).await?;
-        let template = tenant.config_get(RESEND_TEMPLATE).await?;
-        let verify_url = tenant.config_get(RESEND_VERIFY_URL).await?;
-        // Optional — tenants configured before this key existed keep
-        // working against the official endpoint.
-        let base_url = tenant
-            .config_get(RESEND_BASE_URL)
-            .await
-            .and_then(|v| v.as_str().map(str::to_string));
-
-        Some(Self {
-            from: from.as_str()?.to_string(),
-            // The API key is a send-capable credential (mail quota,
-            // phishing reach under the tenant's from address), so it is
-            // stored encrypted; values written before encryption at rest
-            // load through the legacy fallback.
-            resend_key: crate::crypto::decrypt_secret_or_legacy(key.as_str()?),
-            template: template.as_str()?.to_string(),
-            verify_url: verify_url.as_str()?.to_string(),
-            base_url,
-        })
-    }
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        tenant
-            .config_set(RESEND_FROM, serde_json::json!(&self.from))
-            .await?;
-        tenant
-            .config_set(
-                RESEND_KEY,
-                serde_json::json!(crate::crypto::encrypt_secret(&self.resend_key)?),
-            )
-            .await?;
-        tenant
-            .config_set(RESEND_TEMPLATE, serde_json::json!(&self.template))
-            .await?;
-        tenant
-            .config_set(RESEND_VERIFY_URL, serde_json::json!(&self.verify_url))
-            .await?;
-        if let Some(base_url) = &self.base_url {
-            tenant
-                .config_set(RESEND_BASE_URL, serde_json::json!(base_url))
-                .await?;
-        }
-
-        Ok(())
-    }
-}
-
-/// Per-domain session configuration, stored in the tenant Config store under
-/// `session.cookie_scope.<domain>` / `session.redirect_url.<domain>` — the same
-/// migration-free pattern as `pages.<domain>` (`DomainDTO::pages_dir`).
+/// Per-domain session configuration, declared on the `domains = [...]`
+/// entries of janux.toml. File-based configuration: janux resolves it once
+/// at boot into the `ServerState` session map and reads it from there on
+/// the request path — it is never stored in the database, so `on_conflict`
+/// does not apply to it. Edit the file, restart, done.
 ///
 /// Both fields default absent so every existing tenant behaves exactly as
 /// before.
@@ -192,68 +37,11 @@ pub struct SessionDTO {
     /// When set, the session cookie carries `Domain=<cookie_scope>`, so a
     /// browser shares one login across every sibling domain janux serves
     /// within `cookie_scope` (e.g. `auth.example.com` + `app.example.com`
-    /// under `example.com`). Validated label-aligned (RFC 6265) at write time
-    /// and never auto-inferred from the request — scoping is operator-declared.
+    /// under `example.com`). Validated label-aligned (RFC 6265) at boot —
+    /// a malformed or too-broad scope fails the boot — and never
+    /// auto-inferred from the request: scoping is operator-declared.
     #[serde(default)]
     pub cookie_scope: Option<String>,
-}
-
-pub const SESSION_COOKIE_SCOPE_PREFIX: &str = "session.cookie_scope.";
-pub const SESSION_REDIRECT_URL_PREFIX: &str = "session.redirect_url.";
-
-/// Build a `session.*.<domain>` config key (the inverse of
-/// `crate::domain::DomainDTO::save`).
-fn session_config_key(prefix: &str, domain: &str) -> String {
-    format!("{prefix}{domain}")
-}
-
-impl SessionDTO {
-    /// Load the per-domain session config. Missing keys read as `None` — the
-    /// pre-feature default. A domain that has neither set returns a fully
-    /// empty DTO.
-    pub async fn load(tenant: &mut Tenant, domain: &str) -> Self {
-        let redirect_url = tenant
-            .config_get(&session_config_key(SESSION_REDIRECT_URL_PREFIX, domain))
-            .await
-            .and_then(|v| v.as_str().map(str::to_string));
-        let cookie_scope = tenant
-            .config_get(&session_config_key(SESSION_COOKIE_SCOPE_PREFIX, domain))
-            .await
-            .and_then(|v| v.as_str().map(str::to_string));
-        Self {
-            redirect_url,
-            cookie_scope,
-        }
-    }
-
-    /// Upsert the per-domain session config. An absent field REMOVES a
-    /// previously seeded value so editing the seed config actually turns the
-    /// feature off (seed is otherwise upsert-only, like `pages_dir`).
-    pub async fn save(&self, tenant: &mut Tenant, domain: &str) -> Result<()> {
-        let r = session_config_key(SESSION_REDIRECT_URL_PREFIX, domain);
-        match &self.redirect_url {
-            Some(u) => {
-                tenant.config_set(&r, serde_json::json!(u)).await?;
-            }
-            None => {
-                tenant.config_delete(&r).await?;
-            }
-        }
-        let c = session_config_key(SESSION_COOKIE_SCOPE_PREFIX, domain);
-        match &self.cookie_scope {
-            Some(s) => {
-                // Validate before persisting: a malformed or too-broad scope
-                // is a boot-time failure, never a runtime surprise.
-                crate::utils::validate_cookie_scope(s, domain)
-                    .map_err(|e| anyhow::anyhow!("invalid cookie_scope at domain {domain}: {e}"))?;
-                tenant.config_set(&c, serde_json::json!(s)).await?;
-            }
-            None => {
-                tenant.config_delete(&c).await?;
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -265,63 +53,6 @@ pub struct OTPDTO {
     pub sign_name: String,
     pub region_id: String,
     pub endpoint: String,
-}
-
-pub const OTP_API_SECRET: &str = "otp.api_secret";
-pub const OTP_API_KEY: &str = "otp.api_key";
-const OTP_TEMPLATE_CODE: &str = "otp.template_code";
-const OTP_SIGN_NAME: &str = "otp.sign_name";
-const OTP_REGION_ID: &str = "otp.region_id";
-const OTP_ENDPOINT: &str = "otp.endpoint";
-
-impl OTPDTO {
-    pub async fn load(tenant: &mut Tenant) -> Option<Self> {
-        let api_secret = tenant.config_get(OTP_API_SECRET).await?;
-        let api_key = tenant.config_get(OTP_API_KEY).await?;
-        let template_code = tenant.config_get(OTP_TEMPLATE_CODE).await?;
-        let sign_name = tenant.config_get(OTP_SIGN_NAME).await?;
-        let region_id = tenant.config_get(OTP_REGION_ID).await?;
-        let endpoint = tenant.config_get(OTP_ENDPOINT).await?;
-
-        Some(Self {
-            // Send-capable SMS credentials — stored encrypted, with the
-            // legacy fallback for values written before encryption at
-            // rest (see ResendDTO::load).
-            api_secret: crate::crypto::decrypt_secret_or_legacy(api_secret.as_str()?),
-            api_key: crate::crypto::decrypt_secret_or_legacy(api_key.as_str()?),
-            template_code: template_code.as_str()?.to_string(),
-            sign_name: sign_name.as_str()?.to_string(),
-            region_id: region_id.as_str()?.to_string(),
-            endpoint: endpoint.as_str()?.to_string(),
-        })
-    }
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        tenant
-            .config_set(
-                OTP_API_SECRET,
-                serde_json::json!(crate::crypto::encrypt_secret(&self.api_secret)?),
-            )
-            .await?;
-        tenant
-            .config_set(
-                OTP_API_KEY,
-                serde_json::json!(crate::crypto::encrypt_secret(&self.api_key)?),
-            )
-            .await?;
-        tenant
-            .config_set(OTP_TEMPLATE_CODE, serde_json::json!(&self.template_code))
-            .await?;
-        tenant
-            .config_set(OTP_SIGN_NAME, serde_json::json!(&self.sign_name))
-            .await?;
-        tenant
-            .config_set(OTP_REGION_ID, serde_json::json!(&self.region_id))
-            .await?;
-        tenant
-            .config_set(OTP_ENDPOINT, serde_json::json!(&self.endpoint))
-            .await?;
-        Ok(())
-    }
 }
 
 // ── Mailer backends (G-mailer) ──────────────────────────────────────────────
@@ -348,18 +79,6 @@ pub enum SmtpTls {
     Required,
     /// Implicit TLS from connect (SMTPS, conventionally :465).
     Implicit,
-}
-
-impl SmtpTls {
-    pub fn parse(name: &str) -> Option<SmtpTls> {
-        Some(match name.trim().to_ascii_lowercase().as_str() {
-            "plain" => SmtpTls::Plain,
-            "opportunistic" => SmtpTls::Opportunistic,
-            "required" => SmtpTls::Required,
-            "implicit" => SmtpTls::Implicit,
-            _ => return None,
-        })
-    }
 }
 
 impl std::fmt::Display for SmtpTls {
@@ -389,57 +108,6 @@ pub struct ZonemailDTO {
     pub api_token: Option<String>,
 }
 
-const ZONEMAIL_BASE_URL: &str = "zonemail.base_url";
-pub const ZONEMAIL_API_TOKEN: &str = "zonemail.api_token";
-const ZONEMAIL_FROM: &str = "zonemail.from";
-const ZONEMAIL_TEMPLATE: &str = "zonemail.template";
-const ZONEMAIL_VERIFY_URL: &str = "zonemail.verify_url";
-
-impl ZonemailDTO {
-    pub async fn load(tenant: &mut Tenant) -> Option<Self> {
-        let base_url = tenant.config_get(ZONEMAIL_BASE_URL).await?;
-        let from = tenant.config_get(ZONEMAIL_FROM).await?;
-        let template = tenant.config_get(ZONEMAIL_TEMPLATE).await?;
-        let verify_url = tenant.config_get(ZONEMAIL_VERIFY_URL).await?;
-        // Optional bearer — a send-capable credential, encrypted at rest like
-        // the Resend key, with the legacy fallback for pre-encryption values.
-        let api_token = tenant
-            .config_get(ZONEMAIL_API_TOKEN)
-            .await
-            .and_then(|v| v.as_str().map(crate::crypto::decrypt_secret_or_legacy));
-        Some(Self {
-            base_url: base_url.as_str()?.to_string(),
-            from: from.as_str()?.to_string(),
-            template: template.as_str()?.to_string(),
-            verify_url: verify_url.as_str()?.to_string(),
-            api_token,
-        })
-    }
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        tenant
-            .config_set(ZONEMAIL_BASE_URL, serde_json::json!(&self.base_url))
-            .await?;
-        tenant
-            .config_set(ZONEMAIL_FROM, serde_json::json!(&self.from))
-            .await?;
-        tenant
-            .config_set(ZONEMAIL_TEMPLATE, serde_json::json!(&self.template))
-            .await?;
-        tenant
-            .config_set(ZONEMAIL_VERIFY_URL, serde_json::json!(&self.verify_url))
-            .await?;
-        if let Some(token) = &self.api_token {
-            tenant
-                .config_set(
-                    ZONEMAIL_API_TOKEN,
-                    serde_json::json!(crate::crypto::encrypt_secret(token)?),
-                )
-                .await?;
-        }
-        Ok(())
-    }
-}
-
 /// The built-in fallback: a relay-only SMTP client (`lettre`). It hands the
 /// message to an operator-configured `host:port` (optionally authenticated),
 /// never to a recipient's MX — MX resolution + delivery reputation belong to a
@@ -465,105 +133,6 @@ pub struct SmtpRelayDTO {
 
 fn default_smtp_port() -> u16 {
     587
-}
-
-const SMTP_HOST: &str = "smtp.host";
-const SMTP_PORT: &str = "smtp.port";
-const SMTP_FROM: &str = "smtp.from";
-const SMTP_TEMPLATE: &str = "smtp.template";
-const SMTP_VERIFY_URL: &str = "smtp.verify_url";
-const SMTP_USER: &str = "smtp.user";
-const SMTP_PASSWORD: &str = "smtp.password";
-const SMTP_TLS: &str = "smtp.tls";
-const SMTP_INSECURE: &str = "smtp.insecure";
-
-/// Selects a single mailer backend explicitly (overriding the priority
-/// fallback). One of `"resend"`, `"zonemail"`, `"smtp"`.
-pub const MAIL_BACKEND: &str = "mail.backend";
-
-impl SmtpRelayDTO {
-    pub async fn load(tenant: &mut Tenant) -> Option<Self> {
-        // `host` is the presence signal — a relay configured without a host
-        // is not configured at all.
-        let host = tenant.config_get(SMTP_HOST).await?;
-        let port = tenant
-            .config_get(SMTP_PORT)
-            .await
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u16)
-            .unwrap_or_else(default_smtp_port);
-        let from = tenant.config_get(SMTP_FROM).await?;
-        let template = tenant.config_get(SMTP_TEMPLATE).await?;
-        let verify_url = tenant.config_get(SMTP_VERIFY_URL).await?;
-        let user = tenant
-            .config_get(SMTP_USER)
-            .await
-            .and_then(|v| v.as_str().map(str::to_string));
-        // Send-capable credential, encrypted at rest with the legacy fallback.
-        let password = tenant
-            .config_get(SMTP_PASSWORD)
-            .await
-            .and_then(|v| v.as_str().map(crate::crypto::decrypt_secret_or_legacy));
-        let tls = match tenant.config_get(SMTP_TLS).await {
-            Some(v) => v.as_str().and_then(SmtpTls::parse).unwrap_or_default(),
-            None => SmtpTls::default(),
-        };
-        let insecure = tenant
-            .config_get(SMTP_INSECURE)
-            .await
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        Some(Self {
-            host: host.as_str()?.to_string(),
-            port,
-            from: from.as_str()?.to_string(),
-            template: template.as_str()?.to_string(),
-            verify_url: verify_url.as_str()?.to_string(),
-            user,
-            password,
-            tls,
-            insecure,
-        })
-    }
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        tenant
-            .config_set(SMTP_HOST, serde_json::json!(&self.host))
-            .await?;
-        tenant
-            .config_set(SMTP_PORT, serde_json::json!(&self.port))
-            .await?;
-        tenant
-            .config_set(SMTP_FROM, serde_json::json!(&self.from))
-            .await?;
-        tenant
-            .config_set(SMTP_TEMPLATE, serde_json::json!(&self.template))
-            .await?;
-        tenant
-            .config_set(SMTP_VERIFY_URL, serde_json::json!(&self.verify_url))
-            .await?;
-        if let Some(user) = &self.user {
-            tenant
-                .config_set(SMTP_USER, serde_json::json!(user))
-                .await?;
-        }
-        if let Some(password) = &self.password {
-            tenant
-                .config_set(
-                    SMTP_PASSWORD,
-                    serde_json::json!(crate::crypto::encrypt_secret(password)?),
-                )
-                .await?;
-        }
-        tenant
-            .config_set(SMTP_TLS, serde_json::json!(&self.tls.to_string()))
-            .await?;
-        if self.insecure {
-            tenant
-                .config_set(SMTP_INSECURE, serde_json::json!(&self.insecure))
-                .await?;
-        }
-        Ok(())
-    }
 }
 
 /// One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
@@ -615,52 +184,86 @@ pub struct SocialProviderDTO {
     pub oauth2: Option<crate::social::OAuth2Config>,
 }
 
+/// What a seed entry does when its row already exists — the
+/// `ON CONFLICT`-style policy knob (SQL's `DO UPDATE` / `DO NOTHING`
+/// analogue), set per `[[seed]]` entry: `on_conflict = "warning"` (the
+/// default) or `"update"`.
+///
+/// It governs the SEED DATA items — the rows janux writes into its own
+/// tables from janux.toml: users, domains (their row fields), policies,
+/// social providers, and OAuth2 clients. One contract, no per-item
+/// exceptions:
+///
+/// 1. A MISSING row is created, in both modes.
+/// 2. An EXISTING row that differs from the config: `warning` leaves it
+///    untouched and logs the differing fields as a boot `WARN`; `update`
+///    overwrites it from the config. Identical state is a silent no-op in
+///    both modes.
+/// 3. Seeding never DELETES, and fields the config does not declare are
+///    never touched — in either mode.
+///
+/// Nothing else in janux.toml is seeded, so nothing else has a conflict:
+/// file-based CONFIG (`pages_dir`, the per-domain session settings, the
+/// mail/SMS backends, the social presets) is read from the file at boot and
+/// never stored; RUNTIME STATE (the DCR switch, extended client metadata)
+/// lives in columns the admin API writes. Two uniform notes on the seed data
+/// itself: a changed KEY field (a policy's resource/role/action, a provider's
+/// client_id/issuer_url) is a different row — the seed creates it and the old
+/// row survives, in both modes; and an OAuth2 client's `client_secret` is a
+/// normal field (stored one-way, so drift is detected by verifying the
+/// config's plaintext against the stored hash, and `update` re-applies it by
+/// replacing the hash). See docs/config.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnConflict {
+    /// The config file is authoritative: an existing row is overwritten from
+    /// the config on every boot — every field, an OAuth2 client's
+    /// `client_secret` included (its drift is detected by verifying the
+    /// config's plaintext against the stored one-way hash, and re-applying
+    /// replaces the hash) — and a deactivated OAuth2 client is resurrected
+    /// from it. A changed key field creates a new row instead of rewriting
+    /// the old: it is a different row.
+    Update,
+    /// The existing row wins: left untouched, and config drift is logged as a
+    /// boot `WARN` naming the differing fields. The default.
+    #[default]
+    Warning,
+}
+
 /// The `social` seed section: the preset IdPs the admin "Social providers"
 /// Issuer-URL picker offers, plus the real providers seeded as login options on
-/// boot. `presets` are stored as one JSON array under `social.presets`
-/// (read-only from the UI, edited via `janux.toml`); `providers` are created as
-/// `SocialProvider` rows. Each empty = no presets / no providers.
+/// boot. `presets` are file-based — resolved from janux.toml at boot into the
+/// `ServerState` presets map, never stored (the UI reads them read-only);
+/// `providers` are seed DATA, created as `SocialProvider` rows under
+/// `on_conflict`. Each empty = no presets / no providers.
 #[derive(Debug, Deserialize, Clone)]
 pub struct SocialDTO {
     #[serde(default)]
     pub presets: Vec<ProviderPreset>,
     /// Real providers seeded as login options on boot. Each becomes a
-    /// `SocialProvider` row (first-boot-wins: the dedup key is the row's
+    /// `SocialProvider` row (the dedup key is the row's
     /// `(tenant_id, client_id, issuer_url)` UNIQUE constraint, NOT the seed
-    /// `id` — a matching row is left untouched and any drift between it and
-    /// the config is logged as a boot warning), so the login page lists a
-    /// `Continue with {name}` button: the seed `id` is stored as the row's
-    /// display `name` and is what the button (and the OIDC discovery
-    /// document) advertise. Editing an existing entry's `id` or
-    /// `redirect_uri` after first boot therefore changes nothing until the
-    /// row is removed (admin UI or DB) or the volumes are wiped.
+    /// `id`), so the login page lists a `Continue with {name}` button: the
+    /// seed `id` is stored as the row's display `name` and is what the button
+    /// (and the OIDC discovery document) advertise. A re-seed follows the
+    /// tenant's `on_conflict` flag: `warning` (default) leaves a matching row
+    /// untouched and logs any drift as a boot warning; `update` converges the
+    /// row's mutable fields onto the config. See `docs/config.md`.
     #[serde(default)]
     pub providers: Vec<SocialProviderDTO>,
 }
 
-const SOCIAL_PRESETS: &str = "social.presets";
-
 impl SocialDTO {
-    /// Load the operator-configured preset list (`social.presets`) — the
-    /// picker's only source. A missing or malformed key reads as an empty
-    /// list (the picker then offers free text only).
-    pub async fn load(tenant: &mut Tenant) -> Vec<ProviderPreset> {
-        tenant
-            .config_get(SOCIAL_PRESETS)
-            .await
-            .and_then(|v| serde_json::from_value::<Vec<ProviderPreset>>(v).ok())
-            .unwrap_or_default()
-    }
-
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
-        tenant
-            .config_set(SOCIAL_PRESETS, serde_json::json!(&self.presets))
-            .await?;
-        // Seed real providers as login options. First-boot-wins: a row matching
-        // (tenant_id, client_id, issuer_url) is left untouched, so rebooting
-        // against the same `janux.toml` is a no-op. Unlike the user/policy
-        // steps this does NOT converge config edits into the row —
-        // `provider_seed` logs a warning when the config has drifted instead.
+    /// Seed the real providers as login options — seed DATA under
+    /// `on_conflict`. `presets` are file-based config: resolved from
+    /// janux.toml at boot into the `ServerState` presets map, never stored,
+    /// so there is nothing here for them to do.
+    pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
+        // A provider row matching (tenant_id, client_id, issuer_url) follows
+        // the tenant's `on_conflict` flag: `warning` (default) leaves it
+        // untouched and `provider_seed` logs config drift; `update` makes the
+        // file authoritative — the row's mutable fields are overwritten from
+        // the config on every boot.
         for p in &self.providers {
             tenant
                 .provider_seed(
@@ -676,6 +279,7 @@ impl SocialDTO {
                         .clone()
                         .map(|c| serde_json::to_string(&c).unwrap_or_default())
                         .unwrap_or_default(),
+                    on_conflict,
                 )
                 .await?;
         }
@@ -685,10 +289,11 @@ impl SocialDTO {
 
 /// One `[[seed.oauth2_clients]]` row — a downstream OAuth2 client (an RP
 /// credential for an app that *calls* janux, listed in the admin "OAuth2
-/// clients" tab) provisioned at boot. Mirrors [`SocialProviderDTO`]'s
-/// idempotent semantics: upserted by `client_id`, and an existing client row
-/// is left untouched, so operator edits, secret rotations, and deactivations
-/// in the admin UI always win over the config file. The plaintext
+/// clients" tab) provisioned at boot. A re-seed follows the tenant's
+/// `on_conflict` flag: `warning` (default) leaves an existing client row
+/// untouched, so operator edits, secret rotations, and deactivations in the
+/// admin UI win over the config file; `update` converges the row onto the
+/// config and resurrects a deactivated client. The plaintext
 /// `client_secret` is hashed and encrypted at rest via the same
 /// `oauth2client_create` path the admin UI uses.
 ///
@@ -768,29 +373,6 @@ fn is_default_scopes(v: &[String]) -> bool {
 }
 fn is_default_aud_is_domain(v: &bool) -> bool {
     *v
-}
-
-#[endpoint(
-    summary = "List all configuraions in a tenant",
-    responses(
-        (status_code = 200, description = "Success — list of (key, value) pairs", body = serde_json::Value),
-        (status_code = 400, description = "Bad request", body = ApiProblem),
-    )
-)]
-pub async fn all_configs(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let state = depot
-        .get_typed_mut::<crate::server::ServerState>()
-        .expect("ServerState not found");
-    let domain = crate::utils::get_domain(req, state).unwrap_or("");
-    if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-        let data = tenant.config_list("").await;
-        res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse::ok(data)));
-        return;
-    }
-    let err = ApiProblem::validation_error("Failed to parse request body");
-    res.status_code(StatusCode::BAD_REQUEST);
-    res.render(Json(err))
 }
 
 #[cfg(test)]

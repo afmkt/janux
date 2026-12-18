@@ -112,9 +112,7 @@ pub async fn logout(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // G-139: the session cookie is HttpOnly — only the server can
             // remove it from the jar, so logout must expire it explicitly.
             // #1: reuse the same Domain so the clear matches the jar entry.
-            let scope = crate::config::SessionDTO::load(&mut tenant, domain)
-                .await
-                .cookie_scope;
+            let scope = state.session_config(domain).cookie_scope;
             set_session_cookie(res, None, scope.as_deref());
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(())));
@@ -377,20 +375,16 @@ pub fn set_session_cookie(res: &mut Response, jwt: Option<&str>, domain: Option<
 }
 
 /// The registrable domain this request's tenant scopes its session cookie to
-/// (sub-domain SSO, #1). `None` = the host-only default. Reads the per-domain
-/// `session.cookie_scope` from the tenant Config store.
+/// (sub-domain SSO, #1). `None` = the host-only default. The per-domain
+/// `cookie_scope` is file-based config, resolved from janux.toml at boot.
 async fn session_scope(req: &Request, depot: &mut Depot) -> Option<String> {
     let Ok(state) = depot.get_typed_mut::<crate::server::ServerState>() else {
         return None;
     };
     let domain = get_domain(req, state)?;
-    let mut tenant = match state.storage.tenant_by_domain(domain) {
-        Some(t) => t,
-        None => return None,
-    };
-    crate::config::SessionDTO::load(&mut tenant, domain)
-        .await
-        .cookie_scope
+    // An unknown domain — or one that declared no scope — reads as the
+    // host-only default (`None`), exactly as the old store lookup did.
+    state.session_config(domain).cookie_scope
 }
 
 /// The tenant-scoped login origin to bounce an UNAUTHENTICATED forward-auth
@@ -403,13 +397,9 @@ async fn auth_redirect(req: &Request, depot: &mut Depot) -> String {
     let Some(domain) = get_domain(req, state) else {
         return "/login".to_string();
     };
-    let mut tenant = match state.storage.tenant_by_domain(domain) {
-        Some(t) => t,
-        None => return "/login".to_string(),
-    };
-    let base = crate::config::SessionDTO::load(&mut tenant, domain)
-        .await
-        .redirect_url;
+    // File-based config, resolved at boot: an unknown domain — or one that
+    // declared no redirect URL — falls back to the bare relative `/login`.
+    let base = state.session_config(domain).redirect_url;
     if let Some(b) = base {
         let t = b.trim();
         if !t.is_empty() {
@@ -480,9 +470,14 @@ mod tests {
                 .await
                 .expect("storage init");
             // trust forwarded headers, toggle flag
-            let state = crate::server::ServerState::create_with(storage, true, wants)
-                .await
-                .expect("state");
+            let state = crate::server::ServerState::create_with(
+                storage,
+                true,
+                wants,
+                &crate::server::JanuxConfig::default(),
+            )
+            .await
+            .expect("state");
             let _ = tmp; // keep the data dir alive for the test's duration
             state
         }

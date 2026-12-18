@@ -772,9 +772,14 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     // even passkey — credential registration needs the tenant's user and
     // key stores), so the login page shows the "not provisioned" state.
     if provisioned {
+        // Mail/SMS backends are file-based config, resolved from the boot
+        // map before the tenant guard is taken (owned clones — no borrow
+        // crosses the guard).
+        let mail_cfg = state.mail_config(&domain);
+        let otp_cfg = state.otp_config(&domain);
         if let Some(mut tenant) = state.storage.tenant_by_domain(&domain) {
             dcr_enabled = tenant.dcr_enabled().await;
-            if crate::mailer::build_mailer(&mut tenant).await.is_some() {
+            if mail_cfg.as_ref().is_some_and(|c| crate::mailer::build_mailer(c).is_some()) {
                 acr_values.push("email".into());
                 factors.insert(
                     "email".into(),
@@ -786,7 +791,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
                     }),
                 );
             }
-            if crate::config::OTPDTO::load(&mut tenant).await.is_some() {
+            if otp_cfg.is_some() {
                 acr_values.push("otp".into());
                 factors.insert(
                     "otp".into(),
@@ -4764,7 +4769,7 @@ mod tests {
                     .expect("oauth2 client");
             }
         }
-        let state = crate::server::ServerState::create_with(storage, false, false)
+        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
             .expect("server state");
         (state, tmp)

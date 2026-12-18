@@ -1,5 +1,4 @@
 use crate::apikey::ApiKey;
-use crate::config::Config;
 use crate::domain::Domain;
 use crate::email::Email;
 use crate::key::Key;
@@ -18,6 +17,15 @@ use toasty::*;
 pub struct TenantRecord {
     #[key]
     pub id: String,
+
+    /// Dynamic Client Registration (RFC 7591) switch for this tenant —
+    /// runtime state an admin flips via `POST oidc/config`. Lives here
+    /// (not in a key-value store) because it IS tenant state: the old
+    /// `oidc.dcr` Config-store row is migrated onto this column once, at
+    /// boot. Default false — open registration is an abuse vector, so
+    /// every tenant opts in explicitly.
+    #[default(false)]
+    pub dcr_enabled: bool,
 
     #[auto]
     pub created_at: jiff::Timestamp,
@@ -53,9 +61,6 @@ pub struct TenantRecord {
 
     #[has_many]
     pub api_keys: Deferred<Vec<ApiKey>>,
-
-    #[has_many]
-    pub configs: Deferred<Vec<Config>>,
 
     #[has_many]
     pub backchannel_tasks: Deferred<Vec<BackchannelTask>>,

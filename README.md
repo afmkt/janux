@@ -36,7 +36,12 @@ additional files on top (later files override earlier; `JANUX__*` env vars overr
 
 The seed shape is pinned by the `seed_toml_bootstraps_builtin_roles` test, so a typo fails at `cargo test` time instead of as a lockout on first boot.
 
-The seed's runtime semantics — which items converge, which are first-boot-wins with a boot-time drift warning, and what editing the config does to rows that already exist — are documented in [`docs/config.md`](docs/config.md).
+The seed's runtime semantics — the per-tenant `on_conflict` flag (`warning` /
+`update`, a SQL-style ON CONFLICT knob) governing the seed-data rows janux
+writes into its tables, while file-based configuration (mail/SMS backends,
+picker presets, per-domain session settings, `pages_dir`) is read from
+janux.toml at boot and never stored — are documented in
+[`docs/config.md`](docs/config.md).
 
 ---
 

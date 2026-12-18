@@ -1,5 +1,6 @@
 use crate::config::OAuth2ClientSeedDTO;
 use crate::config::OTPDTO;
+use crate::config::OnConflict;
 use crate::config::ResendDTO;
 use crate::config::SmtpRelayDTO;
 use crate::config::SocialDTO;
@@ -42,15 +43,29 @@ pub struct TenantDTO {
     #[serde(default)]
     mail_backend: Option<String>,
     /// Aliyun SMS OTP backend (optional — a tenant without it simply has no
-    /// mobile factor: `OTPDTO::load` returns None and discovery omits `otp`).
+    /// mobile factor: the boot map carries no SMS entry for its domains and
+    /// discovery omits `otp`).
     #[serde(default)]
     alisms: Option<OTPDTO>,
+    /// `ON CONFLICT` policy for the whole seed entry — ONE contract, every
+    /// seeded item (users, domains, policies, social providers, OAuth2
+    /// clients, mail/SMS backends, presets, per-domain session settings):
+    /// `warning` (the default) leaves an existing row untouched and logs
+    /// config drift as a boot WARN; `update` makes the config file
+    /// authoritative and overwrites existing rows from it. Missing rows are
+    /// created in both modes; nothing is ever deleted; fields the config
+    /// does not declare are never touched. `pages_dir` is not seeded at all
+    /// — it is read from the file at boot. See `docs/config.md`.
+    #[serde(default)]
+    on_conflict: OnConflict,
     /// Preset IdPs for the admin "Social providers" Issuer-URL picker.
     #[serde(default)]
     social: Option<SocialDTO>,
     /// Downstream OAuth2 clients provisioned at boot (RP credentials for apps
-    /// that *call* janux). Idempotent by `client_id`: an existing client —
-    /// including one an admin deactivated — is left untouched.
+    /// that *call* janux). Idempotent by `client_id`: an existing client
+    /// follows the tenant's `on_conflict` flag — `warning` (default) leaves it
+    /// untouched (including one an admin deactivated), `update` converges it
+    /// and resurrects a deactivated client.
     #[serde(default)]
     oauth2_clients: Vec<OAuth2ClientSeedDTO>,
 }
@@ -66,6 +81,46 @@ impl TenantDTO {
     pub fn tenant_name(&self) -> &str {
         &self.name
     }
+    /// The tenant's seeded domains — read by boot-time consumers of
+    /// file-based per-domain config (the `pages_dir` map, the session
+    /// settings, and the mail/SMS/preset maps in `ServerState`).
+    pub fn domains(&self) -> &[DomainDTO] {
+        &self.domains
+    }
+    /// The tenant's resolved mail-backend config, assembled at boot from
+    /// this seed entry — file-based configuration, never stored, so
+    /// `on_conflict` does not apply. `None` when the entry configures no
+    /// backend at all.
+    pub fn mail_config(&self) -> Option<crate::mailer::TenantMailConfig> {
+        let cfg = crate::mailer::TenantMailConfig {
+            forced: self.mail_backend.clone(),
+            resend: self.resend.clone(),
+            zonemail: self.zonemail.clone(),
+            smtp: self.smtp.clone(),
+        };
+        if cfg.forced.is_some()
+            || cfg.resend.is_some()
+            || cfg.zonemail.is_some()
+            || cfg.smtp.is_some()
+        {
+            Some(cfg)
+        } else {
+            None
+        }
+    }
+    /// The tenant's SMS (Aliyun OTP) config, if the seed entry carries one.
+    /// File-based — never stored.
+    pub fn sms_config(&self) -> Option<OTPDTO> {
+        self.alisms.clone()
+    }
+    /// The social-provider presets for the admin picker, if seeded.
+    /// File-based — never stored.
+    pub fn presets(&self) -> Vec<crate::config::ProviderPreset> {
+        self.social
+            .as_ref()
+            .map(|s| s.presets.clone())
+            .unwrap_or_default()
+    }
 
     pub async fn save(&self, storage: &mut Storage) -> Result<()> {
         let mut tenant = {
@@ -76,7 +131,7 @@ impl TenantDTO {
             }
         };
         for d in self.domains.iter() {
-            d.save(&mut tenant).await?;
+            d.save(&mut tenant, self.on_conflict).await?;
         }
         // G-136 enabler: a seeded tenant must be able to mint tokens from
         // first boot — without a signing key every ceremony dies with
@@ -102,35 +157,24 @@ impl TenantDTO {
             tenant.role_create(&Caller::Bootstrap, r, 0).await?;
         }
         for u in self.users.iter() {
-            u.save(&mut tenant).await?;
+            u.save(&mut tenant, self.on_conflict).await?;
         }
         for p in self.policies.iter() {
-            p.save(&mut tenant).await?;
+            p.save(&mut tenant, self.on_conflict).await?;
         }
-        if let Some(resend) = &self.resend {
-            resend.save(&mut tenant).await?;
-        }
-        if let Some(zonemail) = &self.zonemail {
-            zonemail.save(&mut tenant).await?;
-        }
-        if let Some(smtp) = &self.smtp {
-            smtp.save(&mut tenant).await?;
-        }
-        if let Some(backend) = &self.mail_backend {
-            tenant
-                .config_set(crate::config::MAIL_BACKEND, serde_json::json!(backend))
-                .await?;
-        }
-        if let Some(alisms) = &self.alisms {
-            alisms.save(&mut tenant).await?;
-        }
+        // Mail/SMS backends and `mail.backend` are FILE-BASED configuration:
+        // janux resolves them from this seed entry at boot (the `ServerState`
+        // maps) and never stores them — there is nothing to seed here, and
+        // `on_conflict` does not apply. Edit the file and restart.
         if let Some(social) = &self.social {
-            social.save(&mut tenant).await?;
+            social.save(&mut tenant, self.on_conflict).await?;
         }
-        // Downstream OAuth2 clients: idempotent per `client_id` (admin-side
-        // edits, rotations, and deactivations win over the file). Registered on
+        // Downstream OAuth2 clients: idempotent per `client_id`. Registered on
         // the row's own `domain`, defaulting to the tenant's first seeded
-        // domain.
+        // domain. An existing client follows `on_conflict`: `warning` leaves
+        // admin-side edits, rotations, and deactivations untouched (drift
+        // warns); `update` converges the row onto the config and resurrects a
+        // deactivated client.
         let default_domain = self.domains.first().map(|d| d.id.as_str());
         for c in self.oauth2_clients.iter() {
             let domain = c.domain.as_deref().or(default_domain).ok_or_else(|| {
@@ -152,6 +196,7 @@ impl TenantDTO {
                     &c.token_endpoint_auth_method,
                     &c.scope.join(" "),
                     c.aud_is_domain,
+                    self.on_conflict,
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("oauth2 client '{}': {e}", c.client_id))?;
@@ -228,6 +273,7 @@ pub async fn bootstrap_tenant(
 #[cfg(test)]
 mod tests {
 
+    use crate::config::OnConflict;
     use crate::server::JanuxConfig;
     use std::sync::LazyLock;
 
@@ -412,12 +458,13 @@ mod tests {
             .expect("store init task");
     }
 
-    /// `[[policies]]` seeding is first-boot-wins on the UNIQUE key
-    /// `(tenant_id, resource, domain_id, role_id, action)`: a re-seed against
-    /// the same file must NOT duplicate the row — the old blind re-INSERT did
-    /// exactly that for a NULL `action` (SQLite's UNIQUE index treats NULLs as
-    /// distinct) and hard-failed the boot for a non-NULL `action` (constraint
-    /// violation). Both shapes are pinned here.
+    /// `[[policies]]` seeding is first-boot-wins by default (`on_conflict =
+    /// "warning"`) on the UNIQUE key `(tenant_id, resource, domain_id,
+    /// role_id, action)`: a re-seed against the same file must NOT duplicate
+    /// the row — the old blind re-INSERT did exactly that for a NULL `action`
+    /// (SQLite's UNIQUE index treats NULLs as distinct) and hard-failed the
+    /// boot for a non-NULL `action` (constraint violation). Both shapes are
+    /// pinned here.
     #[tokio::test]
     async fn seed_policies_do_not_duplicate_on_reboot() {
         init_revocation_store().await;
@@ -425,10 +472,7 @@ mod tests {
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("pol-reboot")
-            .await
-            .expect("tenant");
+        storage.new_tenant("pol-reboot").await.expect("tenant");
         storage
             .add_domain("pol-reboot.test", "pol-reboot")
             .await
@@ -449,15 +493,19 @@ mod tests {
             mfa: false,
             allowed: true,
         };
-        dto.save(&mut tenant).await.expect("seed 1");
-        dto.save(&mut tenant)
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed 1");
+        dto.save(&mut tenant, OnConflict::Warning)
             .await
             .expect("re-seed with NULL action");
         // The non-NULL-action shape: the old path failed the boot here.
         dto.action = Some(crate::db::HttpMethod::GET);
         dto.resource = "/app2".to_string();
-        dto.save(&mut tenant).await.expect("seed 2");
-        dto.save(&mut tenant)
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed 2");
+        dto.save(&mut tenant, OnConflict::Warning)
             .await
             .expect("re-seed with non-NULL action");
 
@@ -474,9 +522,10 @@ mod tests {
         );
     }
 
-    /// First-boot-wins for policies: a re-seed whose NON-KEY fields drifted
-    /// (`allowed` here) leaves the stored row untouched — the config edit is
-    /// NOT applied (same contract as social providers / oauth2 clients).
+    /// Default conflict mode (`on_conflict = "warning"`) for policies: a
+    /// re-seed whose NON-KEY fields drifted (`allowed` here) leaves the stored
+    /// row untouched — the config edit is NOT applied (same contract as social
+    /// providers / oauth2 clients).
     #[tokio::test]
     async fn seed_policy_does_not_apply_config_drift() {
         init_revocation_store().await;
@@ -484,10 +533,7 @@ mod tests {
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("pol-drift")
-            .await
-            .expect("tenant");
+        storage.new_tenant("pol-drift").await.expect("tenant");
         storage
             .add_domain("pol-drift.test", "pol-drift")
             .await
@@ -507,25 +553,212 @@ mod tests {
             mfa: false,
             allowed: true,
         };
-        dto.save(&mut tenant).await.expect("seed");
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed");
         // A later config flips the verdict on the SAME key (domain/resource/
-        // role/action unchanged). First-boot-wins must NOT rewrite the row.
+        // role/action unchanged). The default warning mode must NOT rewrite
+        // the row.
         let drifted = crate::policy::PolicyDTO {
             allowed: false,
             ..dto.clone()
         };
-        drifted.save(&mut tenant).await.expect("re-seed");
+        drifted
+            .save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("re-seed");
         let rows = crate::policy::Policy::filter(
             crate::policy::Policy::fields().tenant_id().eq("pol-drift"),
         )
         .exec(&mut tenant.database)
         .await
         .expect("policy query");
-        assert_eq!(rows.len(), 1, "the drifted re-seed must not duplicate the row");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the drifted re-seed must not duplicate the row"
+        );
         assert!(
             rows[0].allowed,
             "the stored verdict must survive the drifted re-seed"
         );
+    }
+
+    /// `on_conflict = "update"` for policies: a re-seed matching the UNIQUE
+    /// key but flipping a non-key field (`allowed`) REWRITES the row from the
+    /// config — the file is authoritative — without duplicating it.
+    #[tokio::test]
+    async fn seed_policy_update_mode_applies_config() {
+        init_revocation_store().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("pol-upd").await.expect("tenant");
+        storage
+            .add_domain("pol-upd.test", "pol-upd")
+            .await
+            .expect("domain");
+        let mut tenant = storage.tenant_by_id("pol-upd").expect("tenant");
+        tenant
+            .role_create(&crate::role::Caller::Bootstrap, "user", 0)
+            .await
+            .expect("role");
+        let dto = crate::policy::PolicyDTO {
+            domain: "pol-upd.test".to_string(),
+            resource: "/app".to_string(),
+            action: None,
+            role: "user".to_string(),
+            source: Default::default(),
+            target: Default::default(),
+            mfa: false,
+            allowed: true,
+        };
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed");
+        let flipped = crate::policy::PolicyDTO {
+            allowed: false,
+            ..dto.clone()
+        };
+        flipped
+            .save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("update re-seed");
+        let rows = crate::policy::Policy::filter(
+            crate::policy::Policy::fields().tenant_id().eq("pol-upd"),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .expect("policy query");
+        assert_eq!(rows.len(), 1, "update mode must rewrite, never duplicate");
+        assert!(
+            !rows[0].allowed,
+            "on_conflict = update must apply the config's verdict"
+        );
+    }
+
+    /// `on_conflict = "update"`: an ACTIVE client's mutable fields converge
+    /// onto the changed file — `client_secret` included, like every other
+    /// field (the file's secret replaces the stored hash) — and a DEACTIVATED
+    /// client IS resurrected from the config (the file wins fully).
+    #[tokio::test]
+    async fn seed_oauth2_clients_update_mode_converges_active_client() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "oc-upd"
+domains = [{ id = "seed.local", cors = [] }]
+policies = []
+users = []
+on_conflict = "update"
+
+[[oauth2_clients]]
+client_id = "my-app"
+client_secret = "s3cret"
+redirect_uris = ["https://rp.example.com/cb"]
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage).await.expect("first seed");
+
+        // A changed file: new callback + a "rotated" secret. Update mode
+        // replaces BOTH: the URI set and the secret (the stored hash is
+        // overwritten with the config's).
+        let changed = raw
+            .replace("/cb\"", "/other-cb\"")
+            .replace("\"s3cret\"", "\"rotated-secret\"");
+        let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
+        dto2.save(&mut storage).await.expect("update re-seed");
+        {
+            let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
+            let c = tenant.oauth2client_get("my-app").await.expect("client");
+            let uris = tenant
+                .oauth2client_redirect_uris("my-app")
+                .await
+                .expect("uris");
+            let uris: Vec<&str> = uris.iter().map(|u| u.uri.as_str()).collect();
+            assert_eq!(
+                uris,
+                vec!["https://rp.example.com/other-cb"],
+                "update mode must replace the redirect URIs"
+            );
+            assert!(
+                c.verify_password("rotated-secret").expect("verify"),
+                "update mode must re-apply the file's secret"
+            );
+            assert!(
+                !c.verify_password("s3cret").unwrap_or(false),
+                "the replaced secret must stop verifying"
+            );
+        }
+
+        // A deactivated client IS resurrected under update mode: the re-seed
+        // re-registers it from the config (the original dto's URIs and secret
+        // win again — the file is authoritative).
+        {
+            let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
+            tenant
+                .oauth2client_delete("seed.local", "my-app")
+                .await
+                .expect("deactivate");
+        }
+        dto.save(&mut storage)
+            .await
+            .expect("re-seed over a deactivated client");
+        let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
+        let c = tenant
+            .oauth2client_get("my-app")
+            .await
+            .expect("on_conflict = update must resurrect a deactivated client");
+        assert!(c.active);
+        assert!(
+            c.verify_secret_with_grace("s3cret").expect("verify"),
+            "the resurrection re-registers with the config's secret"
+        );
+        let uris = tenant
+            .oauth2client_redirect_uris("my-app")
+            .await
+            .expect("uris");
+        let uris: Vec<&str> = uris.iter().map(|u| u.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec!["https://rp.example.com/cb"],
+            "the resurrection registers the config's redirect URIs"
+        );
+    }
+
+    /// `on_conflict` is a single per-tenant enum: absent defaults to
+    /// `warning`, `"update"` parses, and an unknown value fails the config
+    /// parse rather than silently degrading.
+    #[test]
+    fn on_conflict_parses_defaults_to_warning_and_rejects_unknown_values() {
+        let raw = r#"
+name = "t"
+domains = []
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        assert_eq!(
+            dto.on_conflict,
+            OnConflict::Warning,
+            "absent = warning (the default)"
+        );
+        let raw = r#"
+name = "t"
+domains = []
+on_conflict = "update"
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        assert_eq!(dto.on_conflict, OnConflict::Update);
+        let raw = r#"
+name = "t"
+domains = []
+on_conflict = "upsert"
+"#;
+        let err = toml::from_str::<super::TenantDTO>(raw).expect_err("an unknown value must fail");
+        assert!(err.to_string().contains("unknown variant"), "{err}");
     }
 
     /// regression H8: `bootstrap_tenant` — the path `admin/tenant/create`
@@ -606,9 +839,11 @@ mod tests {
     }
 
     /// G-131: a seeded user's vouched email lands as a VERIFIED credential
-    /// (lowercased), idempotently across re-seeds — which also makes
-    /// "add the email, restart" the repair path for an already-booted
-    /// credential-less account.
+    /// (lowercased) at FIRST boot — the bootstrap path — and re-seeding is
+    /// idempotent. Repairing an already-booted credential-less account:
+    /// add the email and switch the tenant to `on_conflict = "update"`
+    /// (pinned by `seed_user_update_mode_applies_drift`); under the
+    /// `warning` default the drift is logged, not applied.
     #[tokio::test]
     async fn seed_user_email_attaches_verified_credential() {
         init_revocation_store().await;
@@ -630,9 +865,13 @@ mod tests {
             .role_create(&crate::role::Caller::Bootstrap, "user", 0)
             .await
             .expect("role");
-        dto.save(&mut tenant).await.expect("seed user");
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed user");
         // Seeding runs on every boot — the attach must be idempotent.
-        dto.save(&mut tenant).await.expect("re-seed");
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("re-seed");
 
         let owner = tenant
             .user_by_email("seeded@example.com")
@@ -643,6 +882,232 @@ mod tests {
         assert!(
             emails.iter().any(|e| e.verified),
             "the vouched credential must be verified — signin, not signup"
+        );
+    }
+
+    /// `on_conflict = "warning"` gates the EXISTING user completely —
+    /// `active`, `roles`, AND the vouched email: a credential-less user stays
+    /// credential-less until the operator switches the tenant to `update`
+    /// (the G-131 repair path) or attaches the credential out-of-band.
+    #[tokio::test]
+    async fn seed_user_warning_mode_skips_all_drift() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("uc-drift")
+            .await
+            .expect("tenant");
+        let mut tenant = storage.tenant_by_id("uc-drift").expect("tenant");
+        for r in ["user", "admin"] {
+            tenant
+                .role_create(&crate::role::Caller::Bootstrap, r, 0)
+                .await
+                .expect("role");
+        }
+        let dto = crate::user::UserDTO {
+            name: "u".into(),
+            active: true,
+            roles: vec!["user".into()],
+            email: None,
+        };
+        dto.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed user");
+        // A later config flips `active`, adds a role, AND vouches an email.
+        // Warning mode applies NONE of it — the user row is left untouched.
+        let drifted = crate::user::UserDTO {
+            active: false,
+            roles: vec!["admin".into(), "user".into()],
+            email: Some("U@Example.com".into()),
+            ..dto.clone()
+        };
+        drifted
+            .save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("re-seed");
+        let u = tenant.user("u").await.expect("user");
+        assert!(
+            u.active,
+            "warning mode must not apply the config's active flip"
+        );
+        let roles = tenant.user_roles(u.id).await.expect("roles");
+        let mut ids: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec!["user"],
+            "warning mode must not sync roles from the config"
+        );
+        assert!(
+            tenant.user_by_email("u@example.com").await.is_err(),
+            "warning mode must not attach the config's email — the repair \
+             path is on_conflict = \"update\""
+        );
+    }
+
+    /// `on_conflict = "update"`: a re-seed CONVERGES the existing user onto
+    /// the config — the role diff applies both ways (adding and stripping),
+    /// the `active` flip lands, and the vouched email attaches.
+    #[tokio::test]
+    async fn seed_user_update_mode_applies_drift() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("uc-upd")
+            .await
+            .expect("tenant");
+        let mut tenant = storage.tenant_by_id("uc-upd").expect("tenant");
+        for r in ["user", "admin"] {
+            tenant
+                .role_create(&crate::role::Caller::Bootstrap, r, 0)
+                .await
+                .expect("role");
+        }
+        let dto = crate::user::UserDTO {
+            name: "u".into(),
+            active: true,
+            roles: vec!["user".into()],
+            email: None,
+        };
+        dto.save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("seed user");
+        let grew = crate::user::UserDTO {
+            active: false,
+            roles: vec!["admin".into(), "user".into()],
+            email: Some("U@Example.com".into()),
+            ..dto.clone()
+        };
+        grew.save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("update re-seed");
+        let u = tenant.user("u").await.expect("user");
+        assert!(!u.active, "update mode must apply the active flip");
+        let roles = tenant.user_roles(u.id).await.expect("roles");
+        let mut ids: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["admin", "user"], "update mode must add the role");
+        // The vouched email attaches too — this IS the G-131 repair path
+        // under `update`: add the email, switch the tenant to update, restart.
+        let owner = tenant
+            .user_by_email("u@example.com")
+            .await
+            .expect("update mode must attach the vouched email");
+        assert_eq!(owner.id, u.id);
+        // Stripping works too: dropping a role from the config removes it.
+        let shrank = crate::user::UserDTO {
+            roles: vec!["user".into()],
+            ..grew.clone()
+        };
+        shrank
+            .save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("re-seed");
+        let roles = tenant.user_roles(u.id).await.expect("roles");
+        let mut ids: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["user"], "update mode must strip the dropped role");
+    }
+
+    /// `on_conflict = "warning"` for domains: an existing domain wins —
+    /// `cors` drift is NOT applied. `pages_dir` is file-based: seeding a
+    /// domain never writes it to the store (the boot reads it from the
+    /// config file instead), so there is nothing here to conflict with.
+    #[tokio::test]
+    async fn seed_domain_warning_mode_skips_drift() {
+        init_revocation_store().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("dom-drift")
+            .await
+            .expect("tenant");
+        let d1 = crate::domain::DomainDTO {
+            id: "drift.test".into(),
+            cors: vec!["https://a.test".into()],
+            acme_email: None,
+            cert: None,
+            key: None,
+            pages_dir: Some("/srv/pages-a".into()),
+            redirect_url: None,
+            cookie_scope: None,
+        };
+        let mut tenant = storage.tenant_by_id("dom-drift").expect("tenant");
+        d1.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("seed domain");
+        // Config edit: different cors.
+        let d2 = crate::domain::DomainDTO {
+            cors: vec!["https://b.test".into()],
+            ..d1.clone()
+        };
+        d2.save(&mut tenant, OnConflict::Warning)
+            .await
+            .expect("re-seed");
+        let dom = tenant.domain("drift.test").await.expect("domain");
+        assert_eq!(
+            dom.cors,
+            vec!["https://a.test".to_string()],
+            "warning mode must not apply the cors drift"
+        );
+    }
+
+    /// `on_conflict = "update"` for domains: an existing domain's mutable
+    /// fields converge onto the config — cors AND the acme_email credential
+    /// field are applied on restart.
+    #[tokio::test]
+    async fn seed_domain_update_mode_applies_drift() {
+        init_revocation_store().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage
+            .new_tenant("dom-upd")
+            .await
+            .expect("tenant");
+        let d1 = crate::domain::DomainDTO {
+            id: "upd.test".into(),
+            cors: vec!["https://a.test".into()],
+            acme_email: None,
+            cert: None,
+            key: None,
+            pages_dir: None,
+            redirect_url: None,
+            cookie_scope: None,
+        };
+        let mut tenant = storage.tenant_by_id("dom-upd").expect("tenant");
+        d1.save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("seed domain");
+        let d2 = crate::domain::DomainDTO {
+            cors: vec!["https://b.test".into()],
+            acme_email: Some("acme@upd.test".into()),
+            ..d1.clone()
+        };
+        d2.save(&mut tenant, OnConflict::Update)
+            .await
+            .expect("update re-seed");
+        let dom = tenant.domain("upd.test").await.expect("domain");
+        assert_eq!(
+            dom.cors,
+            vec!["https://b.test".to_string()],
+            "update mode must apply the cors edit"
+        );
+        assert_eq!(
+            dom.acme_email.as_deref(),
+            Some("acme@upd.test"),
+            "update mode must apply the acme_email edit"
         );
     }
 
@@ -765,11 +1230,13 @@ mod tests {
         );
     }
 
-    /// `[[seed.oauth2_clients]]` mirrors the provider seed: first-boot-wins
-    /// by `client_id` (drift is logged at boot, never applied) — an existing
-    /// client (including a deactivated one) is left untouched, so admin-side
-    /// edits win over the file — and the first boot provisions the client on
-    /// the tenant's first seeded domain with the admin form's defaults.
+    /// `[[seed.oauth2_clients]]` under the default `on_conflict = "warning"`:
+    /// first-boot-wins by `client_id` (drift is logged at boot, never applied)
+    /// — an existing client (including a deactivated one) is left untouched,
+    /// so admin-side edits win over the file — and the first boot provisions
+    /// the client on the tenant's first seeded domain with the admin form's
+    /// defaults. The `update` half is pinned by
+    /// `seed_oauth2_clients_update_mode_converges_active_client`.
     #[tokio::test]
     async fn seed_oauth2_clients_upserts_idempotently() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
@@ -870,7 +1337,7 @@ redirect_uris = ["https://rp.example.com/cb"]
     /// optional, and the missing backend is what makes discovery omit the
     /// mobile `otp` factor (the login page then hides it).
     #[tokio::test]
-    async fn seed_tenant_without_alisms_parses_and_loads_none() {
+    async fn seed_tenant_without_alisms_parses_with_no_sms_config() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut storage = crate::db::Storage::init(tmp.path())
@@ -885,9 +1352,10 @@ users = []
         let dto: super::TenantDTO =
             toml::from_str(raw).expect("dto parses without alisms");
         dto.save(&mut storage).await.expect("seed without alisms");
-        let mut tenant = storage.tenant_by_id("no-sms").expect("tenant");
+        // SMS config is file-based: no `[alisms]` block means the boot map
+        // simply has no SMS entry for this tenant's domain.
         assert!(
-            crate::config::OTPDTO::load(&mut tenant).await.is_none(),
+            dto.sms_config().is_none(),
             "no SMS backend means no mobile factor"
         );
     }

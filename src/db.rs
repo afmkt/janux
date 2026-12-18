@@ -746,6 +746,111 @@ async fn migrate_social_oauth2(path: &Path) {
     }
 }
 
+/// Move the OIDC runtime state out of the Config store and onto the tables
+/// that own it: `oidc.dcr` → `tenant_records.dcr_enabled`, and the
+/// `oidc.client.<client_id>` JSON blob → the metadata columns on
+/// `o_auth2_clients` (toasty's table name for the `OAuth2Client` model).
+/// The Config store is being removed entirely; a subsequent migration drops
+/// the table once the `Config` model is gone and these rows have been
+/// lifted. Idempotent: the ALTERs tolerate existing columns, and the UPDATEs
+/// simply re-match the same rows on a re-run. Fresh DBs (tables not created
+/// yet — `push_schema` runs after the migrations) are tolerated like the
+/// other migrations.
+async fn migrate_oidc_state(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        // Columns first — `push_schema` never emits ALTER TABLE, so a
+        // pre-existing DB gets them here; a fresh DB already has them from
+        // the model (tolerated below).
+        for sql in [
+            "ALTER TABLE tenant_records ADD COLUMN dcr_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE o_auth2_clients ADD COLUMN client_name TEXT",
+            "ALTER TABLE o_auth2_clients ADD COLUMN backchannel_logout_uri TEXT",
+            "ALTER TABLE o_auth2_clients ADD COLUMN post_logout_redirect_uris TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE o_auth2_clients ADD COLUMN dynamic BOOLEAN NOT NULL DEFAULT FALSE",
+        ] {
+            if let Err(e) = conn.execute(sql, ()).await {
+                let msg = e.to_string();
+                let tolerated = msg.contains("duplicate column")
+                    || msg.contains("already exists")
+                    || msg.contains("no such table");
+                if !tolerated {
+                    return Err(anyhow::anyhow!("{sql}: {msg}"));
+                }
+            }
+        }
+        // `oidc.dcr` rows → dcr_enabled. The stored value is the JSON
+        // literal `true`/`false` (the old config_set serialized it as text).
+        conn.execute(
+            "UPDATE tenant_records SET dcr_enabled = TRUE WHERE id IN (
+                SELECT tenant_id FROM configs
+                WHERE id = 'oidc.dcr' AND value = 'true'
+            )",
+            (),
+        )
+        .await?;
+        // `oidc.client.<id>` rows → the metadata columns. The stored value
+        // is the ClientMeta JSON; `json_extract` lifts each field (a missing
+        // key extracts to SQL NULL → None / COALESCE defaults). The URIs
+        // column keeps the JSON-array text form the model's Vec<String>
+        // codec stores.
+        conn.execute(
+            "UPDATE o_auth2_clients SET
+                client_name = (SELECT json_extract(c.value, '$.client_name') FROM configs c
+                                 WHERE c.id = 'oidc.client.' || o_auth2_clients.id),
+                backchannel_logout_uri = (SELECT json_extract(c.value, '$.backchannel_logout_uri') FROM configs c
+                                 WHERE c.id = 'oidc.client.' || o_auth2_clients.id),
+                post_logout_redirect_uris = COALESCE(
+                    (SELECT json_extract(c.value, '$.post_logout_redirect_uris') FROM configs c
+                      WHERE c.id = 'oidc.client.' || o_auth2_clients.id),
+                    '[]'),
+                dynamic = COALESCE(
+                    (SELECT json_extract(c.value, '$.dynamic') FROM configs c
+                      WHERE c.id = 'oidc.client.' || o_auth2_clients.id),
+                    0)
+             WHERE EXISTS (SELECT 1 FROM configs c WHERE c.id = 'oidc.client.' || o_auth2_clients.id)",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("no such table") || msg.contains("no such column");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "OIDC state migration skipped: {msg}"
+            );
+        }
+    }
+}
+
+/// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
+/// so the OIDC rows it still owned have been lifted onto their columns by
+/// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
+/// the table at all — the `Config` model is gone from `push_schema`.
+async fn drop_config_store(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute("DROP TABLE IF EXISTS configs", ()).await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        if !msg.contains("no such table") {
+            tracing::warn!(
+                db = %path.display(),
+                "config-store drop migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// Open a `toasty::Db` for the given model set, from an optional database URL
 /// or a default local turso file path.
 ///
@@ -863,6 +968,8 @@ async fn open_shared_db(
         migrate_key_retired(default_path).await;
         migrate_social_redirect_uri(default_path).await;
         migrate_social_oauth2(default_path).await;
+        migrate_oidc_state(default_path).await;
+        drop_config_store(default_path).await;
     }
     match database_url {
         None => info!("opening shared tenant database {}", default_path.display()),
@@ -960,11 +1067,6 @@ impl Storage {
             .get_mut(&tenant_name)
             .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant_name))?;
         tenant.domain_delete(domain).await?;
-        // Drop the pages-override binding too, so re-registering this
-        // domain later does not resurrect a stale override dir at boot.
-        tenant
-            .config_delete(&crate::pages::pages_config_key(domain))
-            .await?;
 
         self.router.remove(domain);
         Ok(())
@@ -1267,7 +1369,6 @@ pub struct RekeyReport {
     pub signing_keys: usize,
     pub provider_secrets: usize,
     pub totp_secrets: usize,
-    pub config_secrets: usize,
     /// Rows that were still LEGACY PLAINTEXT and got upgraded to
     /// ciphertext under the new key on the way through.
     pub legacy_upgraded: usize,
@@ -1348,31 +1449,6 @@ pub async fn rekey_data_dir(
         let (n, legacy) = tenant.rekey_totp_secrets(&new_cipher).await?;
         report.totp_secrets += n;
         report.legacy_upgraded += legacy;
-
-        // Config-stored provider credentials (JSON-encoded ciphertext;
-        // legacy rows hold the plaintext string).
-        for name in [
-            crate::config::RESEND_KEY,
-            crate::config::OTP_API_SECRET,
-            crate::config::OTP_API_KEY,
-        ] {
-            let Some(value) = tenant.config_get(name).await else {
-                continue;
-            };
-            let Some(stored) = value.as_str() else {
-                continue;
-            };
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(stored) {
-                Ok(s) => (s, false),
-                Err(_) => (stored.to_string(), true),
-            };
-            let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
-            tenant.config_set(name, serde_json::json!(ct)).await?;
-            report.config_secrets += 1;
-            if was_legacy {
-                report.legacy_upgraded += 1;
-            }
-        }
     }
     Ok(report)
 }
@@ -3611,16 +3687,6 @@ mod tests {
                 )
                 .await
                 .expect("provider");
-            crate::config::ResendDTO {
-                from: "noreply@rk.local".into(),
-                resend_key: "re_secret".into(),
-                template: "./template/email/verify.html".into(),
-                verify_url: "http://rk.local/login".into(),
-                base_url: None,
-            }
-            .save(&mut tenant)
-            .await
-            .expect("resend config");
         }
 
         let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
@@ -3629,7 +3695,6 @@ mod tests {
         assert_eq!(report.tenants, 1);
         assert_eq!(report.signing_keys, 1);
         assert_eq!(report.provider_secrets, 1);
-        assert!(report.config_secrets >= 1, "{report:?}");
 
         let cipher = crate::crypto::parse_key_hex(&new_hex).expect("cipher");
         let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
@@ -3652,16 +3717,106 @@ mod tests {
                 .expect("provider secret"),
             "provider-secret"
         );
+    }
 
-        let raw = tenant
-            .config_get(crate::config::RESEND_KEY)
+    /// `migrate_oidc_state` lifts the Config-store OIDC rows onto the
+    /// columns that own them: `oidc.dcr` → `tenant_records.dcr_enabled`, the
+    /// `oidc.client.<id>` JSON blob → the OAuth2Client metadata columns.
+    /// Simulates the pre-removal database by hand-crafting the Config-store
+    /// table with raw SQL (the columns start at their defaults), runs the
+    /// migration, and reads the state back through the model.
+    #[tokio::test]
+    async fn migrate_oidc_state_lifts_config_store_rows() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        {
+            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("mig").await.expect("tenant");
+            storage
+                .add_domain("mig.local", "mig")
+                .await
+                .expect("domain");
+            let mut tenant = storage.tenant_by_id("mig").expect("tenant");
+            tenant
+                .oauth2client_create(
+                    "mig.local",
+                    "my-app",
+                    "s3cret",
+                    &["https://rp.example.com/cb"],
+                    "authorization_code",
+                    "code",
+                    "client_secret_post",
+                    "openid email profile",
+                    true,
+                )
+                .await
+                .expect("client");
+            // The pre-migration state: the columns sit at their defaults.
+            assert!(
+                !tenant.dcr_enabled().await,
+                "dcr_enabled reads the COLUMN — still default pre-migration"
+            );
+            let meta = tenant.client_meta_load("my-app").await.expect("meta");
+            assert!(
+                meta.client_name.is_none(),
+                "the metadata columns still default pre-migration"
+            );
+        } // storage dropped — the migration opens its own connection.
+
+        // Simulate the pre-removal database: hand-craft the Config-store
+        // table (a fresh build never creates it — the `Config` model is
+        // gone) holding the OIDC rows the old code seeded there.
+        {
+            let db = turso::Builder::new_local(
+                &tmp.path().join("janux.db").display().to_string(),
+            )
+            .build()
             .await
-            .and_then(|v| v.as_str().map(str::to_string))
-            .expect("resend key row");
-        assert_eq!(
-            crate::crypto::decrypt_secret_with(&cipher, &raw).expect("config secret"),
-            "re_secret"
+            .expect("turso open");
+            let conn = db.connect().expect("connect");
+            conn.execute(
+                "CREATE TABLE configs (tenant_id TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (tenant_id, id))",
+                (),
+            )
+            .await
+            .expect("create configs");
+            conn.execute(
+                "INSERT INTO configs VALUES ('mig', 'oidc.dcr', 'true')",
+                (),
+            )
+            .await
+            .expect("dcr row");
+            conn.execute(
+                r#"INSERT INTO configs VALUES ('mig', 'oidc.client.my-app', '{"client_name": "My App", "backchannel_logout_uri": "https://rp.example.com/logout", "post_logout_redirect_uris": ["https://rp.example.com/lob"], "dynamic": true}')"#,
+                (),
+            )
+            .await
+            .expect("meta row");
+        } // connection dropped.
+
+        crate::db::migrate_oidc_state(&tmp.path().join("janux.db")).await;
+
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
+        let mut tenant = storage.tenant_by_id("mig").expect("tenant");
+        assert!(
+            tenant.dcr_enabled().await,
+            "oidc.dcr must land on tenant_records.dcr_enabled"
         );
+        let meta = tenant
+            .client_meta_load("my-app")
+            .await
+            .expect("client exists");
+        assert_eq!(meta.client_name.as_deref(), Some("My App"));
+        assert_eq!(
+            meta.backchannel_logout_uri.as_deref(),
+            Some("https://rp.example.com/logout")
+        );
+        assert_eq!(
+            meta.post_logout_redirect_uris,
+            vec!["https://rp.example.com/lob".to_string()],
+            "the JSON-array text must read back as the Vec<String> column"
+        );
+        assert!(meta.dynamic, "dynamic provenance must survive the lift");
     }
 
     /// M8: `new_tenant`'s duplicate check must consult the TENANT map. A

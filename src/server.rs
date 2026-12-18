@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use salvo::server::ServerHandle;
 
 use tokio::signal;
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct BindConfig {
     pub address: String,
     pub port: u16,
@@ -297,7 +297,9 @@ where
     server.serve(router).await;
 }
 
-#[derive(Debug, Deserialize, Clone)]
+/// `Default` yields an empty config (no seed, no bind address) — a carrier
+/// for test harnesses and callers that build the state from other sources.
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct JanuxConfig {
     pub data_dir: String,
     /// Optional database connection URL. janux runs against ONE database:
@@ -445,10 +447,22 @@ pub struct ServerStateInner {
     /// tenant/path resolution (see `JanuxConfig::trust_forwarded_headers`).
     pub trust_forwarded_headers: bool,
     /// domain -> canonicalized frontend override root (`crate::pages`).
-    /// Built once at boot from the tenant Config store (seeded via
-    /// `pages_dir` in the seed config); overrides are config-file-only, so
-    /// the cache never needs invalidation at runtime.
+    /// Built once at boot from the seed config (`pages_dir` per domain in
+    /// janux.toml — file-based, never stored); overrides are config-file-only,
+    /// so the cache never needs invalidation at runtime.
     pub pages_dirs: dashmap::DashMap<String, std::path::PathBuf>,
+    // ── File-based per-domain config, resolved from the seed file at boot ──
+    // None of these maps is stored in the database: janux.toml is the single
+    // source of truth, these are the boot-time reads, and `on_conflict` does
+    // not apply to them. Edit the file, restart, done.
+    /// domain -> session settings (`cookie_scope` / `redirect_url`).
+    pub session_settings: dashmap::DashMap<String, crate::config::SessionDTO>,
+    /// domain -> resolved mail-backend config (`[seed.smtp]` & co).
+    pub mail: dashmap::DashMap<String, crate::mailer::TenantMailConfig>,
+    /// domain -> SMS (Aliyun OTP) config (`[seed.alisms]`).
+    pub sms: dashmap::DashMap<String, crate::config::OTPDTO>,
+    /// domain -> admin picker's social-provider presets.
+    pub presets: dashmap::DashMap<String, Vec<crate::config::ProviderPreset>>,
     /// When a forwarded forward-auth probe is unauthenticated, respond 303 to
     /// `/login` instead of 401. See `JanuxConfig::forward_auth_redirect`.
     pub forward_auth_redirect: bool,
@@ -476,61 +490,132 @@ impl std::ops::Deref for ServerState {
     }
 }
 
-/// Collect the per-domain frontend override dirs from the tenant Config
-/// stores (key `pages.<domain>`, seeded via `DomainDTO::pages_dir`) and
-/// run the boot-time version drift check on each. Canonicalized once here
-/// so request-time confinement compares against an absolute, `..`-free
-/// root; a dir that cannot be canonicalized (missing at boot) is kept as
-/// an absolute path — per-file lookups then miss and fall back to the
-/// embedded frontend.
-async fn load_pages_dirs(storage: &Storage) -> dashmap::DashMap<String, std::path::PathBuf> {
+/// Collect the per-domain frontend override dirs from the SEED CONFIG
+/// (`pages_dir` on each `domains = [...]` entry — file-based by design: the
+/// dir is read here at boot and never stored in the database) and run the
+/// boot-time version drift check on each. Canonicalized once here so
+/// request-time confinement compares against an absolute, `..`-free root; a
+/// dir that cannot be canonicalized (missing at boot) is kept as an absolute
+/// path — per-file lookups then miss and fall back to the embedded frontend.
+fn load_pages_dirs(config: &JanuxConfig) -> dashmap::DashMap<String, std::path::PathBuf> {
     let map = dashmap::DashMap::new();
-    // Snapshot the domain list first: tenant_by_domain re-borrows the
-    // router map, so holding an iterator across the await would deadlock
-    // on a DashMap shard.
-    let domains: Vec<String> = storage
-        .router
-        .iter()
-        .map(|entry| entry.key().clone())
-        .collect();
-    for domain in domains {
-        let Some(mut tenant) = storage.tenant_by_domain(&domain) else {
-            continue;
-        };
-        let Some(dir) = tenant
-            .config_get(&crate::pages::pages_config_key(&domain))
-            .await
-            .and_then(|v| v.as_str().map(str::to_string))
-        else {
-            continue;
-        };
-        let path = std::path::PathBuf::from(&dir);
-        let root = std::fs::canonicalize(&path)
-            .or_else(|_| std::path::absolute(&path))
-            .unwrap_or(path);
-        crate::pages::check_drift(&domain, &root);
-        map.insert(domain, root);
+    let Some(seed) = &config.seed else {
+        return map;
+    };
+    for tenant in seed {
+        for d in tenant.domains() {
+            let Some(dir) = &d.pages_dir else {
+                continue;
+            };
+            let path = std::path::PathBuf::from(dir);
+            let root = std::fs::canonicalize(&path)
+                .or_else(|_| std::path::absolute(&path))
+                .unwrap_or(path);
+            crate::pages::check_drift(&d.id, &root);
+            map.insert(d.id.clone(), root);
+        }
     }
     map
 }
 
 impl ServerState {
     /// Build the process-wide server state from the storage backend and the
-    /// boot config.
+    /// boot config. `config` is the ONLY source for the file-based per-domain
+    /// maps (`pages_dirs`, `session_settings`, `mail`, `sms`, `presets`) —
+    /// none of them is stored in the database, so `on_conflict` never
+    /// applies to them: edit janux.toml, restart, done.
     pub async fn create_with(
         storage: Storage,
         trust_forwarded_headers: bool,
         forward_auth_redirect: bool,
+        config: &JanuxConfig,
     ) -> Result<ServerState> {
-        let pages_dirs = load_pages_dirs(&storage).await;
+        let pages_dirs = load_pages_dirs(config);
+        // File-based per-domain config, resolved once here. Mail/SMS/presets
+        // are tenant-level in the seed file but keyed by domain below: every
+        // request path resolves domain → tenant anyway, and a tenant whose
+        // domains are not seeded is unreachable regardless.
+        let session_settings = dashmap::DashMap::new();
+        let mail = dashmap::DashMap::new();
+        let sms = dashmap::DashMap::new();
+        let presets = dashmap::DashMap::new();
+        if let Some(seeds) = &config.seed {
+            for t in seeds {
+                let mail_cfg = t.mail_config();
+                let sms_cfg = t.sms_config();
+                let tenant_presets = t.presets();
+                for d in t.domains() {
+                    let session = crate::config::SessionDTO {
+                        redirect_url: d.redirect_url.clone(),
+                        cookie_scope: d.cookie_scope.clone(),
+                    };
+                    if session.redirect_url.is_some() || session.cookie_scope.is_some() {
+                        // cookie_scope is validated unconditionally
+                        // (fail-closed at boot, exactly as the old
+                        // SessionDTO::save did): a malformed or too-broad
+                        // scope is a config error, never a runtime surprise.
+                        if let Some(scope) = &session.cookie_scope {
+                            crate::utils::validate_cookie_scope(scope, &d.id).map_err(|e| {
+                                anyhow::anyhow!("invalid cookie_scope at domain {}: {e}", d.id)
+                            })?;
+                        }
+                        session_settings.insert(d.id.clone(), session);
+                    }
+                    if let Some(m) = &mail_cfg {
+                        mail.insert(d.id.clone(), m.clone());
+                    }
+                    if let Some(o) = &sms_cfg {
+                        sms.insert(d.id.clone(), o.clone());
+                    }
+                    if !tenant_presets.is_empty() {
+                        presets.insert(d.id.clone(), tenant_presets.clone());
+                    }
+                }
+            }
+        }
         Ok(ServerState {
             inner: std::sync::Arc::new(ServerStateInner {
                 storage,
                 trust_forwarded_headers,
                 forward_auth_redirect,
                 pages_dirs,
+                session_settings,
+                mail,
+                sms,
+                presets,
             }),
         })
+    }
+
+    /// The per-domain session settings (`cookie_scope` / `redirect_url`)
+    /// resolved from the config file at boot. An unknown domain — or one
+    /// that declared neither field — reads as the defaults: host-only
+    /// cookie, bare relative `/login` redirect.
+    pub fn session_config(&self, domain: &str) -> crate::config::SessionDTO {
+        self.session_settings
+            .get(domain)
+            .map(|r| r.value().clone())
+            .unwrap_or_default()
+    }
+
+    /// The resolved mail-backend config for a domain (file-based, boot-time).
+    /// `None` = no backend configured — the email factor is unavailable.
+    pub fn mail_config(&self, domain: &str) -> Option<crate::mailer::TenantMailConfig> {
+        self.mail.get(domain).map(|r| r.value().clone())
+    }
+
+    /// The SMS (Aliyun OTP) config for a domain, if the seed file carries
+    /// one for the owning tenant.
+    pub fn otp_config(&self, domain: &str) -> Option<crate::config::OTPDTO> {
+        self.sms.get(domain).map(|r| r.value().clone())
+    }
+
+    /// The admin picker's social-provider presets for a domain.
+    pub fn presets_for(&self, domain: &str) -> Vec<crate::config::ProviderPreset> {
+        self.presets
+            .get(domain)
+            .map(|r| r.value().clone())
+            .unwrap_or_default()
     }
 
     pub async fn load_server_config(&self) -> Result<VHostConfig> {
@@ -553,6 +638,136 @@ impl ServerState {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// `pages_dir` is file-based: the boot override map is built from the
+    /// seed config — never from the database — and domains without a
+    /// `pages_dir` are simply not mapped.
+    #[test]
+    fn load_pages_dirs_reads_the_seed_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pages = tmp.path().join("pages");
+        std::fs::create_dir(&pages).unwrap();
+
+        let dto: crate::seed::TenantDTO = toml::from_str(&format!(
+            r#"
+name = "pd-test"
+domains = [
+  {{ id = "with.test", cors = [], pages_dir = "{}" }},
+  {{ id = "without.test", cors = [] }}
+]
+"#,
+            pages.display()
+        ))
+        .unwrap();
+        let config = JanuxConfig {
+            seed: Some(vec![dto]),
+            ..JanuxConfig::default()
+        };
+        let map = load_pages_dirs(&config);
+        assert_eq!(
+            map.len(),
+            1,
+            "only domains declaring a pages_dir are mapped"
+        );
+        let root = map
+            .get("with.test")
+            .map(|r| r.value().clone())
+            .expect("with.test must be mapped");
+        assert_eq!(root, std::fs::canonicalize(&pages).unwrap());
+    }
+
+    /// The file-based per-domain maps are fed ONLY by the seed config:
+    /// session settings, the mail backend, the SMS config and the picker
+    /// presets all resolve at boot — nothing is stored, nothing is seeded,
+    /// and `on_conflict` has no say in any of it. An unknown domain reads
+    /// as the documented defaults.
+    #[tokio::test]
+    async fn create_with_resolves_the_file_based_boot_maps() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let dto: crate::seed::TenantDTO = toml::from_str(r#"
+name = "boot"
+domains = [{ id = "app.boot.test", cors = [], redirect_url = "https://auth.boot.test", cookie_scope = "boot.test" }]
+
+[smtp]
+host = "mail.boot.test"
+from = "noreply@boot.test"
+template = "verify.html"
+verify_url = "https://boot.test/login"
+
+[alisms]
+api_key = "k"
+api_secret = "s"
+template_code = "t"
+sign_name = "n"
+region_id = "cn-test"
+endpoint = "127.0.0.1:9"
+
+[social]
+presets = [{ name = "Google", issuer_url = "https://accounts.google.com" }]
+"#)
+        .expect("dto parses");
+        let config = JanuxConfig {
+            seed: Some(vec![dto]),
+            ..JanuxConfig::default()
+        };
+        let state = ServerState::create_with(storage, false, false, &config)
+            .await
+            .expect("state");
+
+        // Session settings resolve per domain.
+        let session = state.session_config("app.boot.test");
+        assert_eq!(
+            session.redirect_url.as_deref(),
+            Some("https://auth.boot.test")
+        );
+        assert_eq!(session.cookie_scope.as_deref(), Some("boot.test"));
+        // The mail backend resolves to the SMTP relay.
+        let mail = state.mail_config("app.boot.test").expect("mail config");
+        assert_eq!(mail.smtp.as_ref().expect("smtp").host, "mail.boot.test");
+        // The SMS config resolves.
+        assert_eq!(
+            state.otp_config("app.boot.test").expect("otp").api_key,
+            "k"
+        );
+        // The picker presets resolve.
+        let presets = state.presets_for("app.boot.test");
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "Google");
+
+        // An unknown domain reads as the defaults.
+        assert!(state.mail_config("other.test").is_none());
+        assert!(state.otp_config("other.test").is_none());
+        assert!(state.presets_for("other.test").is_empty());
+        let none = state.session_config("other.test");
+        assert!(none.redirect_url.is_none() && none.cookie_scope.is_none());
+    }
+
+    /// A malformed `cookie_scope` fails the boot unconditionally — the
+    /// validation is fail-closed config checking, not a conflict decision,
+    /// so it applies to file-based config exactly as it did to the store.
+    #[tokio::test]
+    async fn create_with_rejects_a_malformed_cookie_scope() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let dto: crate::seed::TenantDTO = toml::from_str(r#"
+name = "bad"
+domains = [{ id = "bad.test", cors = [], cookie_scope = "-bad.scope" }]
+"#)
+        .expect("dto parses");
+        let config = JanuxConfig {
+            seed: Some(vec![dto]),
+            ..JanuxConfig::default()
+        };
+        match ServerState::create_with(storage, false, false, &config).await {
+            Ok(_) => panic!("a malformed scope must fail the boot"),
+            Err(e) => assert!(e.to_string().contains("cookie_scope"), "{e:#}"),
+        }
+    }
 
     #[test]
     fn load_from_merges_multiple_files() {

@@ -1,4 +1,6 @@
+use crate::config::OnConflict;
 use crate::domain::Domain;
+use crate::tenant::TenantRecord;
 use crate::utils::ApiProblem;
 use crate::utils::{ApiResponse, Page};
 use argon2::password_hash::SaltString;
@@ -69,6 +71,30 @@ pub struct OAuth2Client {
     /// Set `false` for opaque `client_id` behavior (legacy).
     #[default(true)]
     pub aud_is_domain: bool,
+
+    // ── Extended OIDC metadata (formerly the `oidc.client.<id>` Config-store
+    // blob; migrated onto these columns once, at boot) ──────────────────────
+
+    /// RFC 7591 §2 `client_name`: the human-readable name of the client.
+    #[default(None)]
+    pub client_name: Option<String>,
+
+    /// Back-Channel Logout 1.0 §2.1 delivery URI; `None` = the client does
+    /// not participate in back-channel logout.
+    #[default(None)]
+    pub backchannel_logout_uri: Option<String>,
+
+    /// `post_logout_redirect_uri`s accepted at `/end_session` (RP-Initiated
+    /// Logout 1.0 §2 — "previously registered"), stored as a JSON document
+    /// like `Domain.cors`. Checked in addition to the client's registered
+    /// redirect URIs.
+    #[default(Vec::<String>::new())]
+    pub post_logout_redirect_uris: Vec<String>,
+
+    /// True when the client was created through Dynamic Client Registration
+    /// (RFC 7591) rather than the admin API.
+    #[default(false)]
+    pub dynamic: bool,
 
     #[auto]
     pub updated_at: jiff::Timestamp,
@@ -163,15 +189,12 @@ pub struct AuthGrant {
     pub o_auth2_client: Deferred<OAuth2Client>,
 }
 
-/// Extended OIDC client metadata that the `OAuth2Client` table does not
-/// carry: RP-Initiated Logout redirect URIs, the Back-Channel Logout
-/// delivery URI, and provenance (dynamic registration).
-///
-/// Stored in the tenant `Config` key-value store under
-/// `oidc.client.<client_id>` rather than as table columns: `Config` is
-/// the established migration-free extension point (same pattern as
-/// `ResendDTO` / `OTPDTO`), so extending client metadata never depends on
-/// a schema change reaching an existing database.
+/// Extended OIDC client metadata that lives as columns on the
+/// [`OAuth2Client`] row (client_name, backchannel_logout_uri,
+/// post_logout_redirect_uris, dynamic). It used to be a JSON blob in the
+/// tenant Config key-value store under `oidc.client.<client_id>`; the store
+/// is gone — runtime state belongs on the table that owns it, and
+/// `migrate_oidc_state` (db.rs) moved the old rows onto the columns once.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClientMeta {
     /// Human-readable client name (RFC 7591 §2 `client_name`).
@@ -191,11 +214,6 @@ pub struct ClientMeta {
     #[serde(default)]
     pub dynamic: bool,
 }
-
-/// Config key prefix for per-client extended metadata.
-pub const CLIENT_META_PREFIX: &str = "oidc.client.";
-/// Config key holding the tenant's Dynamic Client Registration switch.
-pub const DCR_CONFIG_KEY: &str = "oidc.dcr";
 
 #[derive(Serialize, ToSchema)]
 pub struct OAuth2ClientDto {
@@ -361,18 +379,21 @@ impl crate::db::Tenant {
         .await
     }
 
-    /// Boot-time seeding for `[[seed.oauth2_clients]]` — mirrors
-    /// [`SocialProvider::provider_seed`](crate::social::SocialProvider::provider_seed):
-    /// an existing client with this id (ACTIVE or deactivated) is left entirely
-    /// untouched, so admin-side edits, secret rotations, and deactivations win
-    /// over the config file, and a restart never resurrects a deleted client.
-    /// When the config has DRIFTED from the matched row,
-    /// [`Self::warn_oauth2client_seed_drift`] logs the differing fields — the
-    /// config edit is still NOT applied (`client_secret` is one-way hashed at
-    /// write, so secret drift is undetectable here by design). Only a
+    /// Boot-time seeding for `[[seed.oauth2_clients]]`, honoring the entry's
+    /// [`OnConflict`](crate::config::OnConflict) policy — mirrors
+    /// [`SocialProvider::provider_seed`](crate::social::SocialProvider::provider_seed).
+    /// Matches on `client_id` (scoped to this tenant's domains). `Warning`
+    /// (default): an existing client — ACTIVE or deactivated — is left entirely
+    /// untouched and config drift is logged (admin-side edits, secret
+    /// rotations, and deactivations win over the file; a restart never
+    /// resurrects a deleted client). `Update`: the file is authoritative —
+    /// every mutable field of an ACTIVE client converges onto the config,
+    /// `client_secret` and `domain` included (see
+    /// [`Self::oauth2client_seed_update`]), and a DEACTIVATED client is
+    /// resurrected by re-registering it with the config's credential — to
+    /// keep a client dead, remove the entry from the config. Only a
     /// brand-new client is created; the plaintext secret is hashed and
-    /// encrypted at rest by the same `oauth2client_create` path the admin UI
-    /// uses.
+    /// stored by the same `oauth2client_create` path the admin UI uses.
     #[allow(clippy::too_many_arguments)]
     pub async fn oauth2client_seed(
         &mut self,
@@ -385,6 +406,7 @@ impl crate::db::Tenant {
         auth_method: &str,
         default_scopes: &str,
         aud_is_domain: bool,
+        on_conflict: OnConflict,
     ) -> anyhow::Result<()> {
         // §7: the idempotency check is scoped to THIS tenant. `OAuth2Client.id`
         // is a global PK, so a bare `get_by_id(id).is_ok()` would treat
@@ -396,17 +418,95 @@ impl crate::db::Tenant {
         if let Ok(existing) = OAuth2Client::get_by_id(&mut self.database, id).await
             && self.domain_belongs_to_tenant(&existing.domain_id).await
         {
-            self.warn_oauth2client_seed_drift(
-                &existing,
-                domain,
-                redirect_uris,
-                grant_types,
-                response_types,
-                auth_method,
-                default_scopes,
-                aud_is_domain,
-            )
-            .await;
+            if !existing.active {
+                // A soft-deleted slot. Warning mode: the admin-side
+                // deactivation wins — never resurrect; drift on a dead row is
+                // still reported so the divergence stays visible.
+                let drift = self
+                    .collect_oauth2client_seed_drift(
+                        &existing,
+                        secret,
+                        domain,
+                        redirect_uris,
+                        grant_types,
+                        response_types,
+                        auth_method,
+                        default_scopes,
+                        aud_is_domain,
+                    )
+                    .await?;
+                if matches!(on_conflict, OnConflict::Warning) {
+                    Self::warn_oauth2client_seed_drift(&existing, &drift);
+                    return Ok(());
+                }
+                // Update mode: the file wins fully — re-register the client
+                // with the config's credential. `upsert_client` wipes the
+                // dead slot's URIs and mints a fresh uuid, so tokens leaked
+                // before the deactivation stay revoked (G-123). A config that
+                // MOVED the client to another domain needs the stale slot
+                // wiped first, or the re-registration lands nowhere.
+                if existing.domain_id != domain {
+                    for r in self.oauth2client_redirect_uris(id).await? {
+                        RedirectURI::delete_by_client_id_and_uri(&mut self.database, id, &r.uri)
+                            .await?;
+                    }
+                    OAuth2Client::delete_by_id(&mut self.database, id).await?;
+                }
+                self.oauth2client_create(
+                    domain,
+                    id,
+                    secret,
+                    redirect_uris,
+                    grant_types,
+                    response_types,
+                    auth_method,
+                    default_scopes,
+                    aud_is_domain,
+                )
+                .await?;
+                tracing::info!(
+                    client_id = %id,
+                    "oauth2 client seed: on_conflict = \"update\" — resurrected \
+                     the deactivated client from the config"
+                );
+                return Ok(());
+            }
+            let drift = self
+                .collect_oauth2client_seed_drift(
+                    &existing,
+                    secret,
+                    domain,
+                    redirect_uris,
+                    grant_types,
+                    response_types,
+                    auth_method,
+                    default_scopes,
+                    aud_is_domain,
+                )
+                .await?;
+            if drift.is_empty() {
+                return Ok(());
+            }
+            match on_conflict {
+                OnConflict::Warning => {
+                    Self::warn_oauth2client_seed_drift(&existing, &drift);
+                }
+                OnConflict::Update => {
+                    self.oauth2client_seed_update(
+                        &existing,
+                        &drift,
+                        secret,
+                        domain,
+                        redirect_uris,
+                        grant_types,
+                        response_types,
+                        auth_method,
+                        default_scopes,
+                        aud_is_domain,
+                    )
+                    .await?;
+                }
+            }
             return Ok(());
         }
         self.oauth2client_create(
@@ -423,17 +523,18 @@ impl crate::db::Tenant {
         .await
     }
 
-    /// Diff a seed entry against the existing client row it matched and log
-    /// what the first-boot-wins seed will NOT apply — the same contract
-    /// [`SocialProvider::provider_seed`] has: a reboot against an UNCHANGED
-    /// file is a silent no-op, but a config edit that drifted from the live
-    /// row (admin-side edits, rotations, and deactivations all win) is
-    /// reported instead of vanishing. `client_secret` is one-way hashed at
-    /// write, so secret drift is undetectable here and never part of the diff.
+    /// The fields in which a seed entry differs from the matched client row —
+    /// neutral phrasing, so both conflict modes can log it. `client_secret`
+    /// is diffed like any other field: the stored value is a one-way Argon2
+    /// hash, so the config's plaintext is VERIFIED against it — a mismatch is
+    /// drift (only the fact is logged, never a value). Redirect URIs compare
+    /// as sets (order and duplicates are not drift); space-separated lists
+    /// compare order-insensitively.
     #[allow(clippy::too_many_arguments)]
-    async fn warn_oauth2client_seed_drift(
+    async fn collect_oauth2client_seed_drift(
         &mut self,
         existing: &OAuth2Client,
+        seed_secret: &str,
         seed_domain: &str,
         seed_redirect_uris: &[&str],
         seed_grant_types: &str,
@@ -441,19 +542,18 @@ impl crate::db::Tenant {
         seed_auth_method: &str,
         seed_scope: &str,
         seed_aud_is_domain: bool,
-    ) {
+    ) -> anyhow::Result<Vec<String>> {
         let mut drift: Vec<String> = Vec::new();
+        if !existing.verify_password(seed_secret)? {
+            drift.push("client_secret differs (config)".to_string());
+        }
         if existing.domain_id != seed_domain {
             drift.push(format!(
                 "domain '{}' -> '{}' (config)",
                 existing.domain_id, seed_domain
             ));
         }
-        // Redirect URIs compare as SETS: order and duplicates are not drift.
-        let stored = self
-            .oauth2client_redirect_uris(&existing.id)
-            .await
-            .unwrap_or_default();
+        let stored = self.oauth2client_redirect_uris(&existing.id).await?;
         let mut stored_uris: Vec<&str> = stored.iter().map(|r| r.uri.as_str()).collect();
         stored_uris.sort_unstable();
         stored_uris.dedup();
@@ -502,16 +602,101 @@ impl crate::db::Tenant {
                 existing.aud_is_domain, seed_aud_is_domain
             ));
         }
-        if !drift.is_empty() {
-            tracing::warn!(
-                client_id = %existing.id,
-                drifted = %drift.join("; "),
-                "oauth2 client seed entry matches an existing row but the config \
-                 has drifted — first-boot-wins seeding does NOT apply config \
-                 edits (admin-side edits, rotations, and deactivations win); \
-                 remove the client and restart, or wipe the data volume, to apply"
-            );
+        Ok(drift)
+    }
+
+    /// `on_conflict = "warning"` (the default): the existing row wins — log
+    /// what the config wanted to change and the ways to apply it.
+    fn warn_oauth2client_seed_drift(existing: &OAuth2Client, drift: &[String]) {
+        if drift.is_empty() {
+            return;
         }
+        tracing::warn!(
+            client_id = %existing.id,
+            drifted = %drift.join("; "),
+            "oauth2 client seed entry matches an existing row but the config \
+             has drifted — on_conflict = \"warning\" (the default) does NOT \
+             apply config edits; set on_conflict = \"update\", remove the \
+             client and restart, or wipe the data volume, to apply"
+        );
+    }
+
+    /// `on_conflict = "update"` for one OAuth2 client: converge EVERY mutable
+    /// field of an ACTIVE row onto the config — `client_secret` included,
+    /// like every other field. The stored secret is a one-way Argon2 hash,
+    /// so drift is detected by verifying the config's plaintext against it;
+    /// re-applying replaces the stored hash (the previous secret stops
+    /// verifying). NOTE: a moved client's `aud` claim follows the new domain
+    /// (tokens are issued with the request domain as `aud`, and issuance
+    /// requires the request domain to BE the client's registered domain), so
+    /// RPs validating `aud` see the change.
+    #[allow(clippy::too_many_arguments)]
+    async fn oauth2client_seed_update(
+        &mut self,
+        existing: &OAuth2Client,
+        drift: &[String],
+        seed_secret: &str,
+        seed_domain: &str,
+        seed_redirect_uris: &[&str],
+        seed_grant_types: &str,
+        seed_response_types: &str,
+        seed_auth_method: &str,
+        seed_scope: &str,
+        seed_aud_is_domain: bool,
+    ) -> anyhow::Result<()> {
+        // The secret is a normal field: write it only when it actually
+        // drifted (re-hashing on every boot would churn the row and break
+        // the no-op contract).
+        if !existing.verify_password(seed_secret)? {
+            OAuth2Client::update_by_id(&existing.id)
+                .client_secret_hash(OAuth2Client::hash_secret(seed_secret)?)
+                .exec(&mut self.database)
+                .await?;
+        }
+        // Replace the redirect-URI child set only when it actually differs
+        // (delete+insert churns created_at/updated_at on every row).
+        let stored = self.oauth2client_redirect_uris(&existing.id).await?;
+        let mut stored_uris: Vec<&str> = stored.iter().map(|r| r.uri.as_str()).collect();
+        stored_uris.sort_unstable();
+        stored_uris.dedup();
+        let mut seed_uris: Vec<&str> = seed_redirect_uris.to_vec();
+        seed_uris.sort_unstable();
+        seed_uris.dedup();
+        if stored_uris != seed_uris {
+            for r in stored {
+                RedirectURI::delete_by_client_id_and_uri(&mut self.database, &existing.id, &r.uri)
+                    .await?;
+            }
+            // Dedup the input so a repeated URI does not collide with its own
+            // composite (client_id, uri) PK — same rule as `upsert_client`.
+            let mut seen = std::collections::HashSet::new();
+            for uri in seed_redirect_uris {
+                if !seen.insert(uri.to_string()) {
+                    continue;
+                }
+                RedirectURI::create()
+                    .client_id(existing.id.clone())
+                    .uri(uri.to_string())
+                    .exec(&mut self.database)
+                    .await?;
+            }
+        }
+        OAuth2Client::update_by_id(&existing.id)
+            .domain_id(seed_domain.to_string())
+            .grant_types(seed_grant_types.to_string())
+            .response_types(seed_response_types.to_string())
+            .token_endpoint_auth_method(seed_auth_method.to_string())
+            .scope(seed_scope.to_string())
+            .aud_is_domain(seed_aud_is_domain)
+            .exec(&mut self.database)
+            .await?;
+        tracing::info!(
+            client_id = %existing.id,
+            drifted = %drift.join("; "),
+            "oauth2 client seed: on_conflict = \"update\" — applied the config \
+             to the existing row"
+        );
+        Ok(())
     }
 
     /// Insert-or-reactivate the client row and its per-client `RedirectURI`
@@ -836,42 +1021,53 @@ impl crate::db::Tenant {
         Ok(())
     }
 
-    /// Extended OIDC metadata for a client ([`ClientMeta`]), if any was
-    /// recorded. Absent entry = default metadata (no logout URIs, static
-    /// registration).
+    /// Extended OIDC metadata for a client ([`ClientMeta`]), read from the
+    /// client row's metadata columns. `None` = no such client; a client
+    /// without recorded metadata yields the default (empty) [`ClientMeta`].
     pub async fn client_meta_load(&mut self, client_id: &str) -> Option<ClientMeta> {
-        self.config_get(&format!("{CLIENT_META_PREFIX}{client_id}"))
-            .await
-            .and_then(|v| serde_json::from_value(v).ok())
+        let c = OAuth2Client::get_by_id(&mut self.database, client_id).await.ok()?;
+        Some(ClientMeta {
+            client_name: c.client_name,
+            backchannel_logout_uri: c.backchannel_logout_uri,
+            post_logout_redirect_uris: c.post_logout_redirect_uris,
+            dynamic: c.dynamic,
+        })
     }
 
-    /// Persist extended OIDC metadata for a client.
+    /// Persist extended OIDC metadata for a client (its metadata columns).
     pub async fn client_meta_save(
         &mut self,
         client_id: &str,
         meta: &ClientMeta,
     ) -> anyhow::Result<()> {
-        let value = serde_json::to_value(meta)?;
-        self.config_set(&format!("{CLIENT_META_PREFIX}{client_id}"), value)
-            .await
-            .map(|_| ())
+        OAuth2Client::update_by_id(client_id)
+            .client_name(meta.client_name.clone())
+            .backchannel_logout_uri(meta.backchannel_logout_uri.clone())
+            .post_logout_redirect_uris(meta.post_logout_redirect_uris.clone())
+            .dynamic(meta.dynamic)
+            .exec(&mut self.database)
+            .await?;
+        Ok(())
     }
 
     /// Whether Dynamic Client Registration (RFC 7591) is enabled for this
-    /// tenant. Default false — open registration is an abuse vector, so
-    /// each tenant opts in explicitly via the admin API.
+    /// tenant — the `dcr_enabled` column on its [`TenantRecord`] row.
+    /// Default false — open registration is an abuse vector, so each tenant
+    /// opts in explicitly via the admin API.
     pub async fn dcr_enabled(&mut self) -> bool {
-        self.config_get(DCR_CONFIG_KEY)
+        TenantRecord::get_by_id(&mut self.database, &self.name)
             .await
-            .and_then(|v| v.as_bool())
+            .map(|r| r.dcr_enabled)
             .unwrap_or(false)
     }
 
     /// Flip the Dynamic Client Registration switch for this tenant.
     pub async fn dcr_set_enabled(&mut self, enabled: bool) -> anyhow::Result<()> {
-        self.config_set(DCR_CONFIG_KEY, serde_json::json!(enabled))
-            .await
-            .map(|_| ())
+        TenantRecord::update_by_id(&self.name)
+            .dcr_enabled(enabled)
+            .exec(&mut self.database)
+            .await?;
+        Ok(())
     }
 
     /// All non-revoked consent grants for a user, across clients. The

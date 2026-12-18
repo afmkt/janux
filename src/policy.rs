@@ -1,3 +1,4 @@
+use crate::config::OnConflict;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 
 use crate::db::HttpMethod;
@@ -118,16 +119,17 @@ fn is_nothing_target(v: &TargetResolver) -> bool {
     *v == TargetResolver::Nothing
 }
 impl PolicyDTO {
-    /// Seed one `[[policies]]` row — first-boot-wins, via
-    /// [`Tenant::policy_seed`]: an existing row matching the UNIQUE key
-    /// `(tenant_id, resource, domain_id, role_id, action)` is left untouched
-    /// (with a boot warning when the config's non-key fields drifted), and
-    /// only a brand-new row is created. NOT the blind re-INSERT this used to
-    /// do through `policy_create`: a NULL `action` slipped past the UNIQUE
-    /// index (SQLite treats NULLs as distinct) and DUPLICATED the row on
-    /// every boot, while a non-NULL `action` failed the boot on the
-    /// constraint violation.
-    pub async fn save(&self, tenant: &mut Tenant) -> Result<()> {
+    /// Seed one `[[policies]]` row, honoring the entry's
+    /// [`OnConflict`](crate::config::OnConflict) policy via [`Tenant::policy_seed`]:
+    /// `warning` (default) leaves an existing row matching the UNIQUE key
+    /// `(tenant_id, resource, domain_id, role_id, action)` untouched (with a
+    /// boot warning when the config's non-key fields drifted); `update`
+    /// overwrites those fields from the config. Only a brand-new row is
+    /// created. NOT the blind re-INSERT this used to do through
+    /// `policy_create`: a NULL `action` slipped past the UNIQUE index (SQLite
+    /// treats NULLs as distinct) and DUPLICATED the row on every boot, while a
+    /// non-NULL `action` failed the boot on the constraint violation.
+    pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
         tenant
             .policy_seed(
                 &self.domain,
@@ -138,25 +140,24 @@ impl PolicyDTO {
                 &self.target,
                 self.mfa,
                 self.allowed,
+                on_conflict,
             )
             .await
     }
 }
 
-/// Diff a seed entry against the existing policy row it matched and log what
-/// the first-boot-wins seed will NOT apply. A reboot against an UNCHANGED
-/// file stays a silent no-op; a config edit that changes a NON-KEY field
-/// (`source`/`target`/`mfa`/`allowed`) is reported instead of vanishing.
-/// The UNIQUE key fields cannot drift here — a changed `resource`/`role`/
-/// `action` is a different row, so the seed creates it and the OLD row
-/// survives; remove it via the admin API if that is not what you want.
-fn warn_policy_seed_drift(
+/// The fields in which a seed entry differs from the existing policy row it
+/// matched — neutral phrasing so both conflict modes can log it. The UNIQUE
+/// key fields cannot drift here — a changed `resource`/`role`/`action` is a
+/// different row, so the seed creates it and the OLD row survives; remove it
+/// via the admin API if that is not what you want.
+fn policy_seed_drift(
     existing: &Policy,
     seed_source: &SourceResolver,
     seed_target: &TargetResolver,
     seed_mfa: bool,
     seed_allowed: bool,
-) {
+) -> Vec<String> {
     let mut drift: Vec<String> = Vec::new();
     if existing.source != *seed_source {
         drift.push(format!(
@@ -179,18 +180,26 @@ fn warn_policy_seed_drift(
             existing.allowed, seed_allowed
         ));
     }
-    if !drift.is_empty() {
-        tracing::warn!(
-            domain = %existing.domain_id,
-            resource = %existing.resource,
-            role = %existing.role_id,
-            drifted = %drift.join("; "),
-            "policy seed entry matches an existing row but the config has \
-             drifted — first-boot-wins seeding does NOT apply config edits; \
-             remove the row via the admin API (or the DB) and restart, or wipe \
-             the data volume, to apply"
-        );
+    drift
+}
+
+/// `on_conflict = "warning"` (the default): the existing row wins — log what
+/// the config wanted to change and the ways to apply it.
+fn warn_policy_seed_drift(existing: &Policy, drift: &[String]) {
+    if drift.is_empty() {
+        return;
     }
+    tracing::warn!(
+        domain = %existing.domain_id,
+        resource = %existing.resource,
+        role = %existing.role_id,
+        drifted = %drift.join("; "),
+        "policy seed entry matches an existing row but the config has \
+         drifted — on_conflict = \"warning\" (the default) does NOT apply \
+         config edits; set on_conflict = \"update\", remove the row via \
+         the admin API (or the DB) and restart, or wipe the data volume, \
+         to apply"
+    );
 }
 /// A policy rule that binds a role, domain, HTTP action, and resource path to
 /// an allow/deny verdict, optionally gated on source/target identity matching
@@ -517,14 +526,18 @@ impl Tenant {
         Ok(ret)
     }
 
-    /// Boot-time seeding for one `[[policies]]` row — mirrors
+    /// Boot-time seeding for one `[[policies]]` row, honoring the entry's
+    /// [`OnConflict`](crate::config::OnConflict) policy — mirrors
     /// [`SocialProvider::provider_seed`](crate::social::SocialProvider::provider_seed):
-    /// FIRST-BOOT-WINS on the UNIQUE key
-    /// `(tenant_id, resource, domain_id, role_id, action)`. A matching row is
-    /// left untouched — when the config's non-key fields have drifted,
-    /// [`warn_policy_seed_drift`] logs the difference and the config edit is
-    /// still NOT applied. Only a brand-new row is created, delegating to
-    /// [`policy_create`] (in-memory cache push included). The lookup filters
+    /// the dedup key is the UNIQUE
+    /// `(tenant_id, resource, domain_id, role_id, action)` constraint.
+    /// `Warning` (default): a matching row is left untouched — when the
+    /// config's non-key fields have drifted, [`warn_policy_seed_drift`] logs
+    /// the difference and the config edit is still NOT applied. `Update`: the
+    /// config is authoritative — the non-key fields (`source`/`target`/`mfa`/
+    /// `allowed`) are overwritten from the config. Either mode is a silent
+    /// no-op when nothing differs. Only a brand-new row is created, delegating
+    /// to [`policy_create`] (in-memory cache push included). The lookup filters
     /// the four non-NULL key columns and matches `action` in Rust: a NULL
     /// `action` never collides in SQLite's UNIQUE index, so a DB-level
     /// equality match on the full key would miss it — the very hole the old
@@ -540,6 +553,7 @@ impl Tenant {
         target: &TargetResolver,
         mfa: bool,
         allowed: bool,
+        on_conflict: OnConflict,
     ) -> Result<()> {
         // policy_create's storage rule: a blank resource matches ANY path and
         // is stored as the empty string — the lookup must use the same value.
@@ -561,8 +575,35 @@ impl Tenant {
         .await
         .unwrap_or_default();
         if let Some(existing) = candidates.into_iter().find(|p| p.action == action) {
-            warn_policy_seed_drift(&existing, source, target, mfa, allowed);
-            return Ok(());
+            let drift = policy_seed_drift(&existing, source, target, mfa, allowed);
+            if drift.is_empty() {
+                return Ok(());
+            }
+            match on_conflict {
+                OnConflict::Warning => {
+                    warn_policy_seed_drift(&existing, &drift);
+                    return Ok(());
+                }
+                OnConflict::Update => {
+                    let (source, target) = (source.clone(), target.clone());
+                    Policy::update_by_id(existing.id)
+                        .source(source)
+                        .target(target)
+                        .mfa(mfa)
+                        .allowed(allowed)
+                        .exec(&mut self.database)
+                        .await?;
+                    tracing::info!(
+                        domain = %existing.domain_id,
+                        resource = %existing.resource,
+                        role = %existing.role_id,
+                        drifted = %drift.join("; "),
+                        "policy seed: on_conflict = \"update\" — applied the \
+                         config to the existing row"
+                    );
+                    return Ok(());
+                }
+            }
         }
         self.policy_create(
             &crate::role::Caller::Bootstrap,
