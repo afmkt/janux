@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge, Button, Group, Stack, Table, Text, TextInput } from '@mantine/core'
 import { openapiUserAddUser, openapiUserAllUsers, openapiUserUserRoles } from '../../api'
 import { envelope } from '../api'
@@ -13,18 +13,21 @@ interface UsersTabProps {
 }
 
 /**
- * Users is a directory, not a control panel. The list shows identity + a role
- * preview and one primary action (Open). All person-centric operations live on
- * the dedicated user detail page (`UserDetailTab`).
+ * Users is a directory, not a control panel. The list shows identity + each
+ * user's roles (loaded automatically, read-only) and one primary action (Open).
+ * All person-centric operations live on the dedicated user detail page
+ * (`UserDetailTab`).
  */
 function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
   const { items: users, error, busy, run, load } = useCrud<string>((query) =>
     openapiUserAllUsers({ query }),
   )
   const [newUser, setNewUser] = useState('')
-  // Per-row role cache so we can show badges without a "Show" click.
+  // Per-row role cache; a user's entry appears once their roles have loaded.
   const [roleCache, setRoleCache] = useState<Record<string, string[]>>({})
-  const [loadingRoles, setLoadingRoles] = useState<string | null>(null)
+  // Users whose roles have already been requested. A ref (not state) so that
+  // requesting never re-triggers the effect that reads it.
+  const requestedRoles = useRef<Set<string>>(new Set())
 
   const create = async () => {
     if (!newUser.trim()) return
@@ -37,14 +40,22 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
     onSelectUser(name)
   }
 
-  const ensureRoles = async (user: string) => {
-    if (roleCache[user] !== undefined) return
-    setLoadingRoles(user)
-    const { ok, data } = await run(() => openapiUserUserRoles({ query: { user } }))
-    setLoadingRoles(null)
-    if (!ok) return
-    setRoleCache((prev) => ({ ...prev, [user]: envelope<string[]>(data).data ?? [] }))
-  }
+  // The Roles column is read-only, so roles load automatically for every user
+  // in the directory — no "Load roles" click. Each user is fetched at most once
+  // (`requestedRoles` guards re-renders and StrictMode's double-invocation),
+  // sequentially to stay gentle on the per-IP admin rate limiter.
+  useEffect(() => {
+    const pending = users.filter((u) => !requestedRoles.current.has(u))
+    if (pending.length === 0) return
+    pending.forEach((u) => requestedRoles.current.add(u))
+    void (async () => {
+      for (const u of pending) {
+        const { ok, data } = await run(() => openapiUserUserRoles({ query: { user: u } }))
+        if (!ok) continue
+        setRoleCache((prev) => ({ ...prev, [u]: envelope<string[]>(data).data ?? [] }))
+      }
+    })()
+  }, [users, run])
 
   if (selectedUser) {
     return <UserDetailTab username={selectedUser} onBack={() => onSelectUser(null)} />
@@ -98,32 +109,22 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
                   <Text fw={500}>{u}</Text>
                 </Table.Td>
                 <Table.Td>
-                  {cached !== undefined ? (
+                  {cached === undefined ? (
+                    <Text size="xs" c="dimmed">
+                      …
+                    </Text>
+                  ) : cached.length === 0 ? (
+                    <Text size="xs" c="dimmed">
+                      (none)
+                    </Text>
+                  ) : (
                     <Group gap="xs" wrap="wrap">
-                      {cached.length === 0 && (
-                        <Text size="xs" c="dimmed">
-                          (none)
-                        </Text>
-                      )}
                       {cached.map((r) => (
                         <Badge key={r} variant="light" size="sm">
                           {r}
                         </Badge>
                       ))}
                     </Group>
-                  ) : (
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      loading={loadingRoles === u}
-                      disabled={busy}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void ensureRoles(u)
-                      }}
-                    >
-                      Load roles
-                    </Button>
                   )}
                 </Table.Td>
                 <Table.Td>
