@@ -40,6 +40,13 @@ data_dir = "./data"
 
 encryption_key = "1234567812345678123456781234567812345678123456781234567812345678"
 
+# Platform-wide default for the seed `on_conflict` policy (contract in the
+# seed section below): applied to every [[seed]] entry that does not declare
+# its own — a tenant's explicit `on_conflict` wins over this. "warning" (the
+# default) leaves existing rows untouched and logs config drift at boot;
+# "update" makes the file authoritative and overwrites existing rows from it.
+# on_conflict = "update"
+
 # TRUE: Caddy overwrites X-Forwarded-*, so janux trusts them for tenant
 # resolution (Host / X-Forwarded-Host) and the forward-auth verify path
 # (X-Forwarded-Uri / X-Forwarded-Method). With this off, /app can never be
@@ -147,7 +154,9 @@ roles = ["root", "admin", "scim", "user", "guest"]
 
 # ON CONFLICT policy for SEED DATA — the rows janux writes into its own
 # tables from janux.toml (users, domains, policies, social providers,
-# oauth2 clients). One contract:
+# oauth2 clients). An entry WITHOUT its own `on_conflict` inherits the
+# platform-level key at the top of this file (itself defaulting to
+# "warning"); a tenant's explicit flag always overrides it. One contract:
 #   "warning" (default): missing rows are created; an existing row is NEVER
 #     touched — config drift is logged at boot as a WARN naming the fields.
 #   "update": the file is authoritative — existing rows are overwritten from
@@ -158,6 +167,7 @@ roles = ["root", "admin", "scim", "user", "guest"]
 # mail/SMS backends, picker presets, per-domain session settings and
 # pages_dir are file-based configuration — read at boot, never stored
 # (edit this file, restart). See docs/config.md.
+# Per-tenant override — omit to follow the platform default:
 # on_conflict = "update"
 
 # Bootstrap accounts (optional — a seed entry needs only `name` + `domains`;

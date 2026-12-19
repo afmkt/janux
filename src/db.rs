@@ -1250,7 +1250,9 @@ impl Storage {
                 ));
             }
             for d in data {
-                d.save(self).await?;
+                // The platform-level default (`JanuxConfig::on_conflict`);
+                // each entry's explicit `on_conflict` overrides it.
+                d.save(self, config.on_conflict).await?;
             }
         }
         // Rebuild the router + caches from the shared DB, REUSING this

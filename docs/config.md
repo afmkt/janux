@@ -62,10 +62,20 @@ factor, host-only cookies, the bare `/login` bounce, the embedded frontend.
 ## Seed data & `on_conflict`
 
 ```toml
+on_conflict = "warning"   # platform-wide default; "update" makes the file authoritative
+
 [[seed]]
 name = "localhost"
-on_conflict = "warning"   # the default; "update" makes the file authoritative
+on_conflict = "warning"   # this tenant's flag — overrides the platform default when set
 ```
+
+Precedence: a tenant's explicit `on_conflict` wins; an entry that omits it
+inherits the platform-level key; neither set means `warning`. The platform key
+answers `JANUX__on_conflict` like every other config value. Note the TOML
+placement: a bare `on_conflict` line belongs to whichever table header it sits
+under — at the top of the file it is the platform default, inside `[[seed]]`
+it is that tenant's override, and after a sub-table header (e.g.
+`[seed.smtp]`) it belongs to that sub-table and is ignored.
 
 One contract, every seed-data item:
 

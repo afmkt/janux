@@ -1,3 +1,4 @@
+use crate::config::OnConflict;
 use crate::db::Storage;
 use crate::db::Tenant;
 use crate::seed::TenantDTO;
@@ -302,6 +303,14 @@ where
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct JanuxConfig {
     pub data_dir: String,
+    /// Platform-wide default for the seed-data `on_conflict` policy: the
+    /// value applied to every `[[seed]]` entry that does not declare its own
+    /// — a tenant's explicit `on_conflict` wins over this. Same contract as
+    /// the per-tenant flag: `warning` (the default) leaves existing rows
+    /// untouched and logs config drift at boot; `update` makes the config
+    /// file authoritative. See `TenantDTO` and docs/config.md.
+    #[serde(default)]
+    pub on_conflict: OnConflict,
     /// Optional database connection URL. janux runs against ONE database:
     /// every table — tenant data and the `invalid_jwts` revocation table —
     /// lives in a single instance. When unset, that instance is a local turso
@@ -813,5 +822,25 @@ port = 9090
         assert_eq!(config.bind.address, "127.0.0.1");
         assert_eq!(config.bind.port, 9090);
         assert!(config.trust_forwarded_headers);
+    }
+
+    /// The platform-level `on_conflict` parses with the same enum as the
+    /// per-tenant flag, defaults to `warning` when absent, and rejects an
+    /// unknown value at config-parse time.
+    #[test]
+    fn platform_on_conflict_parses_and_defaults_to_warning() {
+        let bind = "[bind]\naddress = \"127.0.0.1\"\nport = 8080\n";
+        let cfg: JanuxConfig =
+            toml::from_str(&format!("data_dir = \"/tmp/janux-oc\"\n{bind}")).unwrap();
+        assert_eq!(cfg.on_conflict, OnConflict::Warning, "absent = warning");
+        let cfg: JanuxConfig = toml::from_str(&format!(
+            "data_dir = \"/tmp/janux-oc\"\non_conflict = \"update\"\n{bind}"
+        ))
+        .unwrap();
+        assert_eq!(cfg.on_conflict, OnConflict::Update);
+        let bad = toml::from_str::<JanuxConfig>(&format!(
+            "data_dir = \"/tmp/janux-oc\"\non_conflict = \"upsert\"\n{bind}"
+        ));
+        assert!(bad.is_err(), "an unknown value must fail the config parse");
     }
 }

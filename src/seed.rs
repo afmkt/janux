@@ -47,17 +47,22 @@ pub struct TenantDTO {
     /// discovery omits `otp`).
     #[serde(default)]
     alisms: Option<OTPDTO>,
-    /// `ON CONFLICT` policy for the whole seed entry — ONE contract, every
+    /// `ON CONFLICT` policy for this seed entry — ONE contract, every
     /// seeded item (users, domains, policies, social providers, OAuth2
     /// clients, mail/SMS backends, presets, per-domain session settings):
-    /// `warning` (the default) leaves an existing row untouched and logs
-    /// config drift as a boot WARN; `update` makes the config file
-    /// authoritative and overwrites existing rows from it. Missing rows are
-    /// created in both modes; nothing is ever deleted; fields the config
-    /// does not declare are never touched. `pages_dir` is not seeded at all
-    /// — it is read from the file at boot. See `docs/config.md`.
+    /// `warning` leaves an existing row untouched and logs config drift as
+    /// a boot WARN; `update` makes the config file authoritative and
+    /// overwrites existing rows from it. Missing rows are created in both
+    /// modes; nothing is ever deleted; fields the config does not declare
+    /// are never touched. `pages_dir` is not seeded at all — it is read
+    /// from the file at boot. See `docs/config.md`.
+    ///
+    /// ABSENT (`None`) inherits the platform-level default
+    /// ([`crate::server::JanuxConfig::on_conflict`], itself defaulting to
+    /// `warning`): a tenant's explicit flag always wins, the platform key
+    /// is the fleet-wide fallback.
     #[serde(default)]
-    on_conflict: OnConflict,
+    on_conflict: Option<OnConflict>,
     /// Preset IdPs for the admin "Social providers" Issuer-URL picker.
     #[serde(default)]
     social: Option<SocialDTO>,
@@ -122,7 +127,11 @@ impl TenantDTO {
             .unwrap_or_default()
     }
 
-    pub async fn save(&self, storage: &mut Storage) -> Result<()> {
+    /// Seed this tenant. `platform` is the fleet-wide default
+    /// ([`crate::server::JanuxConfig::on_conflict`]); this entry's explicit
+    /// `on_conflict` overrides it, absent inherits it.
+    pub async fn save(&self, storage: &mut Storage, platform: OnConflict) -> Result<()> {
+        let on_conflict = self.on_conflict.unwrap_or(platform);
         let mut tenant = {
             if let Some(existing) = storage.tenant_by_id(&self.name) {
                 existing
@@ -131,7 +140,7 @@ impl TenantDTO {
             }
         };
         for d in self.domains.iter() {
-            d.save(&mut tenant, self.on_conflict).await?;
+            d.save(&mut tenant, on_conflict).await?;
         }
         // G-136 enabler: a seeded tenant must be able to mint tokens from
         // first boot — without a signing key every ceremony dies with
@@ -157,17 +166,17 @@ impl TenantDTO {
             tenant.role_create(&Caller::Bootstrap, r, 0).await?;
         }
         for u in self.users.iter() {
-            u.save(&mut tenant, self.on_conflict).await?;
+            u.save(&mut tenant, on_conflict).await?;
         }
         for p in self.policies.iter() {
-            p.save(&mut tenant, self.on_conflict).await?;
+            p.save(&mut tenant, on_conflict).await?;
         }
         // Mail/SMS backends and `mail.backend` are FILE-BASED configuration:
         // janux resolves them from this seed entry at boot (the `ServerState`
         // maps) and never stores them — there is nothing to seed here, and
         // `on_conflict` does not apply. Edit the file and restart.
         if let Some(social) = &self.social {
-            social.save(&mut tenant, self.on_conflict).await?;
+            social.save(&mut tenant, on_conflict).await?;
         }
         // Downstream OAuth2 clients: idempotent per `client_id`. Registered on
         // the row's own `domain`, defaulting to the tenant's first seeded
@@ -196,7 +205,7 @@ impl TenantDTO {
                     &c.token_endpoint_auth_method,
                     &c.scope.join(" "),
                     c.aud_is_domain,
-                    self.on_conflict,
+                    on_conflict,
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("oauth2 client '{}': {e}", c.client_id))?;
@@ -662,7 +671,9 @@ client_secret = "s3cret"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage).await.expect("first seed");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
 
         // A changed file: new callback + a "rotated" secret. Update mode
         // replaces BOTH: the URI set and the secret (the stored hash is
@@ -671,7 +682,9 @@ redirect_uris = ["https://rp.example.com/cb"]
             .replace("/cb\"", "/other-cb\"")
             .replace("\"s3cret\"", "\"rotated-secret\"");
         let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
-        dto2.save(&mut storage).await.expect("update re-seed");
+        dto2.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("update re-seed");
         {
             let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
             let c = tenant.oauth2client_get("my-app").await.expect("client");
@@ -705,7 +718,7 @@ redirect_uris = ["https://rp.example.com/cb"]
                 .await
                 .expect("deactivate");
         }
-        dto.save(&mut storage)
+        dto.save(&mut storage, OnConflict::Warning)
             .await
             .expect("re-seed over a deactivated client");
         let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
@@ -730,20 +743,20 @@ redirect_uris = ["https://rp.example.com/cb"]
         );
     }
 
-    /// `on_conflict` is a single per-tenant enum: absent defaults to
-    /// `warning`, `"update"` parses, and an unknown value fails the config
-    /// parse rather than silently degrading.
+    /// `on_conflict` is an optional per-tenant enum: absent (`None`) inherits
+    /// the platform-level default, `"update"` parses to `Some(Update)`, and
+    /// an unknown value fails the config parse rather than silently
+    /// degrading.
     #[test]
-    fn on_conflict_parses_defaults_to_warning_and_rejects_unknown_values() {
+    fn on_conflict_parses_to_an_option_and_rejects_unknown_values() {
         let raw = r#"
 name = "t"
 domains = []
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
         assert_eq!(
-            dto.on_conflict,
-            OnConflict::Warning,
-            "absent = warning (the default)"
+            dto.on_conflict, None,
+            "absent = inherit the platform default"
         );
         let raw = r#"
 name = "t"
@@ -751,7 +764,7 @@ domains = []
 on_conflict = "update"
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        assert_eq!(dto.on_conflict, OnConflict::Update);
+        assert_eq!(dto.on_conflict, Some(OnConflict::Update));
         let raw = r#"
 name = "t"
 domains = []
@@ -759,6 +772,89 @@ on_conflict = "upsert"
 "#;
         let err = toml::from_str::<super::TenantDTO>(raw).expect_err("an unknown value must fail");
         assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    /// The platform-level `on_conflict` (`JanuxConfig`) is the default for
+    /// every silent seed entry, and a tenant's explicit flag overrides it —
+    /// the precedence `TenantDTO::save`'s `platform` parameter implements.
+    #[tokio::test]
+    async fn platform_on_conflict_defaults_silent_tenants_and_tenants_can_override() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let base = r#"
+name = "pol-platform"
+domains = [{ id = "pol-platform.test", cors = [] }]
+roles = ["user"]
+
+[[policies]]
+domain = "pol-platform.test"
+resource = "/app"
+role = "user"
+allowed = true
+"#;
+        let flipped = base.replace("allowed = true", "allowed = false");
+
+        // Phase 1 — platform "update", silent tenant: the drifted re-seed
+        // converges the row (the platform default applied).
+        let dto: super::TenantDTO = toml::from_str(base).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Update)
+            .await
+            .expect("seed under platform update");
+        let dto2: super::TenantDTO = toml::from_str(&flipped).expect("flipped dto parses");
+        dto2.save(&mut storage, OnConflict::Update)
+            .await
+            .expect("re-seed under platform update");
+        {
+            let mut tenant = storage.tenant_by_id("pol-platform").expect("tenant");
+            let rows = crate::policy::Policy::filter(
+                crate::policy::Policy::fields().tenant_id().eq("pol-platform"),
+            )
+            .exec(&mut tenant.database)
+            .await
+            .expect("policy query");
+            assert_eq!(rows.len(), 1, "the re-seed must rewrite, never duplicate");
+            assert!(
+                !rows[0].allowed,
+                "platform on_conflict = update must apply to a silent tenant"
+            );
+        }
+
+        // Phase 2 — the tenant declares its own "warning": it overrides the
+        // platform "update", so the drifted re-seed leaves the row alone.
+        // The key goes in the TOP-LEVEL table area (before [[policies]]) —
+        // a bare key after a table header belongs to THAT table, not the
+        // tenant.
+        let overriding = base.replace(
+            "roles = [\"user\"]",
+            "roles = [\"user\"]\non_conflict = \"warning\"",
+        );
+        let dto3: super::TenantDTO = toml::from_str(&overriding).expect("overriding dto parses");
+        assert_eq!(
+            dto3.on_conflict,
+            Some(OnConflict::Warning),
+            "the override must land on the tenant, not the policies table"
+        );
+        dto3.save(&mut storage, OnConflict::Update)
+            .await
+            .expect("re-seed with a tenant override");
+        {
+            let mut tenant = storage.tenant_by_id("pol-platform").expect("tenant");
+            let rows = crate::policy::Policy::filter(
+                crate::policy::Policy::fields().tenant_id().eq("pol-platform"),
+            )
+            .exec(&mut tenant.database)
+            .await
+            .expect("policy query");
+            assert!(
+                !rows[0].allowed,
+                "a tenant's explicit \"warning\" must override the platform \"update\": \
+                 the stored verdict survives the drifted re-seed"
+            );
+        }
     }
 
     /// regression H8: `bootstrap_tenant` — the path `admin/tenant/create`
@@ -1257,7 +1353,9 @@ client_secret = "s3cret"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage).await.expect("first seed");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
 
         // First boot provisions the client on the first seeded domain with the
         // admin form's defaults; the secret verifies.
@@ -1285,7 +1383,9 @@ redirect_uris = ["https://rp.example.com/cb"]
             .replace("\"s3cret\"", "\"rotated-secret\"")
             .replace("/cb\"", "/other-cb\"");
         let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
-        dto2.save(&mut storage).await.expect("re-seed");
+        dto2.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("re-seed");
         {
             let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
             let c = tenant
@@ -1323,7 +1423,7 @@ redirect_uris = ["https://rp.example.com/cb"]
                 .await
                 .expect("deactivate");
         }
-        dto.save(&mut storage)
+        dto.save(&mut storage, OnConflict::Warning)
             .await
             .expect("re-seed over a deactivated client");
         let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
@@ -1351,7 +1451,9 @@ users = []
 "#;
         let dto: super::TenantDTO =
             toml::from_str(raw).expect("dto parses without alisms");
-        dto.save(&mut storage).await.expect("seed without alisms");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("seed without alisms");
         // SMS config is file-based: no `[alisms]` block means the boot map
         // simply has no SMS entry for this tenant's domain.
         assert!(
@@ -1376,7 +1478,9 @@ name = "minimal"
 domains = [{ id = "minimal.local", cors = [] }]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses without policies/users");
-        dto.save(&mut storage).await.expect("seed minimal tenant");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("seed minimal tenant");
         let mut tenant = storage.tenant_by_id("minimal").expect("tenant");
         assert!(
             tenant
