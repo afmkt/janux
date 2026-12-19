@@ -126,6 +126,13 @@ body {
   border-radius: 4px;
 }
 
+/* Histogram share bars in the Metrics tab: a fixed track width so the column
+   does not dance as percentages change. A static class, not an inline width —
+   the server's CSP blocks style attributes (see the SimpleGrid note below). */
+.metric-bar {
+  width: 10rem;
+}
+
 /* ─── Two-up credential rows ──────────────────────────────────────────────────
    The Credentials tab pairs its self-service cards two-per-row (Email|Phone,
    Passkeys|2FA) so the whole page fits one screen. Mantine's <SimpleGrid>
