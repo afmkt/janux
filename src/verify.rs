@@ -240,10 +240,14 @@ async fn protect_role(
         return;
     }
     // G-28: authenticated but not this role -> 403, not 401. The reason names
-    // the missing role in debug mode.
+    // the missing role AND the session's login name in debug mode: the common
+    // real-world cause is a second login on the same host replacing the
+    // session cookie (one jar per host), so naming WHO the session belongs to
+    // makes the swap obvious at a glance.
     res.status_code(StatusCode::FORBIDDEN);
     res.render(Json(ApiProblem::forbidden_reason(&format!(
-        "session is authenticated but does not hold the '{role}' role"
+        "session is authenticated as '{}' but does not hold the '{role}' role",
+        data.jwt_data.username
     ))));
 }
 
