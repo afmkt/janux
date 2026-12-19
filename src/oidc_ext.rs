@@ -24,10 +24,10 @@
 //! in the tenant `Config` store, not the `OAuth2Client` table — see
 //! [`crate::idp::ClientMeta`] for why.
 use crate::db::Tenant;
-use crate::idp::ClientMeta;
+use crate::idp::{ClientMeta, OAuth2ClientDto};
 use crate::tenant::TenantRecord;
 
-use crate::utils::{ApiProblem, ApiResponse};
+use crate::utils::{ApiProblem, ApiResponse, Page};
 use base64::Engine;
 use jiff::ToSpan;
 use salvo::http::StatusCode;
@@ -190,9 +190,10 @@ fn registration_error(res: &mut Response, error: &str, description: &str) {
 }
 
 /// The validated, normalized form of a registration body — shared by the
-/// initial registration (RFC 7591) and the update path (RFC 7592 §4,
-/// G-125) so both enforce identical metadata rules.
-struct ValidatedRegistration {
+/// initial registration (RFC 7591), the update path (RFC 7592 §4, G-125),
+/// and the self-service account surface so all enforce identical metadata
+/// rules.
+pub(crate) struct ValidatedRegistration {
     auth_method: String,
     grant_types: Vec<String>,
     response_types: Vec<String>,
@@ -200,7 +201,7 @@ struct ValidatedRegistration {
     post_logout_uris: Vec<String>,
 }
 
-fn validate_registration(
+pub(crate) fn validate_registration(
     body: &RegisterRequest,
 ) -> Result<ValidatedRegistration, (&'static str, String)> {
     // ── redirect_uris (RFC 7591 §2: REQUIRED, no fragments) ────────────
@@ -1256,11 +1257,455 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
     }
 }
 
+// ── Self-service account surface ─────────────────────────────────────────────
+//
+// Session-gated management of the caller's OWN registered OAuth2 clients
+// (`/api/v1/account/oauth2client/*`) — the third client-registration shape
+// in the tree, and the differences are the point:
+//
+//   * DCR `/register` (RFC 7591) is an unauthenticated protocol endpoint,
+//     gated only by the tenant's `dcr_enabled` switch and managed afterwards
+//     through the issued `registration_access_token`. No session means no
+//     user to attribute a client to, so DCR clients carry no owner.
+//   * The admin `oauth2client/*` routes are `protect_admin` over the whole
+//     tenant pool, secrets included.
+//
+// This surface is for a signed-in person managing their own integrations:
+// any authenticated caller (the `session` hoop; handlers act only on the
+// session's own user, mirroring G-140's `email/list` gate), clients it owns
+// (`owner_user_id`), and nothing else — there is no target parameter, so
+// there is nothing to enumerate. Clients are PUBLIC only: the DCR metadata
+// constraints apply (no `client_credentials`, known scope vocabulary,
+// https/loopback redirects) and `token_endpoint_auth_method` is forced to
+// "none", so a self-service registration can never become a secret-bearing
+// service identity. Two abuse brakes on top: the tenant's
+// `self_service_clients_enabled` opt-in (default closed, like DCR) and a
+// per-user count quota.
+
+/// Per-user cap on active self-service clients. Generous for "integrations
+/// I built"; a per-tenant config knob is a deliberate follow-up if operators
+/// ever need one.
+const MAX_SELF_SERVICE_CLIENTS: usize = 10;
+
+/// The session caller as `(user UUID, login name)`. Fails closed (`None`)
+/// for the Bootstrap caller or a session whose subject is not a UUID: the
+/// owner column stores the surrogate key, never the mutable name.
+fn self_service_caller(depot: &Depot) -> Option<(uuid::Uuid, String)> {
+    match crate::utils::caller_from_depot(depot)? {
+        crate::role::Caller::Jwt(d) => {
+            let id = uuid::Uuid::parse_str(&d.user).ok()?;
+            Some((id, d.username))
+        }
+        crate::role::Caller::Bootstrap => None,
+    }
+}
+
+#[endpoint(
+    summary = "List the calling user's own OAuth2 clients (self-service)",
+    parameters(
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip"),
+    ),
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<Page<OAuth2ClientDto>>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+    )
+)]
+pub async fn self_list_clients(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some((owner, username)) = self_service_caller(depot) else {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(ApiProblem::unauthorized()));
+        return;
+    };
+    let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("");
+    let (limit, offset) = crate::utils::page_params(req);
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    match tenant
+        .oauth2client_page_owned(domain, owner, limit, offset)
+        .await
+    {
+        Ok(page) => {
+            // Same batched URI fetch as the admin listing — one indexed
+            // query for the page instead of a round-trip per client.
+            let ids: Vec<String> = page.items.iter().map(|c| c.id.clone()).collect();
+            let uris = match tenant.redirect_uris_for_clients(ids).await {
+                Ok(u) => u,
+                Err(e) => {
+                    res.status_code(StatusCode::BAD_REQUEST);
+                    res.render(Json(ApiProblem::validation_error(&e.to_string())));
+                    return;
+                }
+            };
+            let mut by_client: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for uri in uris {
+                by_client.entry(uri.client_id).or_default().push(uri.uri);
+            }
+            let mut dtos = Vec::with_capacity(page.items.len());
+            for c in page.items {
+                let r = by_client.remove(&c.id).unwrap_or_default();
+                // Every row is the caller's by construction, so the owner is
+                // the caller — no per-row resolution needed.
+                let mut dto = OAuth2ClientDto::from_client(c, r);
+                dto.owner = Some(username.clone());
+                dtos.push(dto);
+            }
+            let page = Page {
+                items: dtos,
+                limit: page.limit,
+                offset: page.offset,
+                next_offset: page.next_offset,
+            };
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(page)));
+        }
+        Err(e) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        }
+    }
+}
+
+#[endpoint(
+    summary = "Register a public OAuth2 client owned by the calling user (self-service)",
+    request_body = RegisterRequest,
+    responses(
+        (status_code = 200, description = "Client registered; data is the new client_id", body = ApiResponse<String>),
+        (status_code = 400, description = "Invalid metadata", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 403, description = "Registration disabled for this tenant, or quota reached", body = ApiProblem),
+    )
+)]
+pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some((owner, username)) = self_service_caller(depot) else {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(ApiProblem::unauthorized()));
+        return;
+    };
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    // Owned String: `get_domain` borrows `req`, and the body parse below
+    // needs it mutably (same reason as the DCR `register` handler).
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or_default()
+        .to_string();
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_str()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    // Tenant opt-in — default closed, the same abuse posture as DCR.
+    if !tenant.self_service_clients_enabled().await {
+        res.status_code(StatusCode::FORBIDDEN);
+        res.render(Json(ApiProblem::forbidden_reason(
+            "self-service client registration is not enabled for this tenant",
+        )));
+        return;
+    }
+    // Per-user quota, checked before any write.
+    match tenant.oauth2client_owned_count(domain.as_str(), owner).await {
+        Ok(count) if count >= MAX_SELF_SERVICE_CLIENTS => {
+            res.status_code(StatusCode::FORBIDDEN);
+            res.render(Json(ApiProblem::forbidden_reason(&format!(
+                "client quota reached ({MAX_SELF_SERVICE_CLIENTS} active clients per user)"
+            ))));
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error(&e.to_string())));
+            return;
+        }
+    }
+    let Some(body) = crate::utils::extract::<RegisterRequest>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "Failed to parse request body",
+        )));
+        return;
+    };
+    // Public clients only: reject a confidential auth method up front rather
+    // than silently downgrading it — a self-service client can never hold a
+    // secret, and therefore never mint a service identity.
+    if let Some(am) = body.token_endpoint_auth_method.as_deref()
+        && am != "none"
+    {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "self-service clients are public: token_endpoint_auth_method must be 'none'",
+        )));
+        return;
+    }
+    // The same metadata validation DCR enforces: no machine grants, known
+    // scope vocabulary, https/loopback redirects.
+    let validated = match validate_registration(&body) {
+        Ok(v) => v,
+        Err((_, desc)) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error(&desc)));
+            return;
+        }
+    };
+    let client_id = uuid::Uuid::now_v7().to_string();
+    // The model requires a secret hash even for public clients; it is
+    // generated and never returned, so "none" stays secret-less in effect
+    // (as in the DCR create path).
+    let secret = crate::oidc::random_urlsafe_string();
+    let redirect_refs: Vec<&str> = body.redirect_uris.iter().map(|s| s.as_str()).collect();
+    if let Err(e) = tenant
+        .oauth2client_create_owned(
+            domain.as_str(),
+            &client_id,
+            &secret,
+            &redirect_refs,
+            &validated.grant_types.join(" "),
+            &validated.response_types.join(" "),
+            "none",
+            &validated.scope,
+            body.aud_is_domain.unwrap_or(true),
+            owner,
+        )
+        .await
+    {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    let meta = ClientMeta {
+        client_name: body.client_name.clone(),
+        backchannel_logout_uri: body.backchannel_logout_uri.clone(),
+        post_logout_redirect_uris: validated.post_logout_uris.clone(),
+        // Provenance for self-service clients is the owner column, not the
+        // DCR `dynamic` flag.
+        dynamic: false,
+    };
+    if let Err(e) = tenant.client_meta_save(&client_id, &meta).await {
+        // Roll back rather than leave a half-registered client behind (as in
+        // the DCR create path).
+        let _ = tenant.oauth2client_delete(domain.as_str(), &client_id).await;
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "client",
+        &client_id,
+        &format!("self-service-create;user={username}"),
+    );
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(client_id)));
+}
+
+/// Body of a self-service update: the redirect URI set plus the mutable
+/// metadata. The protocol settings (grants, response types, scope, auth
+/// method, `aud` policy) are fixed at registration — a self-service client
+/// stays public-only for its whole life.
+#[derive(Deserialize, ToSchema)]
+pub struct SelfServiceClientUpdate {
+    pub client_id: String,
+    /// Full replacement of the client's redirect URI set (RFC 7592 §4 PUT
+    /// semantics): required, and validated exactly as at registration.
+    pub redirect_uris: Vec<String>,
+    #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub backchannel_logout_uri: Option<String>,
+    #[serde(default)]
+    pub post_logout_redirect_uris: Option<Vec<String>>,
+}
+
+#[endpoint(
+    summary = "Update the calling user's own OAuth2 client metadata and redirect URIs (self-service)",
+    request_body = SelfServiceClientUpdate,
+    responses(
+        (status_code = 200, description = "Client updated", body = ApiResponse<()>),
+        (status_code = 400, description = "Invalid metadata", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 404, description = "No such client owned by the caller", body = ApiProblem),
+    )
+)]
+pub async fn self_update_client(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some((owner, username)) = self_service_caller(depot) else {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(ApiProblem::unauthorized()));
+        return;
+    };
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or_default()
+        .to_string();
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_str()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    let Some(body) = crate::utils::extract::<SelfServiceClientUpdate>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "Failed to parse request body",
+        )));
+        return;
+    };
+    // Owner gate: a missing client, another domain's client, and someone
+    // else's client are all reported identically — no existence disclosure
+    // (same discipline as `oauth2client_get`'s cross-tenant guard).
+    let client = match tenant.oauth2client_get(&body.client_id).await {
+        Ok(c) if c.domain_id == domain && c.owner_user_id == Some(owner) => c,
+        _ => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("OAuth2 client not found")));
+            return;
+        }
+    };
+    // Reuse the registration validation for the shared metadata rules (URI
+    // schemes, name length, https back-channel). Its grant/scope/auth
+    // outputs are deliberately ignored: the protocol settings are fixed at
+    // registration, so the update rewrites them with the client's CURRENT
+    // values (a no-op) and replaces the URI set + metadata only.
+    let validated = match validate_registration(&RegisterRequest {
+        redirect_uris: body.redirect_uris.clone(),
+        aud_is_domain: None,
+        token_endpoint_auth_method: None,
+        grant_types: None,
+        response_types: None,
+        scope: None,
+        client_name: body.client_name.clone(),
+        backchannel_logout_uri: body.backchannel_logout_uri.clone(),
+        post_logout_redirect_uris: body.post_logout_redirect_uris.clone(),
+    }) {
+        Ok(v) => v,
+        Err((_, desc)) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::validation_error(&desc)));
+            return;
+        }
+    };
+    if let Err(e) = tenant
+        .oauth2client_update(
+            domain.as_str(),
+            &body.client_id,
+            &client.grant_types,
+            &client.response_types,
+            &client.token_endpoint_auth_method,
+            &client.scope,
+            &body.redirect_uris,
+            client.aud_is_domain,
+        )
+        .await
+    {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    let meta = ClientMeta {
+        client_name: body.client_name,
+        backchannel_logout_uri: body.backchannel_logout_uri,
+        post_logout_redirect_uris: validated.post_logout_uris,
+        // Preserve provenance: self-service clients are never DCR `dynamic`.
+        dynamic: false,
+    };
+    if let Err(e) = tenant.client_meta_save(&body.client_id, &meta).await {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "client",
+        &body.client_id,
+        &format!("self-service-update;user={username}"),
+    );
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(())));
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct SelfServiceClientDelete {
+    pub client_id: String,
+}
+
+#[endpoint(
+    summary = "Deactivate (soft-delete) the calling user's own OAuth2 client (self-service)",
+    request_body = SelfServiceClientDelete,
+    responses(
+        (status_code = 200, description = "Client deactivated", body = ApiResponse<String>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+        (status_code = 401, description = "No verified session", body = ApiProblem),
+        (status_code = 404, description = "No such client owned by the caller", body = ApiProblem),
+    )
+)]
+pub async fn self_delete_client(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some((owner, username)) = self_service_caller(depot) else {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(ApiProblem::unauthorized()));
+        return;
+    };
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or_default()
+        .to_string();
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_str()) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    let Some(body) = crate::utils::extract::<SelfServiceClientDelete>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "Failed to parse request body",
+        )));
+        return;
+    };
+    // Owner gate, identical discipline to `self_update_client`: everything
+    // that is not the caller's own active client is "not found".
+    match tenant.oauth2client_get(&body.client_id).await {
+        Ok(c) if c.domain_id == domain && c.owner_user_id == Some(owner) => {}
+        _ => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("OAuth2 client not found")));
+            return;
+        }
+    }
+    // The shared soft-delete path: active=false + machine-token poison
+    // (G-123), so any tokens the client ever minted stop validating.
+    if let Err(e) = tenant.oauth2client_delete(domain.as_str(), &body.client_id).await {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    crate::audit::record_target_detail(
+        res,
+        "client",
+        &body.client_id,
+        &format!("self-service-delete;user={username}"),
+    );
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok("OAuth2 client deactivated")));
+}
+
 // ── Admin surface ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct OidcTenantConfig {
     pub dcr_enabled: bool,
+    /// Self-service client registration switch (the session-gated
+    /// `/account/oauth2client` surface). Both fields are required on update:
+    /// the admin console read-modify-writes the whole document, so a partial
+    /// body can never silently flip the other switch off.
+    pub self_service_clients_enabled: bool,
 }
 
 #[endpoint(
@@ -1282,6 +1727,7 @@ pub async fn oidc_config(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     let cfg = OidcTenantConfig {
         dcr_enabled: tenant.dcr_enabled().await,
+        self_service_clients_enabled: tenant.self_service_clients_enabled().await,
     };
     res.status_code(StatusCode::OK);
     res.render(Json(ApiResponse::ok(cfg)));
@@ -1313,6 +1759,14 @@ pub async fn set_oidc_config(req: &mut Request, depot: &mut Depot, res: &mut Res
         return;
     };
     if let Err(e) = tenant.dcr_set_enabled(body.dcr_enabled).await {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(&e.to_string())));
+        return;
+    }
+    if let Err(e) = tenant
+        .self_service_clients_set_enabled(body.self_service_clients_enabled)
+        .await
+    {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(&e.to_string())));
         return;
@@ -2241,6 +2695,402 @@ mod tests {
                 .is_valid(&session_jwt)
                 .await,
             "end_session must revoke the presented session token"
+        );
+    }
+
+    // ── Self-service account surface ─────────────────────────────────────
+    //
+    // Production gates `/account/oauth2client/*` with the `session` hoop;
+    // these tests stand in for it the same way `user.rs` does — a test
+    // handler injects the `JwtVerify` of the user named by `x-test-user`,
+    // and the no-session cases mount the routes without it.
+
+    const ACCOUNT_DOMAIN: &str = "account.local";
+
+    /// Tenant + domain + signing key + two users (alice, bob) — the minimum
+    /// to drive owner scoping across identities.
+    async fn account_env() -> (crate::server::ServerState, tempfile::TempDir) {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("acct-tenant").await.expect("tenant");
+        storage
+            .add_domain(ACCOUNT_DOMAIN, "acct-tenant")
+            .await
+            .expect("domain");
+        {
+            let mut tenant = storage.tenant_by_id("acct-tenant").expect("tenant");
+            tenant
+                .key_create(ACCOUNT_DOMAIN, "key1")
+                .await
+                .expect("key");
+            tenant.user_create("alice").await.expect("alice");
+            tenant.user_create("bob").await.expect("bob");
+        }
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
+        (state, tmp)
+    }
+
+    /// Stands in for the `session` hoop: injects the session of the user
+    /// named by `x-test-user` (default alice), exactly the shape the real
+    /// verification path produces.
+    #[handler]
+    async fn inject_test_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        use crate::db::{JwtData, JwtVerify};
+        use std::collections::HashSet;
+        let user = req
+            .headers()
+            .get("x-test-user")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("alice");
+        let user_id = {
+            let state = depot
+                .get_typed_mut::<crate::server::ServerState>()
+                .expect("ServerState");
+            let mut tenant = state.storage.tenant_by_domain(ACCOUNT_DOMAIN).expect("tenant");
+            tenant.user(user).await.expect("test user").id.to_string()
+        };
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: JwtData {
+                user: user_id,
+                username: user.to_string(),
+                domain: ACCOUNT_DOMAIN.to_string(),
+                mfa: HashSet::new(),
+                roles: HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: ACCOUNT_DOMAIN.to_string(),
+            auth_time: None,
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    fn account_service(state: crate::server::ServerState, with_session: bool) -> salvo::Service {
+        let router = Router::new().hoop(salvo::affix_state::inject(state));
+        let router = if with_session {
+            router.hoop(inject_test_session)
+        } else {
+            router
+        };
+        salvo::Service::new(
+            router.push(
+                Router::with_path("account/oauth2client")
+                    .push(Router::with_path("list").get(self_list_clients))
+                    .push(Router::with_path("register").post(self_register_client))
+                    .push(Router::with_path("update").post(self_update_client))
+                    .push(Router::with_path("delete").post(self_delete_client)),
+            ),
+        )
+    }
+
+    /// Enable the tenant opt-in so registration tests exercise the open path.
+    async fn enable_self_service(state: &crate::server::ServerState) {
+        let mut tenant = state.storage.tenant_by_id("acct-tenant").expect("tenant");
+        tenant
+            .self_service_clients_set_enabled(true)
+            .await
+            .expect("enable self-service");
+    }
+
+    async fn register_as(service: &salvo::Service, user: &str, body: serde_json::Value) -> StatusCode {
+        salvo::test::TestClient::post("http://account.local/account/oauth2client/register")
+            .add_header("Host", ACCOUNT_DOMAIN, true)
+            .add_header("x-test-user", user, true)
+            .json(&body)
+            .send(service)
+            .await
+            .status_code
+            .expect("status")
+    }
+
+    async fn mutate_as(
+        service: &salvo::Service,
+        path: &str,
+        user: &str,
+        body: serde_json::Value,
+    ) -> StatusCode {
+        salvo::test::TestClient::post(format!(
+            "http://account.local/account/oauth2client/{path}"
+        ))
+        .add_header("Host", ACCOUNT_DOMAIN, true)
+        .add_header("x-test-user", user, true)
+        .json(&body)
+        .send(service)
+        .await
+        .status_code
+        .expect("status")
+    }
+
+    /// GET the caller's own list; asserts 200 and returns the parsed body.
+    async fn list_as(service: &salvo::Service, user: &str) -> serde_json::Value {
+        use salvo::test::ResponseExt;
+        let mut res = salvo::test::TestClient::get("http://account.local/account/oauth2client/list")
+            .add_header("Host", ACCOUNT_DOMAIN, true)
+            .add_header("x-test-user", user, true)
+            .send(service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json")
+    }
+
+    fn client_ids(list: &serde_json::Value) -> Vec<String> {
+        list["data"]["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .map(|c| c["id"].as_str().expect("id").to_string())
+            .collect()
+    }
+
+    /// No session → the surface fails closed on both the read and the write.
+    #[tokio::test]
+    async fn self_service_requires_a_session() {
+        let (state, _tmp) = account_env().await;
+        let service = account_service(state, false);
+        let res = salvo::test::TestClient::get("http://account.local/account/oauth2client/list")
+            .add_header("Host", ACCOUNT_DOMAIN, true)
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({ "redirect_uris": ["https://rp.example.com/cb"] })
+            )
+            .await,
+            StatusCode::UNAUTHORIZED,
+            "registration without a session must 401"
+        );
+    }
+
+    /// Registration is gated by the tenant opt-in — default closed.
+    #[tokio::test]
+    async fn self_service_register_requires_opt_in() {
+        let (state, _tmp) = account_env().await;
+        let service = account_service(state, true);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({ "redirect_uris": ["https://rp.example.com/cb"] })
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "a closed tenant must refuse self-service registration"
+        );
+    }
+
+    /// Once open: registration succeeds, the client is owned by the caller,
+    /// PUBLIC (`none` — the DCR default would be confidential), and invisible
+    /// to another user's list.
+    #[tokio::test]
+    async fn self_service_register_is_owned_and_public() {
+        let (state, _tmp) = account_env().await;
+        enable_self_service(&state).await;
+        let service = account_service(state, true);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({
+                    "redirect_uris": ["https://alice.example.com/cb"],
+                    "client_name": "alice app",
+                })
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        let alice_list = list_as(&service, "alice").await;
+        let items = alice_list["data"]["items"]
+            .as_array()
+            .expect("items")
+            .clone();
+        assert_eq!(items.len(), 1, "alice sees exactly her client");
+        assert_eq!(
+            items[0]["token_endpoint_auth_method"], "none",
+            "self-service clients are public-only"
+        );
+        assert_eq!(items[0]["client_name"], "alice app");
+        assert_eq!(items[0]["owner"], "alice");
+
+        let bob_list = list_as(&service, "bob").await;
+        assert!(
+            client_ids(&bob_list).is_empty(),
+            "bob must not see alice's client"
+        );
+    }
+
+    /// A confidential auth method is rejected up front — the surface can never
+    /// mint a secret-bearing service identity.
+    #[tokio::test]
+    async fn self_service_rejects_confidential_auth_method() {
+        let (state, _tmp) = account_env().await;
+        enable_self_service(&state).await;
+        let service = account_service(state, true);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({
+                    "redirect_uris": ["https://rp.example.com/cb"],
+                    "token_endpoint_auth_method": "client_secret_basic",
+                })
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    /// The quota caps registrations per user; the cap is per user, not per
+    /// tenant.
+    #[tokio::test]
+    async fn self_service_quota_is_per_user() {
+        let (state, _tmp) = account_env().await;
+        enable_self_service(&state).await;
+        let service = account_service(state, true);
+        let body = serde_json::json!({ "redirect_uris": ["https://rp.example.com/cb"] });
+        for i in 0..MAX_SELF_SERVICE_CLIENTS {
+            assert_eq!(
+                register_as(&service, "alice", body.clone()).await,
+                StatusCode::OK,
+                "registration {i} within quota"
+            );
+        }
+        assert_eq!(
+            register_as(&service, "alice", body.clone()).await,
+            StatusCode::FORBIDDEN,
+            "the {}th registration must be refused",
+            MAX_SELF_SERVICE_CLIENTS + 1
+        );
+        assert_eq!(
+            register_as(&service, "bob", body).await,
+            StatusCode::OK,
+            "the quota is per user — bob still registers"
+        );
+    }
+
+    /// Update is owner-gated (another user's client reads as "not found",
+    /// never "forbidden") and replaces the URI set + metadata.
+    #[tokio::test]
+    async fn self_service_update_is_owner_gated() {
+        let (state, _tmp) = account_env().await;
+        enable_self_service(&state).await;
+        let service = account_service(state, true);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({
+                    "redirect_uris": ["https://alice.example.com/cb"],
+                    "client_name": "before",
+                })
+            )
+            .await,
+            StatusCode::OK
+        );
+        let client_id = list_as(&service, "alice").await["data"]["items"][0]["id"]
+            .as_str()
+            .expect("client id")
+            .to_string();
+
+        assert_eq!(
+            mutate_as(
+                &service,
+                "update",
+                "bob",
+                serde_json::json!({
+                    "client_id": client_id,
+                    "redirect_uris": ["https://bob.example.com/cb"],
+                })
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            "another user's client must not be updatable"
+        );
+
+        assert_eq!(
+            mutate_as(
+                &service,
+                "update",
+                "alice",
+                serde_json::json!({
+                    "client_id": client_id,
+                    "redirect_uris": ["https://new.example.com/cb"],
+                    "client_name": "after",
+                })
+            )
+            .await,
+            StatusCode::OK
+        );
+        let item = &list_as(&service, "alice").await["data"]["items"][0];
+        assert_eq!(item["redirect_uris"], "https://new.example.com/cb");
+        assert_eq!(item["client_name"], "after");
+    }
+
+    /// Delete is owner-gated with the same no-existence-disclosure discipline,
+    /// and the owner's own delete soft-deletes the client out of the list.
+    #[tokio::test]
+    async fn self_service_delete_is_owner_gated() {
+        let (state, _tmp) = account_env().await;
+        enable_self_service(&state).await;
+        let service = account_service(state, true);
+        assert_eq!(
+            register_as(
+                &service,
+                "alice",
+                serde_json::json!({ "redirect_uris": ["https://alice.example.com/cb"] })
+            )
+            .await,
+            StatusCode::OK
+        );
+        let client_id = list_as(&service, "alice").await["data"]["items"][0]["id"]
+            .as_str()
+            .expect("client id")
+            .to_string();
+
+        assert_eq!(
+            mutate_as(
+                &service,
+                "delete",
+                "bob",
+                serde_json::json!({ "client_id": client_id })
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            "another user's client must not be deletable"
+        );
+        assert_eq!(
+            mutate_as(
+                &service,
+                "delete",
+                "alice",
+                serde_json::json!({ "client_id": client_id })
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(
+            client_ids(&list_as(&service, "alice").await).is_empty(),
+            "the owner's own delete removes it from the list"
         );
     }
 }

@@ -27,6 +27,17 @@ pub struct TenantRecord {
     #[default(false)]
     pub dcr_enabled: bool,
 
+    /// Self-service client registration switch for this tenant — the
+    /// session-gated `/api/v1/account/oauth2client/*` surface. Mirrors
+    /// `dcr_enabled`'s opt-in posture but is a SEPARATE switch: an operator
+    /// may allow the anonymous RFC 7591 protocol flow, user-owned
+    /// registration, both, or neither. Default false — registration by
+    /// arbitrary signed-in users is an abuse vector (client spam, phishing
+    /// RPs on a trusted issuer), so every tenant opts in explicitly, and
+    /// the surface additionally caps clients per user.
+    #[default(false)]
+    pub self_service_clients_enabled: bool,
+
     #[auto]
     pub created_at: jiff::Timestamp,
 

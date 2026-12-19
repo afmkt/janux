@@ -828,6 +828,43 @@ async fn migrate_oidc_state(path: &Path) {
     }
 }
 
+/// Self-service client micro-migration: adds `o_auth2_clients.owner_user_id`
+/// (TEXT — how toasty stores a `Uuid` on turso; NULL = the client was not
+/// self-service registered) and the `tenant_records.self_service_clients_enabled`
+/// opt-in column to databases that predate them. `toasty::push_schema` never
+/// emits `ALTER TABLE`, so without this an old DB would fail every client
+/// query with "no such column". Same shape and tolerance rules as
+/// `migrate_key_retired`: fresh DBs get both columns from `push_schema`,
+/// pre-existing DBs get them added here, re-runs tolerate the duplicate.
+async fn migrate_self_service_clients(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            "ALTER TABLE o_auth2_clients ADD COLUMN owner_user_id TEXT",
+            "ALTER TABLE tenant_records ADD COLUMN self_service_clients_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+        ] {
+            if let Err(e) = conn.execute(sql, ()).await {
+                let msg = e.to_string();
+                let tolerated = msg.contains("duplicate column")
+                    || msg.contains("already exists")
+                    || msg.contains("no such table");
+                if !tolerated {
+                    return Err(anyhow::anyhow!("{sql}: {msg}"));
+                }
+            }
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        tracing::warn!(
+            db = %path.display(),
+            "self-service client migration skipped: {e}"
+        );
+    }
+}
+
 /// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
 /// so the OIDC rows it still owned have been lifted onto their columns by
 /// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
@@ -969,6 +1006,7 @@ async fn open_shared_db(
         migrate_social_redirect_uri(default_path).await;
         migrate_social_oauth2(default_path).await;
         migrate_oidc_state(default_path).await;
+        migrate_self_service_clients(default_path).await;
         drop_config_store(default_path).await;
     }
     match database_url {

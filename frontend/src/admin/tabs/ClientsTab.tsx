@@ -37,6 +37,8 @@ interface ClientRow {
   token_endpoint_auth_method: string
   scope: string
   domain_id: string
+  owner?: string | null
+  client_name?: string | null
   active: boolean
 }
 
@@ -66,27 +68,57 @@ function ClientsTab() {
   const [metaLogoutUri, setMetaLogoutUri] = useState('')
   const [metaPostLogoutUris, setMetaPostLogoutUris] = useState('')
 
-  // Tenant Dynamic Client Registration switch (G-163, formerly the standalone
-  // "Dynamic" page): on, any caller may self-register an OAuth2 client via
-  // RFC 7591 with no admin involvement.
+  // Tenant OIDC feature switches (G-163, formerly the standalone "Dynamic"
+  // page):
+  //  - DCR (RFC 7591): on, ANY caller may self-register an OAuth2 client via
+  //    the unauthenticated protocol endpoint.
+  //  - Self-service clients: on, signed-in users may register and manage
+  //    their OWN public clients from the Account page (session-gated, owned,
+  //    quota-capped). Separate switches: an operator may open one, both, or
+  //    neither.
   const [dcrEnabled, setDcrEnabled] = useState<boolean | null>(null)
-  const [dcrNotice, setDcrNotice] = useState<string | null>(null)
+  const [selfServiceEnabled, setSelfServiceEnabled] = useState<boolean | null>(null)
+  const [oidcNotice, setOidcNotice] = useState<string | null>(null)
 
   const loadOidcConfig = useCallback(async () => {
     const { ok, data } = await run(() => openapiOidcExtOidcConfig())
     if (!ok) return
-    setDcrEnabled(envelope<OpenapiOidcExtOidcTenantConfig>(data).data?.dcr_enabled ?? false)
+    const cfg = envelope<OpenapiOidcExtOidcTenantConfig>(data).data
+    setDcrEnabled(cfg?.dcr_enabled ?? false)
+    setSelfServiceEnabled(cfg?.self_service_clients_enabled ?? false)
   }, [run])
 
   useMount(loadOidcConfig)
 
+  // The config endpoint REPLACES the whole document, so each save sends the
+  // current value of the other switch alongside the change (read-modify-
+  // write) — a partial body can never silently flip a switch off.
   const saveDcr = async (dcr_enabled: boolean) => {
     if (dcr_enabled === dcrEnabled) return
-    setDcrNotice(null)
-    const { ok } = await run(() => openapiOidcExtSetOidcConfig({ body: { dcr_enabled } }))
+    setOidcNotice(null)
+    const { ok } = await run(() =>
+      openapiOidcExtSetOidcConfig({
+        body: { dcr_enabled, self_service_clients_enabled: selfServiceEnabled ?? false },
+      }),
+    )
     if (!ok) return
     setDcrEnabled(dcr_enabled)
-    setDcrNotice(`Dynamic client registration is now ${dcr_enabled ? 'enabled' : 'disabled'}.`)
+    setOidcNotice(`Dynamic client registration is now ${dcr_enabled ? 'enabled' : 'disabled'}.`)
+  }
+
+  const saveSelfService = async (self_service_clients_enabled: boolean) => {
+    if (self_service_clients_enabled === selfServiceEnabled) return
+    setOidcNotice(null)
+    const { ok } = await run(() =>
+      openapiOidcExtSetOidcConfig({
+        body: { dcr_enabled: dcrEnabled ?? false, self_service_clients_enabled },
+      }),
+    )
+    if (!ok) return
+    setSelfServiceEnabled(self_service_clients_enabled)
+    setOidcNotice(
+      `Self-service client registration is now ${self_service_clients_enabled ? 'enabled' : 'disabled'}.`,
+    )
   }
 
   // Existing scopes already registered on the loaded clients — offered as
@@ -223,7 +255,9 @@ function ClientsTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
+            <Table.Th>Name</Table.Th>
             <Table.Th>Client</Table.Th>
+            <Table.Th>Owner</Table.Th>
             <Table.Th>Scopes</Table.Th>
             <Table.Th>Grants</Table.Th>
             <Table.Th>Auth</Table.Th>
@@ -234,7 +268,7 @@ function ClientsTab() {
         <Table.Tbody>
           {clients.length === 0 && !busy && !error && (
             <Table.Tr>
-              <Table.Td colSpan={6}>
+              <Table.Td colSpan={8}>
                 <Text c="dimmed" size="sm" ta="center" py="lg">
                   No registered clients yet &mdash; open the &ldquo;Create client&rdquo;
                   section above to register one.
@@ -244,7 +278,17 @@ function ClientsTab() {
           )}
           {clients.map((c) => (
             <Table.Tr key={c.id}>
+              <Table.Td>{c.client_name || <Text c="dimmed">&mdash;</Text>}</Table.Td>
               <Table.Td>{c.id}</Table.Td>
+              <Table.Td>
+                {c.owner ? (
+                  c.owner
+                ) : (
+                  <Text c="dimmed" size="xs">
+                    tenant
+                  </Text>
+                )}
+              </Table.Td>
               <Table.Td>{c.scope}</Table.Td>
               <Table.Td>{c.grant_types}</Table.Td>
               <Table.Td>{c.token_endpoint_auth_method}</Table.Td>
@@ -301,27 +345,40 @@ function ClientsTab() {
         </Button>
       </Group>
 
-      <Title order={4}>Dynamic client registration</Title>
+      <Title order={4}>Client registration</Title>
       <Text size="xs" c="dimmed">
-        Dynamic Client Registration (RFC 7591/7592): when on, any caller may
-        self-register a new OAuth2 client with no admin involvement. This is an
-        open surface -- enable it only for trusted networks.
+        Two independent surfaces, default closed. DCR (RFC 7591/7592) is the
+        open protocol surface: any caller, no session required. Self-service
+        clients is the Account-page surface: signed-in users registering and
+        managing their OWN public clients.
       </Text>
-      {dcrNotice && <Alert color="green" withCloseButton onClose={() => setDcrNotice(null)}>{dcrNotice}</Alert>}
-      <Group align="center">
+      {oidcNotice && <Alert color="green" withCloseButton onClose={() => setOidcNotice(null)}>{oidcNotice}</Alert>}
+      <Stack gap="xs">
         <Switch
-          label="Dynamic Client Registration"
+          label="Dynamic Client Registration (RFC 7591)"
           labelPosition="left"
           checked={dcrEnabled ?? false}
           onChange={(e) => void saveDcr(e.currentTarget.checked)}
           disabled={busy || dcrEnabled === null}
         />
-      </Group>
-      <Text size="xs" c="dimmed">
-        {dcrEnabled
-          ? 'Enabled -- self-service client registration is open for this tenant.'
-          : 'Disabled -- new clients must be created by an admin.'}
-      </Text>
+        <Text size="xs" c="dimmed">
+          {dcrEnabled
+            ? 'Enabled -- unauthenticated protocol registration is open for this tenant; enable only for trusted networks.'
+            : 'Disabled -- protocol registration is closed.'}
+        </Text>
+        <Switch
+          label="Self-service clients (Account page)"
+          labelPosition="left"
+          checked={selfServiceEnabled ?? false}
+          onChange={(e) => void saveSelfService(e.currentTarget.checked)}
+          disabled={busy || selfServiceEnabled === null}
+        />
+        <Text size="xs" c="dimmed">
+          {selfServiceEnabled
+            ? 'Enabled -- signed-in users may register and manage their own public OAuth2 clients (quota-capped per user) from My account.'
+            : 'Disabled -- users cannot register their own clients.'}
+        </Text>
+      </Stack>
 
       <Modal
         opened={!!createdCreds}

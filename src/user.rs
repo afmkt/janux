@@ -1,6 +1,7 @@
 use crate::config::OnConflict;
 use crate::db::Tenant;
 use crate::email::Email;
+use crate::idp::OAuth2Client;
 use crate::otp::OTP;
 use crate::tenant::TenantRecord;
 
@@ -259,6 +260,13 @@ pub struct User {
     #[has_many]
     pub totp: Deferred<Vec<Totp>>,
 
+    /// Self-service OAuth2 clients this user owns (`owner_user_id`).
+    /// Completes the pair with `OAuth2Client::user`. The FK is optional, so
+    /// `user_delete`/`user_delete_self` deactivate the user's owned clients
+    /// before deleting the row (toasty's engine then nulls the reference).
+    #[has_many]
+    pub owned_oauth2_clients: Deferred<Vec<OAuth2Client>>,
+
     #[belongs_to(key = tenant_id, references = id)]
     pub tenant_record: Deferred<TenantRecord>,
 }
@@ -415,6 +423,11 @@ impl Tenant {
     pub async fn user_delete(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
         let user = self.user(name).await?;
         self.require_above_user(caller, user.id).await?;
+        // Deactivate the clients this user owned before the row goes: the
+        // optional `owner_user_id` FK would otherwise leave ACTIVE clients
+        // pointing at a deleted identity. Soft-delete + token poison — the
+        // same path an admin deleting a client takes.
+        self.oauth2client_deactivate_owned(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())
@@ -503,6 +516,9 @@ impl Tenant {
     ) -> Result<()> {
         let user = self.user(name).await?;
         Self::require_self(caller, &user)?;
+        // Same owned-client deactivation as `user_delete`: self-deletion
+        // leaves no active client pointing at the vanished identity.
+        self.oauth2client_deactivate_owned(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())

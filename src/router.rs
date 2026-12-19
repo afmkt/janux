@@ -308,6 +308,47 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 ),
         )
         .push(
+            // ── Self-service account surface ─────────────────────────────────
+            // The caller's OWN OAuth2 clients: session-gated (any
+            // authenticated caller — the handlers act only on the session's
+            // own user, mirroring `email/list`), never a target parameter.
+            // It rides the same generous per-IP brake as the console reads:
+            // the session is the barrier; this hoop only slows a
+            // leaked-session flood. The real abuse brakes live in the
+            // handlers (tenant opt-in + per-user quota).
+            Router::with_path("account")
+                .hoop(crate::verify::session)
+                .hoop(RateLimiter::new(
+                    FixedGuard::new(),
+                    MokaStore::new(),
+                    crate::utils::JanuxIssuer,
+                    BasicQuota::per_minute(quota(disable_rate_limits, 120)),
+                ))
+                .push(
+                    Router::with_path("oauth2client")
+                        // An API key may not register or manage clients —
+                        // self-service registration is the human surface and
+                        // must not be reachable from a machine identity.
+                        .hoop(crate::apikey::reject_if_apikey_clients)
+                        .push(Router::with_path("list").get(crate::oidc_ext::self_list_clients))
+                        .push(
+                            Router::with_path("register")
+                                .hoop(crate::audit::audit)
+                                .post(crate::oidc_ext::self_register_client),
+                        )
+                        .push(
+                            Router::with_path("update")
+                                .hoop(crate::audit::audit)
+                                .post(crate::oidc_ext::self_update_client),
+                        )
+                        .push(
+                            Router::with_path("delete")
+                                .hoop(crate::audit::audit)
+                                .post(crate::oidc_ext::self_delete_client),
+                        ),
+                ),
+        )
+        .push(
             // Admin routes get their own per-IP rate limiter (B-2) — separate
             // from the auth-rate limiter to avoid inflating counts when admin
             // calls verify. The budget is generous because the console fans

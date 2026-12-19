@@ -519,6 +519,13 @@
           "active": {
             "type": "boolean"
           },
+          "client_name": {
+            "description": "Human-readable client name (RFC 7591 §2 `client_name`), from the\nclient row's metadata columns. `None` when never set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_at": {
             "type": "string"
           },
@@ -530,6 +537,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "owner": {
+            "description": "Login name of the owner of a self-service registered client; `None`\nfor admin-created, seeded, and DCR clients. Resolved from\n`owner_user_id` at read time by the listing handlers — the column\nstores the surrogate key because `name` is mutable.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "redirect_uris": {
             "type": "string"
@@ -687,10 +701,139 @@
         "properties": {
           "dcr_enabled": {
             "type": "boolean"
+          },
+          "self_service_clients_enabled": {
+            "description": "Self-service client registration switch (the session-gated\n`/account/oauth2client` surface). Both fields are required on update:\nthe admin console read-modify-writes the whole document, so a partial\nbody can never silently flip the other switch off.",
+            "type": "boolean"
           }
         },
         "required": [
-          "dcr_enabled"
+          "dcr_enabled",
+          "self_service_clients_enabled"
+        ],
+        "type": "object"
+      },
+      "openapi.oidc_ext.RegisterRequest": {
+        "properties": {
+          "aud_is_domain": {
+            "description": "When `false`, tokens issued to this client use the opaque `client_id`\nas `aud` instead of the resolved tenant domain.  Defaults to `true`\n(domain-based `aud`).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "backchannel_logout_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "post_logout_redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "response_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token_endpoint_auth_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "redirect_uris"
+        ],
+        "type": "object"
+      },
+      "openapi.oidc_ext.SelfServiceClientDelete": {
+        "properties": {
+          "client_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "type": "object"
+      },
+      "openapi.oidc_ext.SelfServiceClientUpdate": {
+        "description": "Body of a self-service update: the redirect URI set plus the mutable\nmetadata. The protocol settings (grants, response types, scope, auth\nmethod, `aud` policy) are fixed at registration — a self-service client\nstays public-only for its whole life.",
+        "properties": {
+          "backchannel_logout_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "post_logout_redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "redirect_uris": {
+            "description": "Full replacement of the client's redirect URI set (RFC 7592 §4 PUT\nsemantics): required, and validated exactly as at registration.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "client_id",
+          "redirect_uris"
         ],
         "type": "object"
       },
@@ -2219,6 +2362,240 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/account/oauth2client/delete": {
+      "post": {
+        "operationId": "openapi.oidc_ext.self_delete_client",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.oidc_ext.SelfServiceClientDelete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                }
+              }
+            },
+            "description": "Client deactivated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No such client owned by the caller"
+          }
+        },
+        "summary": "Deactivate (soft-delete) the calling user's own OAuth2 client (self-service)"
+      }
+    },
+    "/api/v1/account/oauth2client/list": {
+      "get": {
+        "operationId": "openapi.oidc_ext.self_list_clients",
+        "parameters": [
+          {
+            "description": "Max items per page (server-enforced default and cap)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.idp.OAuth2ClientDto>>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          }
+        },
+        "summary": "List the calling user's own OAuth2 clients (self-service)"
+      }
+    },
+    "/api/v1/account/oauth2client/register": {
+      "post": {
+        "operationId": "openapi.oidc_ext.self_register_client",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.oidc_ext.RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                }
+              }
+            },
+            "description": "Client registered; data is the new client_id"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid metadata"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Registration disabled for this tenant, or quota reached"
+          }
+        },
+        "summary": "Register a public OAuth2 client owned by the calling user (self-service)"
+      }
+    },
+    "/api/v1/account/oauth2client/update": {
+      "post": {
+        "operationId": "openapi.oidc_ext.self_update_client",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.oidc_ext.SelfServiceClientUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Client updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid metadata"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No verified session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No such client owned by the caller"
+          }
+        },
+        "summary": "Update the calling user's own OAuth2 client metadata and redirect URIs (self-service)"
+      }
+    },
     "/api/v1/admin/api-key/list": {
       "post": {
         "operationId": "openapi.apikey.admin_list",

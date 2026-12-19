@@ -279,19 +279,16 @@ pub fn resolve_api_key_roles(
     }
 }
 
-/// Refuse an API key presented as the session. Mounted (after the `session`
-/// hoop) on the mint endpoint, so an API key cannot mint another API key: a
-/// key that could self-mint before its `exp` would escape its own lifetime
-/// bound — an unbounded rotation chain. API keys are otherwise accepted
-/// wherever a session is (including credential add/remove); only self-mint is
-/// refused. When no session is injected (a first-time login) there is nothing
-/// to reject and the request proceeds.
-#[handler]
-pub async fn reject_if_apikey(
+/// Shared core of the API-key rejection hoops: refuse an API key presented
+/// as the session with a surface-specific reason; otherwise proceed. When no
+/// session is injected (a first-time login) there is nothing to reject and
+/// the request proceeds.
+async fn reject_if_apikey_reason(
     req: &mut Request,
     depot: &mut Depot,
     res: &mut Response,
     ctrl: &mut FlowCtrl,
+    reason: &str,
 ) {
     let is_apikey = match depot.get_typed_mut::<JwtVerify>() {
         Ok(v) => v.jwt_data.typ.as_deref() == Some(API_KEY_TYP),
@@ -299,12 +296,41 @@ pub async fn reject_if_apikey(
     };
     if is_apikey {
         res.status_code(StatusCode::FORBIDDEN);
-        res.render(Json(ApiProblem::forbidden_reason(
-            "API keys cannot mint other API keys",
-        )));
+        res.render(Json(ApiProblem::forbidden_reason(reason)));
         return;
     }
     ctrl.call_next(req, depot, res).await;
+}
+
+/// Refuse an API key presented as the session. Mounted (after the `session`
+/// hoop) on the mint endpoint, so an API key cannot mint another API key: a
+/// key that could self-mint before its `exp` would escape its own lifetime
+/// bound — an unbounded rotation chain. API keys are otherwise accepted
+/// wherever a session is (including credential add/remove); only self-mint is
+/// refused.
+#[handler]
+pub async fn reject_if_apikey(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+    ctrl: &mut FlowCtrl,
+) {
+    reject_if_apikey_reason(req, depot, res, ctrl, "API keys cannot mint other API keys").await;
+}
+
+/// The same brake on the self-service account surface
+/// (`/account/oauth2client/*`): a machine identity must not register or
+/// manage OAuth2 clients — self-service registration is the human surface,
+/// and clients minted from an API key would be an unattributable delegation
+/// chain.
+#[handler]
+pub async fn reject_if_apikey_clients(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+    ctrl: &mut FlowCtrl,
+) {
+    reject_if_apikey_reason(req, depot, res, ctrl, "API keys cannot manage OAuth2 clients").await;
 }
 
 #[endpoint(

@@ -253,10 +253,22 @@ export type OpenapiIdpNewOauth2Client = {
 
 export type OpenapiIdpOAuth2ClientDto = {
     active: boolean;
+    /**
+     * Human-readable client name (RFC 7591 §2 `client_name`), from the
+     * client row's metadata columns. `None` when never set.
+     */
+    client_name?: string | null;
     created_at: string;
     domain_id: string;
     grant_types: string;
     id: string;
+    /**
+     * Login name of the owner of a self-service registered client; `None`
+     * for admin-created, seeded, and DCR clients. Resolved from
+     * `owner_user_id` at read time by the listing handlers — the column
+     * stores the surrogate key because `name` is mutable.
+     */
+    owner?: string | null;
     redirect_uris: string;
     response_types: string;
     scope: string;
@@ -319,6 +331,52 @@ export type OpenapiOidcExtClientMetaRequest = {
 
 export type OpenapiOidcExtOidcTenantConfig = {
     dcr_enabled: boolean;
+    /**
+     * Self-service client registration switch (the session-gated
+     * `/account/oauth2client` surface). Both fields are required on update:
+     * the admin console read-modify-writes the whole document, so a partial
+     * body can never silently flip the other switch off.
+     */
+    self_service_clients_enabled: boolean;
+};
+
+export type OpenapiOidcExtRegisterRequest = {
+    /**
+     * When `false`, tokens issued to this client use the opaque `client_id`
+     * as `aud` instead of the resolved tenant domain.  Defaults to `true`
+     * (domain-based `aud`).
+     */
+    aud_is_domain?: boolean | null;
+    backchannel_logout_uri?: string | null;
+    client_name?: string | null;
+    grant_types?: Array<string> | null;
+    post_logout_redirect_uris?: Array<string> | null;
+    redirect_uris: Array<string>;
+    response_types?: Array<string> | null;
+    scope?: string | null;
+    token_endpoint_auth_method?: string | null;
+};
+
+export type OpenapiOidcExtSelfServiceClientDelete = {
+    client_id: string;
+};
+
+/**
+ * Body of a self-service update: the redirect URI set plus the mutable
+ * metadata. The protocol settings (grants, response types, scope, auth
+ * method, `aud` policy) are fixed at registration — a self-service client
+ * stays public-only for its whole life.
+ */
+export type OpenapiOidcExtSelfServiceClientUpdate = {
+    backchannel_logout_uri?: string | null;
+    client_id: string;
+    client_name?: string | null;
+    post_logout_redirect_uris?: Array<string> | null;
+    /**
+     * Full replacement of the client's redirect URI set (RFC 7592 §4 PUT
+     * semantics): required, and validated exactly as at registration.
+     */
+    redirect_uris: Array<string>;
 };
 
 export type OpenapiOpsHealthyResponse = {
@@ -925,6 +983,143 @@ export type OpenapiVerifySessionInfo = {
     user: string;
     username: string;
 };
+
+export type OpenapiOidcExtSelfDeleteClientData = {
+    body: OpenapiOidcExtSelfServiceClientDelete;
+    path?: never;
+    query?: never;
+    url: '/api/v1/account/oauth2client/delete';
+};
+
+export type OpenapiOidcExtSelfDeleteClientErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * No such client owned by the caller
+     */
+    404: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOidcExtSelfDeleteClientError = OpenapiOidcExtSelfDeleteClientErrors[keyof OpenapiOidcExtSelfDeleteClientErrors];
+
+export type OpenapiOidcExtSelfDeleteClientResponses = {
+    /**
+     * Client deactivated
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiOidcExtSelfDeleteClientResponse = OpenapiOidcExtSelfDeleteClientResponses[keyof OpenapiOidcExtSelfDeleteClientResponses];
+
+export type OpenapiOidcExtSelfListClientsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/account/oauth2client/list';
+};
+
+export type OpenapiOidcExtSelfListClientsErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOidcExtSelfListClientsError = OpenapiOidcExtSelfListClientsErrors[keyof OpenapiOidcExtSelfListClientsErrors];
+
+export type OpenapiOidcExtSelfListClientsResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__;
+};
+
+export type OpenapiOidcExtSelfListClientsResponse = OpenapiOidcExtSelfListClientsResponses[keyof OpenapiOidcExtSelfListClientsResponses];
+
+export type OpenapiOidcExtSelfRegisterClientData = {
+    body: OpenapiOidcExtRegisterRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/account/oauth2client/register';
+};
+
+export type OpenapiOidcExtSelfRegisterClientErrors = {
+    /**
+     * Invalid metadata
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Registration disabled for this tenant, or quota reached
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOidcExtSelfRegisterClientError = OpenapiOidcExtSelfRegisterClientErrors[keyof OpenapiOidcExtSelfRegisterClientErrors];
+
+export type OpenapiOidcExtSelfRegisterClientResponses = {
+    /**
+     * Client registered; data is the new client_id
+     */
+    200: OpenapiUtilsApiResponse_String_;
+};
+
+export type OpenapiOidcExtSelfRegisterClientResponse = OpenapiOidcExtSelfRegisterClientResponses[keyof OpenapiOidcExtSelfRegisterClientResponses];
+
+export type OpenapiOidcExtSelfUpdateClientData = {
+    body: OpenapiOidcExtSelfServiceClientUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/account/oauth2client/update';
+};
+
+export type OpenapiOidcExtSelfUpdateClientErrors = {
+    /**
+     * Invalid metadata
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No verified session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * No such client owned by the caller
+     */
+    404: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiOidcExtSelfUpdateClientError = OpenapiOidcExtSelfUpdateClientErrors[keyof OpenapiOidcExtSelfUpdateClientErrors];
+
+export type OpenapiOidcExtSelfUpdateClientResponses = {
+    /**
+     * Client updated
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiOidcExtSelfUpdateClientResponse = OpenapiOidcExtSelfUpdateClientResponses[keyof OpenapiOidcExtSelfUpdateClientResponses];
 
 export type OpenapiApikeyAdminListData = {
     body: OpenapiApikeyAdminApiKeyListRequest;
