@@ -41,7 +41,9 @@ The seed's runtime semantics — the per-tenant `on_conflict` flag (`warning` /
 writes into its tables, while file-based configuration (mail/SMS backends,
 picker presets, per-domain session settings, `pages_dir`) is read from
 janux.toml at boot and never stored — are documented in
-[`docs/config.md`](docs/config.md).
+[`docs/config.md`](docs/config.md); the task-oriented operator guide (recipes,
+env overrides, boot behavior, gotchas) is
+[`docs/config-guide.md`](docs/config-guide.md).
 
 ---
 
@@ -57,7 +59,7 @@ logs go to stderr so stdout stays machine-readable.
 | `janux jwks [domain]` | Print the JWKS (public keys) for a PostgREST-style verifier. |
 | `janux rekey <new-key>` | Re-encrypt every at-rest secret under a new encryption key. |
 | `janux dump [--domain d] [--secrets --yes] [--output f]` | Export a `janux-dump/1` migration bundle. |
-| `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold. |
+| `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold. Branding/theming workflow: [`docs/customization-guide.md`](docs/customization-guide.md). |
 
 Deleting a user revokes their API keys: the tokens are poisoned in the
 revocation store and the registry rows removed, so a key never outlives its

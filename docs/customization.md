@@ -1,5 +1,10 @@
 # Hosted-page customization: theming, branding, i18n, email templates
 
+> **Operator?** This is the design document — the rationale, the settled
+> decisions, and the handoff notes for future sessions. For the how-to
+> (scaffold, theming, identity, email, languages, upgrades, troubleshooting)
+> see the operations guide: [`customization-guide.md`](customization-guide.md).
+
 **Status: design settled in discussion (2026-12-20). Implementation COMPLETE
 for the settled scope — phases 1–7 landed (overnight + morning session):
 1. Serving mechanics — tenant-level `pages_dir` root + per-domain subdirs, the

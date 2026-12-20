@@ -1,5 +1,11 @@
 # Configuration & seed semantics
 
+> **Operator?** This is the semantics reference — the bucket model, the
+> `on_conflict` contract, per-item rules. For the task-oriented how-to (what
+> you can configure, recipes, env overrides, boot behavior, gotchas,
+> troubleshooting) see the operations guide:
+> [`config-guide.md`](config-guide.md).
+
 `janux.toml` is the single source of truth. Everything declared in it falls
 into exactly one of three buckets, and each bucket has one behavior model —
 no hybrids, no per-item exceptions:
@@ -51,7 +57,8 @@ janux resolves every configuration item from janux.toml once at boot:
   `/login`). `cookie_scope` is validated at boot — a malformed or too-broad
   scope fails the boot, fail-closed, exactly as it always did.
 - **`pages_dir`** — the tenant's frontend override ROOT (scaffold:
-  `janux dump-frontend <dir>`; design: `docs/customization.md`). The per-file
+  `janux dump-frontend <dir>`; operations guide: `docs/customization-guide.md`;
+  design: `docs/customization.md`). The per-file
   chain per request: `{root}/{domain-id}/{file}` → `{root}/{file}` → embedded
   frontend. Root-level files are inherited by every domain; per-domain subdirs
   must equal domain ids exactly (case-sensitive) — an unmatched subdir warns at
@@ -64,8 +71,8 @@ janux resolves every configuration item from janux.toml once at boot:
   `verify.html` as the last-resort default. At render time the
   domain-resolved `brand.css` (`--janux-*` literal tokens, scanned generically)
   and `brand.json` (name; logo → absolute `logo_url`) are injected as the Tera
-  `brand` object, so email and pages re-brand from one place. Design:
-  `docs/customization.md`.
+  `brand` object, so email and pages re-brand from one place. Operations guide:
+  `docs/customization-guide.md`. Design: `docs/customization.md`.
 
 The lifecycle for all of it is the same: **edit janux.toml, restart janux.**
 A tenant created at runtime (`admin/tenant/create`) has no file entry and
