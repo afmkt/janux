@@ -208,6 +208,18 @@ impl TenantDTO {
                 )
             })?;
             let redirects: Vec<&str> = c.redirect_uris.iter().map(|s| s.as_str()).collect();
+            // Owner-everywhere: the entry's `owner` username resolves to a
+            // user id here (users are seeded before clients above). A missing
+            // owner is a loud boot failure, never an owner-less row.
+            let owner = tenant.user(&c.owner).await.map(|u| u.id).map_err(|_| {
+                anyhow::anyhow!(
+                    "oauth2 client '{}' names owner '{}', but no such user is \
+                     seeded for tenant '{}'",
+                    c.client_id,
+                    c.owner,
+                    self.name
+                )
+            })?;
             tenant
                 .oauth2client_seed(
                     domain,
@@ -219,6 +231,7 @@ impl TenantDTO {
                     &c.token_endpoint_auth_method,
                     &c.scope.join(" "),
                     c.aud_is_domain,
+                    owner,
                     on_conflict,
                 )
                 .await
@@ -322,7 +335,10 @@ mod tests {
             .find(|t| t.name == "localhost")
             .expect("localhost tenant seeded");
 
-        assert_eq!(tenant.roles, vec!["root", "admin", "scim", "user", "guest"]);
+        assert_eq!(
+            tenant.roles,
+            vec!["root", "admin", "scim", "dcr", "user", "guest"]
+        );
 
         // The builtin catalog is the constitution of the level gate —
         // pin it here so a change is a deliberate, reviewed act.
@@ -332,6 +348,7 @@ mod tests {
                 ("root", 100),
                 ("admin", 80),
                 ("scim", 60),
+                ("dcr", 60),
                 ("user", 40),
                 ("guest", 20)
             ]
@@ -676,12 +693,13 @@ mod tests {
 name = "oc-upd"
 domains = [{ id = "seed.local", cors = [] }]
 policies = []
-users = []
+users = [{ name = "oc-owner", active = true, roles = [] }]
 on_conflict = "update"
 
 [[oauth2_clients]]
 client_id = "my-app"
 client_secret = "s3cret"
+owner = "oc-owner"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
@@ -1356,12 +1374,13 @@ allowed = true
 name = "oc-seed"
 domains = [{ id = "seed.local", cors = [] }]
 policies = []
-users = []
+users = [{ name = "oc-owner", active = true, roles = [] }]
 alisms = { api_key = "unused", api_secret = "unused", template_code = "unused", sign_name = "Example", region_id = "cn-shanghai", endpoint = "dysmsapi.aliyuncs.com" }
 
 [[oauth2_clients]]
 client_id = "my-app"
 client_secret = "s3cret"
+owner = "oc-owner"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");

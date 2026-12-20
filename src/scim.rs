@@ -999,6 +999,7 @@ mod tests {
                     // carry it here.
                     "scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("machine client");

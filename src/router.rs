@@ -822,15 +822,25 @@ pub fn public_routes(disable_rate_limits: bool) -> Router {
                 )
                 .push(
                     // ── Dynamic Client Registration (RFC 7591 / RFC 7592) ─
+                    // POST /register carries two gates: the tenant
+                    // `dcr_enabled` switch (checked in the handler) and the
+                    // `dcr` builtin role (guard here). Registration is a
+                    // machine surface, so the grant is role membership on the
+                    // bearer token — a session or, typically, a minted API
+                    // key. The /register/{client_id} management routes are a
+                    // separate sibling: they authenticate with the
+                    // registration_access_token (RFC 7592 §2.1), not the role.
                     Router::with_path("register")
+                        .hoop(crate::verify::protect_dcr)
                         .hoop(crate::audit::audit)
-                        .post(crate::oidc_ext::register)
-                        .push(
-                            Router::with_path("{client_id}")
-                                .get(crate::oidc_ext::register_read)
-                                .put(crate::oidc_ext::register_update)
-                                .delete(crate::oidc_ext::register_delete),
-                        ),
+                        .post(crate::oidc_ext::register),
+                )
+                .push(
+                    Router::with_path("register/{client_id}")
+                        .hoop(crate::audit::audit)
+                        .get(crate::oidc_ext::register_read)
+                        .put(crate::oidc_ext::register_update)
+                        .delete(crate::oidc_ext::register_delete),
                 )
                 .push(
                     // ── RP-Initiated Logout 1.0 ──────────────────────────────

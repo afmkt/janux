@@ -52,17 +52,23 @@ pub struct OAuth2Client {
     #[index]
     pub domain_id: String,
 
-    /// Owner of a self-service registered client (FK → `User.id` — the
-    /// surrogate key, never the mutable `name`). `None` for admin-created,
-    /// seeded, and DCR-registered clients. The account surface
-    /// (`/api/v1/account/oauth2client/*`) scopes list/update/delete strictly
+    /// The human responsible for this client (FK → `User.id` — the
+    /// surrogate key, never the mutable `name`). REQUIRED on every row:
+    /// admin-created clients are owned by the creating admin, DCR-registered
+    /// clients by the credential's principal (the `dcr` role gate
+    /// structurally guarantees a user-carrying JWT — machine tokens can only
+    /// hold `scim`), seeded clients by the seed entry's resolved `owner`
+    /// username, self-service clients by the session user. The account
+    /// surface (`/api/v1/account/oauth2client/*`) scopes list/update/delete
     /// by this column; the admin surface ignores it (admins manage the whole
-    /// tenant pool). Indexed because the `user` relation (and its cascade)
-    /// queries by this FK — toasty requires an index covering every
-    /// belongs_to key.
+    /// tenant pool). Non-`Option` means user deletion CASCADES:
+    /// `user_delete`/`user_delete_self` hard-delete the user's owned
+    /// clients (row + URIs + grants, machine tokens poisoned) before the
+    /// user row goes — no dangling references, no owner-less residue.
+    /// Indexed because the `user` relation queries by this FK — toasty
+    /// requires an index covering every belongs_to key.
     #[index]
-    #[default(None)]
-    pub owner_user_id: Option<uuid::Uuid>,
+    pub owner_user_id: uuid::Uuid,
 
     /// Previous secret hash, kept during a rotation grace window so a client
     /// that cached the old secret keeps authenticating until `secret_grace_until`
@@ -127,16 +133,16 @@ pub struct OAuth2Client {
     #[belongs_to(key = domain_id, references = id)]
     pub domain: Deferred<Domain>,
 
-    /// The self-service owner (`None` for admin-created-without-session,
-    /// seeded and DCR clients), column `owner_user_id`. Field named after
-    /// the parent model per the toasty pairing convention (cf. `Email::user`);
-    /// completes the pair with `User::owned_oauth2_clients`. Consistency is
-    /// engine-level (no DB FK constraints): the FK is optional, so the user
-    /// delete paths (`user_delete`/`user_delete_self`) DEACTIVATE owned
-    /// clients first, and toasty then sets the reference to NULL on the row
-    /// delete.
+    /// The responsible human, column `owner_user_id` (required). Field named
+    /// after the parent model per the toasty pairing convention (cf.
+    /// `Email::user`); completes the pair with `User::owned_oauth2_clients`.
+    /// Consistency is engine-level (no DB FK constraints): the user delete
+    /// paths (`user_delete`/`user_delete_self`) CASCADE —
+    /// `oauth2client_cascade_delete_owned` hard-deletes the user's owned
+    /// clients (children included, machine tokens poisoned) before the user
+    /// row goes, so the required reference can never dangle.
     #[belongs_to(key = owner_user_id, references = id)]
-    pub user: Deferred<Option<User>>,
+    pub user: Deferred<User>,
 }
 
 #[derive(Debug, toasty::Model, Clone)]
@@ -399,39 +405,6 @@ impl crate::db::Tenant {
         auth_method: &str,
         default_scopes: &str,
         aud_is_domain: bool,
-    ) -> anyhow::Result<()> {
-        let secret_hash = OAuth2Client::hash_secret(secret)?;
-        self.upsert_client(
-            domain,
-            id,
-            secret_hash,
-            redirect_uris,
-            grant_types,
-            response_types,
-            auth_method,
-            default_scopes,
-            aud_is_domain,
-            None,
-        )
-        .await
-    }
-
-    /// Self-service variant of [`Self::oauth2client_create`]: the same write,
-    /// but stamps `owner_user_id` (FK → `User.id`) so the account surface
-    /// (`/api/v1/account/oauth2client/*`) can scope list/update/delete to
-    /// this user's clients. Used only by `self_register_client` (oidc_ext).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn oauth2client_create_owned(
-        &mut self,
-        domain: &str,
-        id: &str,
-        secret: &str,
-        redirect_uris: &[&str],
-        grant_types: &str,
-        response_types: &str,
-        auth_method: &str,
-        default_scopes: &str,
-        aud_is_domain: bool,
         owner: uuid::Uuid,
     ) -> anyhow::Result<()> {
         let secret_hash = OAuth2Client::hash_secret(secret)?;
@@ -445,7 +418,7 @@ impl crate::db::Tenant {
             auth_method,
             default_scopes,
             aud_is_domain,
-            Some(owner),
+            owner,
         )
         .await
     }
@@ -477,6 +450,7 @@ impl crate::db::Tenant {
         auth_method: &str,
         default_scopes: &str,
         aud_is_domain: bool,
+        owner: uuid::Uuid,
         on_conflict: OnConflict,
     ) -> anyhow::Result<()> {
         // §7: the idempotency check is scoped to THIS tenant. `OAuth2Client.id`
@@ -533,6 +507,7 @@ impl crate::db::Tenant {
                     auth_method,
                     default_scopes,
                     aud_is_domain,
+                    owner,
                 )
                 .await?;
                 tracing::info!(
@@ -590,6 +565,7 @@ impl crate::db::Tenant {
             auth_method,
             default_scopes,
             aud_is_domain,
+            owner,
         )
         .await
     }
@@ -786,7 +762,7 @@ impl crate::db::Tenant {
         auth_method: &str,
         default_scopes: &str,
         aud_is_domain: bool,
-        owner: Option<uuid::Uuid>,
+        owner: uuid::Uuid,
     ) -> anyhow::Result<()> {
         // ── fail-fast / idempotent-over-dead ─────────────────────────────
         // A same-named client must be ours (domain-scoped) or we report
@@ -1007,7 +983,7 @@ impl crate::db::Tenant {
             OAuth2Client::fields()
                 .domain_id()
                 .eq(domain.to_string())
-                .and(OAuth2Client::fields().owner_user_id().eq(Some(owner)))
+                .and(OAuth2Client::fields().owner_user_id().eq(owner))
                 .and(OAuth2Client::fields().active().eq(true)),
         )
         .order_by(OAuth2Client::fields().id().asc())
@@ -1019,8 +995,9 @@ impl crate::db::Tenant {
         Ok(Page::from_rows(rows, limit, offset))
     }
 
-    /// Count of a user's ACTIVE self-service clients on `domain` — the
-    /// per-user quota brake behind `self_register_client` (oidc_ext).
+    /// Count of a user's ACTIVE owned clients on `domain` — the per-user
+    /// quota brake behind `self_register_client` (oidc_ext). Owner-everywhere:
+    /// counts every client the user owns, whatever surface created it.
     pub async fn oauth2client_owned_count(
         &mut self,
         domain: &str,
@@ -1030,7 +1007,7 @@ impl crate::db::Tenant {
             OAuth2Client::fields()
                 .domain_id()
                 .eq(domain.to_string())
-                .and(OAuth2Client::fields().owner_user_id().eq(Some(owner)))
+                .and(OAuth2Client::fields().owner_user_id().eq(owner))
                 .and(OAuth2Client::fields().active().eq(true)),
         )
         .exec(&mut self.database)
@@ -1160,13 +1137,13 @@ impl crate::db::Tenant {
         Ok(())
     }
 
-    /// Deactivate every client a user owns — called from `user_delete` /
-    /// `user_delete_self` before the user row goes. Reuses the admin
-    /// soft-delete path (`oauth2client_delete`: active=false + machine-token
-    /// poison), so the rows stay visible and reactivable while no ACTIVE
-    /// client points at a deleted identity anymore. Already-inactive rows are
-    /// skipped.
-    pub async fn oauth2client_deactivate_owned(
+    /// Hard-delete every client a user owns — the user-delete cascade
+    /// (`user_delete` / `user_delete_self`). `owner_user_id` is a required
+    /// reference, so every owned client must go with the user row: for each
+    /// owned row (active or not), poison its machine tokens (G-123), delete
+    /// the `RedirectURI` and `AuthGrant` children, then delete the row.
+    /// Nothing dangles and nothing lingers as an owner-less zombie.
+    pub async fn oauth2client_cascade_delete_owned(
         &mut self,
         user_id: uuid::Uuid,
     ) -> anyhow::Result<()> {
@@ -1174,17 +1151,44 @@ impl crate::db::Tenant {
         // (UUIDv7), so an equality match on it cannot reach another
         // tenant's rows even though the table is shared.
         let owned: Vec<OAuth2Client> = OAuth2Client::filter(
-            OAuth2Client::fields().owner_user_id().eq(Some(user_id)),
+            OAuth2Client::fields().owner_user_id().eq(user_id),
         )
         .exec(&mut self.database)
         .await
         .map_err(anyhow::Error::from)?;
         for c in owned {
-            if !c.active {
-                continue;
-            }
-            self.oauth2client_delete(&c.domain_id, &c.id).await?;
+            self.oauth2client_hard_delete(&c).await?;
         }
+        Ok(())
+    }
+
+    /// Hard-delete one client row together with its children. Poison FIRST
+    /// (G-123): if the revocation store is unreachable the deletion aborts
+    /// with the row intact, rather than removing a client whose machine
+    /// tokens would outlive it. Children (`RedirectURI`, `AuthGrant`) are
+    /// removed explicitly — the soft-delete path leaves them in place, a
+    /// hard delete must not orphan them.
+    async fn oauth2client_hard_delete(&mut self, c: &OAuth2Client) -> anyhow::Result<()> {
+        crate::utils::poison_client_machine_tokens(&c.uuid.to_string())
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "client '{}' hard-delete aborted, machine-token revocation failed: {e}",
+                    c.id
+                )
+            })?;
+        for r in self.oauth2client_redirect_uris(&c.id).await? {
+            RedirectURI::delete_by_client_id_and_uri(&mut self.database, &c.id, &r.uri)
+                .await?;
+        }
+        let grants: Vec<AuthGrant> = AuthGrant::filter(AuthGrant::fields().client_id().eq(&c.id))
+            .exec(&mut self.database)
+            .await
+            .map_err(anyhow::Error::from)?;
+        for g in grants {
+            AuthGrant::delete_by_jti(&mut self.database, &g.jti).await?;
+        }
+        OAuth2Client::delete_by_id(&mut self.database, &c.id).await?;
         Ok(())
     }
 
@@ -1427,47 +1431,39 @@ pub async fn new_oauth2client(req: &mut Request, depot: &mut Depot, res: &mut Re
 
     // "Created by whom, owned by whom": stamp the creating admin's surrogate
     // key as the owner — this route is `protect_admin`, so the caller is
-    // always a session user. DCR and seeded clients have no user behind
-    // them and stay owner-less. Read from the depot BEFORE `state` takes its
-    // mutable borrow.
+    // always a session user (machine tokens hold neither `admin` nor any
+    // role reaching this route). Owner-everywhere: no owner-less fallback —
+    // fail closed rather than mint an unowned client. Read from the depot
+    // BEFORE `state` takes its mutable borrow.
     let owner = match crate::utils::caller_from_depot(depot) {
         Some(crate::role::Caller::Jwt(d)) => uuid::Uuid::parse_str(&d.user).ok(),
         _ => None,
+    };
+    let Some(owner) = owner else {
+        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+        res.render(Json(ApiProblem::server_error(
+            "creating admin identity could not be resolved",
+        )));
+        return;
     };
     let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state).unwrap_or("");
     let redirect_uris: Vec<&str> = body.redirect_uris.split_whitespace().collect();
     if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
-        let created = if let Some(owner) = owner {
-            tenant
-                .oauth2client_create_owned(
-                    domain,
-                    &body.client_id,
-                    &body.secret,
-                    &redirect_uris,
-                    &body.grant_types,
-                    &body.response_types,
-                    &body.token_endpoint_auth_method,
-                    &body.default_scopes,
-                    body.aud_is_domain.unwrap_or(true),
-                    owner,
-                )
-                .await
-        } else {
-            tenant
-                .oauth2client_create(
-                    domain,
-                    &body.client_id,
-                    &body.secret,
-                    &redirect_uris,
-                    &body.grant_types,
-                    &body.response_types,
-                    &body.token_endpoint_auth_method,
-                    &body.default_scopes,
-                    body.aud_is_domain.unwrap_or(true),
-                )
-                .await
-        };
+        let created = tenant
+            .oauth2client_create(
+                domain,
+                &body.client_id,
+                &body.secret,
+                &redirect_uris,
+                &body.grant_types,
+                &body.response_types,
+                &body.token_endpoint_auth_method,
+                &body.default_scopes,
+                body.aud_is_domain.unwrap_or(true),
+                owner,
+            )
+            .await;
         match created {
             Ok(_) => {
                 res.status_code(StatusCode::OK);
@@ -1508,16 +1504,30 @@ pub async fn new_oauth2client(req: &mut Request, depot: &mut Depot, res: &mut Re
         (status_code = 400, description = "Bad request", body = ApiProblem),
     )
 )]
-pub async fn oauth2client_snippet(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+pub async fn oauth2client_snippet(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let Some(body) = crate::utils::extract::<NewOauth2Client>(req, None).await else {
         let err = ApiProblem::validation_error("Failed to parse request body");
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(err));
         return;
     };
+    // Owner-everywhere: the snippet's seed owner defaults to the rendering
+    // admin's username (behind protect_admin the caller is always a session
+    // user); the generated TOML stays editable before it is kept.
+    let owner = match crate::utils::caller_from_depot(depot) {
+        Some(crate::role::Caller::Jwt(d)) => d.username.clone(),
+        _ => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(Json(ApiProblem::server_error(
+                "rendering admin identity could not be resolved",
+            )));
+            return;
+        }
+    };
     let dto = crate::config::OAuth2ClientSeedDTO {
         client_id: body.client_id,
         client_secret: body.secret,
+        owner,
         redirect_uris: body
             .redirect_uris
             .split_whitespace()
@@ -1592,14 +1602,15 @@ pub async fn list_oauth2clients(req: &mut Request, depot: &mut Depot, res: &mut 
                 for uri in uris {
                     by_client.entry(uri.client_id).or_default().push(uri.uri);
                 }
-                // Resolve self-service owners in one batched query so the
-                // admin listing can attribute owned clients; the lookup is
-                // enrichment only — a failure here fails the page like the
-                // URI fetch above rather than silently dropping owners.
+                // Resolve owners in one batched query so the admin listing
+                // attributes every client (owner-everywhere: each row names
+                // its human); the lookup is enrichment only — a failure here
+                // fails the page like the URI fetch above rather than
+                // silently dropping owners.
                 let owner_ids: Vec<uuid::Uuid> = page
                     .items
                     .iter()
-                    .filter_map(|c| c.owner_user_id)
+                    .map(|c| c.owner_user_id)
                     .collect();
                 let owners = match tenant.owner_usernames(owner_ids).await {
                     Ok(m) => m,
@@ -1613,7 +1624,7 @@ pub async fn list_oauth2clients(req: &mut Request, depot: &mut Depot, res: &mut 
                 let mut dtos = Vec::with_capacity(page.items.len());
                 for c in page.items {
                     let uris = by_client.remove(&c.id).unwrap_or_default();
-                    let owner = c.owner_user_id.and_then(|id| owners.get(&id).cloned());
+                    let owner = owners.get(&c.owner_user_id).cloned();
                     let mut dto = OAuth2ClientDto::from_client(c, uris);
                     dto.owner = owner;
                     dtos.push(dto);
@@ -1855,6 +1866,7 @@ mod oauth2_client_lifecycle {
                 "client_secret_post",
                 "scim",
                 true,
+                uuid::Uuid::now_v7(),
             )
             .await
             .expect("B creates client");
@@ -1880,10 +1892,10 @@ mod oauth2_client_lifecycle {
         }
     }
 
-    /// Self-service account-surface data layer: `oauth2client_create_owned`
-    /// stamps the owner, the plain create path leaves it `None`, and the
-    /// owner-scoped page/count see exactly one user's active clients — never
-    /// another user's, never an owner-less client, never a soft-deleted row.
+    /// Account-surface data layer: every create path stamps an owner
+    /// (owner-everywhere), and the owner-scoped page/count see exactly one
+    /// user's active clients — never another user's, never a soft-deleted
+    /// row.
     #[tokio::test]
     async fn self_service_owner_scoping() {
         let (storage, _tmp, domain) = client_env().await;
@@ -1891,7 +1903,7 @@ mod oauth2_client_lifecycle {
         let alice = t.user_create("alice").await.expect("alice");
         let bob = t.user_create("bob").await.expect("bob");
 
-        t.oauth2client_create_owned(
+        t.oauth2client_create(
             domain,
             "owned-by-alice",
             "secret-a",
@@ -1905,7 +1917,7 @@ mod oauth2_client_lifecycle {
         )
         .await
         .expect("alice's client");
-        t.oauth2client_create_owned(
+        t.oauth2client_create(
             domain,
             "owned-by-bob",
             "secret-b",
@@ -1919,7 +1931,8 @@ mod oauth2_client_lifecycle {
         )
         .await
         .expect("bob's client");
-        // The admin/DCR create path carries no owner.
+        // A client owned by a third principal — admin/DCR creates stamp the
+        // credential's user; a fresh surrogate key stands in for one here.
         t.oauth2client_create(
             domain,
             "tenant-client",
@@ -1930,6 +1943,7 @@ mod oauth2_client_lifecycle {
             "client_secret_post",
             "openid",
             true,
+            uuid::Uuid::now_v7(),
         )
         .await
         .expect("tenant client");
@@ -1941,8 +1955,7 @@ mod oauth2_client_lifecycle {
             .expect("alice page");
         let ids: Vec<&str> = page.items.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["owned-by-alice"], "one owner, one client");
-        // …and the counts match, excluding the other owner's and the
-        // owner-less client.
+        // …and the counts match, excluding the other two owners' clients.
         assert_eq!(
             t.oauth2client_owned_count(domain, alice.id).await.expect("count alice"),
             1
@@ -1979,17 +1992,18 @@ mod oauth2_client_lifecycle {
         );
     }
 
-    /// Deleting a user DEACTIVATES the clients they owned — the optional
-    /// `owner_user_id` FK means toasty would otherwise null the reference and
-    /// leave the client active, pointing at a deleted identity. The row
-    /// survives (admins can see and reactivate it) with `active = false`.
+    /// Owner-everywhere cascade: deleting a user HARD-DELETES the clients
+    /// they own — row + `RedirectURI` children, machine tokens poisoned
+    /// first (G-123). `owner_user_id` is a required reference: it must never
+    /// dangle after the user row goes, and nothing lingers as an owner-less
+    /// zombie an admin could mistake for live.
     #[tokio::test]
-    async fn user_delete_deactivates_owned_clients() {
+    async fn user_delete_cascades_owned_clients() {
         let (storage, _tmp, domain) = client_env().await;
         {
             let mut t = storage.tenant_by_id("client-test").unwrap();
             let alice = t.user_create("alice").await.expect("alice").id;
-            t.oauth2client_create_owned(
+            t.oauth2client_create(
                 domain,
                 "owned-by-alice",
                 "secret-a",
@@ -2008,10 +2022,17 @@ mod oauth2_client_lifecycle {
                 .expect("delete alice");
         }
         let mut t = storage.tenant_by_id("client-test").unwrap();
-        let client = OAuth2Client::get_by_id(&mut t.database, "owned-by-alice")
+        assert!(
+            OAuth2Client::get_by_id(&mut t.database, "owned-by-alice")
+                .await
+                .is_err(),
+            "the client row must be gone with its owner"
+        );
+        let uris = t
+            .oauth2client_redirect_uris("owned-by-alice")
             .await
-            .expect("the client row survives the user deletion");
-        assert!(!client.active, "but it must be deactivated");
+            .expect("uris query");
+        assert!(uris.is_empty(), "children must not be orphaned");
     }
 
     /// The self-service opt-in defaults CLOSED (the same abuse posture as
@@ -2056,6 +2077,7 @@ mod oauth2_client_lifecycle {
             "client_secret_post",
             "openid",
             true,
+            uuid::Uuid::now_v7(),
         )
         .await
         .expect("create client-a");
@@ -2069,6 +2091,7 @@ mod oauth2_client_lifecycle {
             "client_secret_post",
             "openid",
             true,
+            uuid::Uuid::now_v7(),
         )
         .await
         .expect("client-b shares the callback — G-143");
@@ -2104,6 +2127,7 @@ mod oauth2_client_lifecycle {
             "client_secret_post",
             "openid",
             true,
+            uuid::Uuid::now_v7(),
         )
         .await
         .expect("delete+recreate is idempotent over the dead slot");
@@ -2131,6 +2155,7 @@ mod oauth2_client_lifecycle {
                 "client_secret_post",
                 "openid",
                 true,
+                uuid::Uuid::now_v7(),
             )
             .await;
         assert!(
@@ -2161,6 +2186,7 @@ mod oauth2_client_lifecycle {
                 "client_secret_post",
                 "openid",
                 true,
+                uuid::Uuid::now_v7(),
             )
             .await
             .expect("create");
@@ -2208,6 +2234,7 @@ mod oauth2_client_lifecycle {
                 "client_secret_post",
                 "openid",
                 true,
+                uuid::Uuid::now_v7(),
             )
             .await
             .expect("create v1");
@@ -2249,6 +2276,7 @@ mod oauth2_client_lifecycle {
                 "none",
                 "openid",
                 true,
+                uuid::Uuid::now_v7(),
             )
             .await
             .expect("create public client");

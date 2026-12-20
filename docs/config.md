@@ -122,6 +122,13 @@ Uniform rules that fall out of the contract (not per-item behavior):
   against the stored hash; `update` re-applies it by replacing the hash (the
   previous secret stops verifying). An unchanged file verifies clean and
   stays a no-op.
+- **The OAuth2 client `owner` is required.** It names a seeded user,
+  resolved to its surrogate key at seed time (users seed before clients); a
+  missing owner is a loud boot failure, never an owner-less row. Ownership
+  is stamped at creation only — an existing row keeps its owner (the file
+  cannot reassign it). Owner-everywhere: deleting the owner user cascades —
+  their owned clients are hard-deleted with their children (machine tokens
+  poisoned first).
 - **Resurrection.** A deactivated (soft-deleted) client is an existing row
   whose state differs from the file's intent: `warning` leaves it dead;
   `update` re-registers it with the config's credential — the fresh uuid
@@ -160,7 +167,12 @@ Per-item details worth knowing:
 Not in janux.toml, not seeded — written only through the admin API:
 
 - **DCR switch** — `tenant_records.dcr_enabled` (per tenant, `POST
-  oidc/config`). Default off: open registration is an abuse vector.
+  oidc/config`). Default off: open registration is an abuse vector. When
+  on, `POST /register` additionally requires the `dcr` builtin role on the
+  bearer token (a session or a minted API key); the `/register/{client_id}`
+  management routes stay `registration_access_token`-authenticated (RFC
+  7592). Registered clients are stamped with the credential's principal as
+  `owner_user_id` (owner-everywhere — every client row names its human).
 - **Extended client metadata** — columns on the client row: `client_name`
   (RFC 7591 §2), `backchannel_logout_uri`, `post_logout_redirect_uris`,
   `dynamic` (created via DCR vs the admin API). Written by `POST

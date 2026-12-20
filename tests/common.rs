@@ -20,6 +20,10 @@ pub struct TestEnv {
     /// A session for the seeded `user@test.local` (only the `user` role) —
     /// the deny-path principal: valid token, insufficient roles (G-28).
     pub user_token: Option<String>,
+    /// A session for the seeded `dcr@test.local` (only the `dcr` role) —
+    /// the RFC 7591 registration principal: valid token, holds exactly the
+    /// role `POST /register` guards with.
+    pub dcr_token: Option<String>,
     /// The running server's data dir — for on-disk assertions (e.g. the
     /// shared `janux.db`, and the absence of the old per-tenant `backups/`).
     data_dir: std::path::PathBuf,
@@ -149,10 +153,12 @@ impl TestEnv {
     /// exclusively locked while a process holds it) and does what a
     /// deploying operator must do after seeding: seed the tenant from the
     /// same config the server would use, create its first signing key
-    /// (seeding deliberately creates none), and mint a session for the
+    /// (seeding deliberately creates none), and mint sessions for the
     /// seeded `root@test.local` (root+admin — tenant/* policies bind
-    /// `root`, the rest `admin`). The server then starts with seeding
-    /// disabled and simply loads the provisioned data dir.
+    /// `root`, the rest `admin`), `user@test.local` (deny path) and
+    /// `dcr@test.local` (the RFC 7591 registration principal). The server
+    /// then starts with seeding disabled and simply loads the provisioned
+    /// data dir.
     pub async fn new_with_auth() -> Self {
         Self::start(false, true).await
     }
@@ -165,6 +171,7 @@ impl TestEnv {
 
         let mut admin_token = None;
         let mut user_token = None;
+        let mut dcr_token = None;
         let server_config_path = if provision {
             // Seed + key + session in THIS process, then hand the server a
             // config without a seed block so it cannot double-seed (policy
@@ -172,14 +179,15 @@ impl TestEnv {
             // startup).
             let seed_config =
                 build_test_config(temp_dir.path(), port, &config.encryption_key, false, true);
-            let (admin, user) = provision_sessions(&data_dir, &seed_config, &config.encryption_key)
-                .await
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "janux-test: failed to provision test sessions: {e:#} — \
+            let (admin, user, dcr) =
+                provision_sessions(&data_dir, &seed_config, &config.encryption_key)
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "janux-test: failed to provision test sessions: {e:#} — \
                              authenticated integration tests cannot run"
-                    )
-                });
+                        )
+                    });
             // Allow the libSQL (turbo/turso) file lock held by the toasty
             // pool to be released back to the OS before the janux subprocess
             // opens the same file.  Without this, a race with the test
@@ -190,10 +198,11 @@ impl TestEnv {
             // slightly longer.
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             println!(
-                "janux-test: provisioned seed + signing key + real admin and user-role sessions"
+                "janux-test: provisioned seed + signing key + real admin, user-role and dcr sessions"
             );
             admin_token = Some(admin);
             user_token = Some(user);
+            dcr_token = Some(dcr);
             build_test_config(
                 temp_dir.path(),
                 port,
@@ -222,6 +231,7 @@ impl TestEnv {
             base_url: format!("http://127.0.0.1:{port}"),
             admin_token,
             user_token,
+            dcr_token,
             data_dir,
             encryption_key: config.encryption_key.clone(),
             _child: Some(child),
@@ -238,14 +248,16 @@ impl TestEnv {
 
 /// Seed the tenant, create its first signing key and mint the test
 /// sessions — all through the janux lib, before the server process exists.
-/// Returns `(admin_token, user_token)`: the admin session drives the
-/// happy paths; the user-role session is the deny-path principal (G-28 —
-/// a VALID token with insufficient roles must get 403, not 401/200).
+/// Returns `(admin_token, user_token, dcr_token)`: the admin session drives
+/// the happy paths; the user-role session is the deny-path principal (G-28 —
+/// a VALID token with insufficient roles must get 403, not 401/200); the
+/// dcr session holds exactly the `dcr` role — the RFC 7591 registration
+/// principal.
 async fn provision_sessions(
     data_dir: &std::path::Path,
     seed_config: &std::path::Path,
     encryption_key: &str,
-) -> anyhow::Result<(String, String)> {
+) -> anyhow::Result<(String, String, String)> {
     // Same key for every env (tests/test_config.toml); the setter is
     // process-wide first-call-wins and errors on later calls.
     let _ = janux::crypto::setup_encryption_key(encryption_key);
@@ -291,9 +303,18 @@ async fn provision_sessions(
             120,
         )
         .await?;
+    let dcr_token = tenant
+        .authenticate_jwt(
+            &std::collections::HashSet::new(),
+            "http://localhost",
+            "localhost",
+            "dcr@test.local",
+            120,
+        )
+        .await?;
     // `storage`/`tenant` drop here, releasing the shared DB handle so the
     // server process can open it exclusively-clean on boot.
-    Ok((token, user_token))
+    Ok((token, user_token, dcr_token))
 }
 
 // ─── Port allocation and server startup ────────────────────────────────────────
@@ -405,9 +426,10 @@ fn build_test_config(
 name = "test-tenant"
 domains = [{{ id = "localhost", cors = [] }}]
 # Roles must be declared before users reference them: user_add_role no
-# longer creates unknown roles (api-consolidation Step 4). `scim` joins
-# the catalog so the seeded tenant mirrors bootstrap_tenant's builtin set.
-roles = ["root", "admin", "scim", "user", "guest"]
+# longer creates unknown roles (api-consolidation Step 4). `scim` and
+# `dcr` join the catalog so the seeded tenant mirrors bootstrap_tenant's
+# builtin set.
+roles = ["root", "admin", "scim", "dcr", "user", "guest"]
 # The seeded tenant gets ONLY the policies listed here (bootstrap_tenant's
 # standard set applies to runtime-created tenants), so mirror it — with an
 # empty list the protect hoop default-denies every admin endpoint and the
@@ -421,6 +443,9 @@ users = [
     {{ name = "root@test.local", active = true, roles = ["root", "admin"] }},
     {{ name = "admin@test.local", active = true, roles = ["admin"] }},
     {{ name = "user@test.local", active = true, roles = ["user"] }},
+    # The RFC 7591 registration principal: holds exactly the role
+    # POST /register guards with — nothing else.
+    {{ name = "dcr@test.local", active = true, roles = ["dcr"] }},
 ]
 
 [seed.resend]

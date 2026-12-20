@@ -1385,6 +1385,22 @@ impl Storage {
                 failed.push(name);
             } else {
                 loaded += 1;
+                // Catalog convergence: builtin roles are code, not config — a
+                // tenant created before a catalog addition (e.g. `dcr`) would
+                // otherwise never receive the role, because `role_create`
+                // reserves builtin names to Bootstrap and no API path can add
+                // one later. Re-assert the catalog every boot; for roles that
+                // already exist this is a read-only no-op.
+                if let Some(mut tenant) = storage.tenant_by_id(&name) {
+                    for (role, _) in crate::role::BUILTIN_ROLES_TENANT {
+                        if let Err(e) = tenant
+                            .role_create(&crate::role::Caller::Bootstrap, role, 0)
+                            .await
+                        {
+                            tracing::warn!(tenant = %name, role, "Builtin role sync failed: {e}");
+                        }
+                    }
+                }
             }
         }
         if !failed.is_empty() {
@@ -3502,6 +3518,7 @@ mod tests {
             token_endpoint_auth_method: "client_secret_basic".to_string(),
             scope: "openid".to_string(),
             domain_id: DOMAIN.to_string(),
+            owner_user_id: alice.id,
             active: true,
             aud_is_domain: true,
         })
@@ -3788,6 +3805,7 @@ mod tests {
                     "client_secret_post",
                     "openid email profile",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");

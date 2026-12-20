@@ -143,6 +143,9 @@ pub struct Oauth2ClientEntry {
     pub scope: String,
     pub redirect_uris: Vec<String>,
     pub domain_id: String,
+    /// The responsible human (owner-everywhere): surrogate key of the user
+    /// whose deletion cascades to this client.
+    pub owner_user_id: uuid::Uuid,
     pub created_at: jiff::Timestamp,
 }
 
@@ -643,6 +646,7 @@ async fn load_oauth2_clients(tenant: &mut crate::db::Tenant) -> Result<Vec<Oauth
             scope: c.scope,
             redirect_uris: uris,
             domain_id: c.domain_id,
+            owner_user_id: c.owner_user_id,
             created_at: c.created_at,
         });
     }
@@ -1253,6 +1257,7 @@ mod tests {
                     "client_secret_post",
                     "openid profile",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("oauth2 client");

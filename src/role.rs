@@ -20,10 +20,17 @@ use toasty::*;
 /// above `user` so the gate lets it deactivate/rename/delete regular
 /// synced accounts, strictly below `admin` so a provisioning token can never
 /// administer administrators or the admin surface itself.
+///
+/// `dcr` (60) is the Dynamic-Client-Registration principal (RFC 7591): the
+/// same machine tier as `scim`, scoped to a single act — minting OAuth2
+/// client rows via `POST /register`. It gates no other surface, and managing
+/// a registered client afterwards stays with its `registration_access_token`
+/// (RFC 7592), not this role.
 pub const BUILTIN_ROLES: &[(&str, i64)] = &[
     ("root", 100),
     ("admin", 80),
     ("scim", 60),
+    ("dcr", 60),
     ("user", 40),
     ("guest", 20),
 ];
@@ -36,8 +43,13 @@ pub const BUILTIN_ROLES: &[(&str, i64)] = &[
 /// (janux.toml) creates the full `BUILTIN_ROLES` catalog
 /// via `TenantDTO::save`; `bootstrap_tenant` uses this
 /// subset.
-pub const BUILTIN_ROLES_TENANT: &[(&str, i64)] =
-    &[("admin", 80), ("scim", 60), ("user", 40), ("guest", 20)];
+pub const BUILTIN_ROLES_TENANT: &[(&str, i64)] = &[
+    ("admin", 80),
+    ("scim", 60),
+    ("dcr", 60),
+    ("user", 40),
+    ("guest", 20),
+];
 
 /// The level of a built-in role name, if `name` is a catalog member.
 pub fn builtin_level(name: &str) -> Option<i64> {

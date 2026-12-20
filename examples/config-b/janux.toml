@@ -61,7 +61,7 @@ domains = [{ id = "app.local", cors = [] }]
 
 # Same built-in catalog as A minus `root`: B is a consumer instance, its
 # operator is a per-tenant `admin`. No root user is seeded here.
-roles = ["admin", "scim", "user", "guest"]
+roles = ["admin", "scim", "dcr", "user", "guest"]
 
 # Bootstrap operator: the magic link lands in Mailpit (http://localhost:8025)
 # and returns to B's hosted login at https://app.local/login.

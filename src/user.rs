@@ -423,11 +423,11 @@ impl Tenant {
     pub async fn user_delete(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
         let user = self.user(name).await?;
         self.require_above_user(caller, user.id).await?;
-        // Deactivate the clients this user owned before the row goes: the
-        // optional `owner_user_id` FK would otherwise leave ACTIVE clients
-        // pointing at a deleted identity. Soft-delete + token poison — the
-        // same path an admin deleting a client takes.
-        self.oauth2client_deactivate_owned(user.id).await?;
+        // Owner-everywhere cascade: `owner_user_id` is a required reference,
+        // so the user's owned clients are hard-deleted with the row — row +
+        // children, machine tokens poisoned first (G-123). No dangling
+        // references, no owner-less residue.
+        self.oauth2client_cascade_delete_owned(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())
@@ -516,9 +516,9 @@ impl Tenant {
     ) -> Result<()> {
         let user = self.user(name).await?;
         Self::require_self(caller, &user)?;
-        // Same owned-client deactivation as `user_delete`: self-deletion
-        // leaves no active client pointing at the vanished identity.
-        self.oauth2client_deactivate_owned(user.id).await?;
+        // Same owned-client cascade as `user_delete`: self-deletion takes the
+        // user's clients with it — required references must never dangle.
+        self.oauth2client_cascade_delete_owned(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())

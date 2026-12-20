@@ -275,6 +275,12 @@ role_guard!(protect_root, "root");
 role_guard!(protect_admin, "admin");
 role_guard!(protect_user, "user");
 role_guard!(protect_scim, "scim");
+// `dcr` gates POST /register (RFC 7591): registration is a machine surface,
+// so the grant is role membership on the bearer token (a session or a minted
+// API key), never a session per se. The /register/{client_id} management
+// routes are deliberately NOT guarded here — they authenticate with the
+// registration_access_token (RFC 7592 §2.1).
+role_guard!(protect_dcr, "dcr");
 #[handler]
 pub async fn session(
     req: &mut Request,

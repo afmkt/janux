@@ -118,4 +118,11 @@ class AdminApi:
         return self.env.http.get("/api/v1/admin/oidc/config", headers=self.headers)
 
     def set_dcr_enabled(self, enabled: bool) -> httpx.Response:
-        return self._post("/api/v1/admin/oidc/config", {"dcr_enabled": enabled})
+        # Read-modify-write: the endpoint requires BOTH switches in the body,
+        # so a partial body can never silently flip the other one off.
+        current = self.oidc_config().json()
+        self_service = current.get("data", {}).get("self_service_clients_enabled", False)
+        return self._post(
+            "/api/v1/admin/oidc/config",
+            {"dcr_enabled": enabled, "self_service_clients_enabled": self_service},
+        )

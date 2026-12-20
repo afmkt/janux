@@ -4764,6 +4764,7 @@ mod tests {
                         "client_secret_post",
                         "openid offline_access",
                         true,
+                        uuid::Uuid::now_v7(),
                     )
                     .await
                     .expect("oauth2 client");
@@ -5080,6 +5081,7 @@ mod tests {
                     "client_secret_post",
                     "scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -5292,6 +5294,7 @@ mod tests {
                     "client_secret_post",
                     "scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -5895,6 +5898,7 @@ mod tests {
                     "client_secret_post",
                     "scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -5968,6 +5972,7 @@ mod tests {
                     "client_secret_post",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -6014,6 +6019,7 @@ mod tests {
                     "client_secret_post",
                     "openid scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -6068,6 +6074,7 @@ mod tests {
                     "client_secret_post",
                     "scim",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -6218,6 +6225,7 @@ mod tests {
                     "none",
                     "",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");
@@ -6976,6 +6984,7 @@ mod tests {
                     "none",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("public client");
@@ -7297,6 +7306,7 @@ mod tests {
                     "client_secret_basic",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("rp client");
@@ -7500,6 +7510,7 @@ mod tests {
                     "client_secret_post",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("oauth2 client");

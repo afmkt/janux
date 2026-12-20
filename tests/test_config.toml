@@ -32,11 +32,12 @@ name = "test-tenant"
 domains = [{ id = "test.local", cors = [] }]
 # Roles must be declared before users/policies reference them:
 # user_add_role no longer creates unknown roles (api-consolidation Step 4).
-roles = ["root", "admin", "user", "guest"]
+roles = ["root", "admin", "dcr", "user", "guest"]
 policies = []
 users = [
     { name = "admin@test.local", active = true, roles = ["admin"] },
     { name = "user@test.local", active = true, roles = ["user"] },
+    { name = "dcr@test.local", active = true, roles = ["dcr"] },
 ]
 
 [seed.resend]

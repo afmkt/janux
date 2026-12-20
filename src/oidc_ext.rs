@@ -2,8 +2,12 @@
 //!
 //! - **Dynamic Client Registration** — RFC 7591 `POST /register` and the
 //!   RFC 7592 §4 read operation `GET /register/{client_id}`. Gated by a
-//!   per-tenant switch (the `dcr_enabled` column on the tenant record);
-//!   default off because open registration lets anyone mint client rows.
+//!   per-tenant switch (the `dcr_enabled` column on the tenant record) AND
+//!   the `dcr` builtin role (router-level guard): default off because open
+//!   registration lets anyone mint client rows; when enabled, only a
+//!   principal holding `dcr` — a session or, typically, a minted API key —
+//!   may register. Managing a registered client afterwards stays with the
+//!   registration_access_token (RFC 7592), not the role.
 //! - **RP-Initiated Logout 1.0** — `GET|POST /end_session`.
 //! - **Back-Channel Logout 1.0** — logout-token fan-out triggered from
 //!   `/end_session` and the first-party `auth/logout`.
@@ -368,6 +372,23 @@ async fn authenticate_management(
     )
 )]
 pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Owner-everywhere: stamp the registration with the credential's
+    // principal — the `dcr` role gate structurally guarantees a user-carrying
+    // JWT caller (machine tokens can only hold `scim`). Read from the depot
+    // BEFORE `state` takes its mutable borrow; fail closed if the identity is
+    // somehow absent — a required owner has no owner-less fallback.
+    let owner = match crate::utils::caller_from_depot(depot) {
+        Some(crate::role::Caller::Jwt(d)) => uuid::Uuid::parse_str(&d.user).ok(),
+        _ => None,
+    };
+    let Some(owner) = owner else {
+        registration_error(
+            res,
+            "invalid_client_metadata",
+            "registration principal could not be resolved",
+        );
+        return;
+    };
     let state = depot
         .get_typed_mut::<crate::server::ServerState>()
         .expect("ServerState not found");
@@ -386,7 +407,8 @@ pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     };
 
     // Tenant opt-in gate: open registration is an abuse vector, so the
-    // default is closed and an admin flips `oidc.dcr` per tenant.
+    // default is closed and an admin flips `oidc.dcr` per tenant. The
+    // `dcr` role guard (router.rs) has already vetted the caller by here.
     if !tenant.dcr_enabled().await {
         registration_error(
             res,
@@ -431,6 +453,7 @@ pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) 
             &validated.auth_method,
             &validated.scope,
             body.aud_is_domain.unwrap_or(true),
+            owner,
         )
         .await
     {
@@ -1259,32 +1282,39 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 // ── Self-service account surface ─────────────────────────────────────────────
 //
-// Session-gated management of the caller's OWN registered OAuth2 clients
+// Session-gated management of the caller's OWN OAuth2 clients
 // (`/api/v1/account/oauth2client/*`) — the third client-registration shape
-// in the tree, and the differences are the point:
+// in the tree. Owner-everywhere: every client row names its human
+// (`owner_user_id`), so this surface lists everything the caller is
+// responsible for — self-service registrations, their DCR clients, clients
+// they created as admin. The differences between the shapes are the
+// guardrails, not the ownership:
 //
-//   * DCR `/register` (RFC 7591) is an unauthenticated protocol endpoint,
-//     gated only by the tenant's `dcr_enabled` switch and managed afterwards
-//     through the issued `registration_access_token`. No session means no
-//     user to attribute a client to, so DCR clients carry no owner.
+//   * DCR `/register` (RFC 7591) is a role-gated protocol endpoint (the
+//     `dcr` builtin role, carried by a session or a minted API key) behind
+//     the tenant's `dcr_enabled` switch, managed afterwards through the
+//     issued `registration_access_token`. The client is stamped with the
+//     credential's principal as owner.
 //   * The admin `oauth2client/*` routes are `protect_admin` over the whole
-//     tenant pool, secrets included.
+//     tenant pool, secrets included; the creating admin is the owner.
 //
 // This surface is for a signed-in person managing their own integrations:
 // any authenticated caller (the `session` hoop; handlers act only on the
 // session's own user, mirroring G-140's `email/list` gate), clients it owns
 // (`owner_user_id`), and nothing else — there is no target parameter, so
-// there is nothing to enumerate. Clients are PUBLIC only: the DCR metadata
-// constraints apply (no `client_credentials`, known scope vocabulary,
-// https/loopback redirects) and `token_endpoint_auth_method` is forced to
-// "none", so a self-service registration can never become a secret-bearing
-// service identity. Two abuse brakes on top: the tenant's
-// `self_service_clients_enabled` opt-in (default closed, like DCR) and a
-// per-user count quota.
+// there is nothing to enumerate. SELF-SERVICE registrations are PUBLIC
+// only: the DCR metadata constraints apply (no `client_credentials`, known
+// scope vocabulary, https/loopback redirects) and
+// `token_endpoint_auth_method` is forced to "none", so a self-service
+// registration can never become a secret-bearing service identity. Two
+// abuse brakes on top: the tenant's `self_service_clients_enabled` opt-in
+// (default closed, like DCR) and a per-user count quota — which counts ALL
+// of the caller's active clients, whatever surface created them.
 
-/// Per-user cap on active self-service clients. Generous for "integrations
-/// I built"; a per-tenant config knob is a deliberate follow-up if operators
-/// ever need one.
+/// Per-user cap on active OWNED clients — owner-everywhere: the quota counts
+/// whatever surface created them (self-service, DCR, admin). Generous for
+/// "integrations I built"; a per-tenant config knob is a deliberate
+/// follow-up if operators ever need one.
 const MAX_SELF_SERVICE_CLIENTS: usize = 10;
 
 /// The session caller as `(user UUID, login name)`. Fails closed (`None`)
@@ -1461,7 +1491,7 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
     let secret = crate::oidc::random_urlsafe_string();
     let redirect_refs: Vec<&str> = body.redirect_uris.iter().map(|s| s.as_str()).collect();
     if let Err(e) = tenant
-        .oauth2client_create_owned(
+        .oauth2client_create(
             domain.as_str(),
             &client_id,
             &secret,
@@ -1561,7 +1591,7 @@ pub async fn self_update_client(req: &mut Request, depot: &mut Depot, res: &mut 
     // else's client are all reported identically — no existence disclosure
     // (same discipline as `oauth2client_get`'s cross-tenant guard).
     let client = match tenant.oauth2client_get(&body.client_id).await {
-        Ok(c) if c.domain_id == domain && c.owner_user_id == Some(owner) => c,
+        Ok(c) if c.domain_id == domain && c.owner_user_id == owner => c,
         _ => {
             res.status_code(StatusCode::NOT_FOUND);
             res.render(Json(ApiProblem::not_found("OAuth2 client not found")));
@@ -1672,7 +1702,7 @@ pub async fn self_delete_client(req: &mut Request, depot: &mut Depot, res: &mut 
     // Owner gate, identical discipline to `self_update_client`: everything
     // that is not the caller's own active client is "not found".
     match tenant.oauth2client_get(&body.client_id).await {
-        Ok(c) if c.domain_id == domain && c.owner_user_id == Some(owner) => {}
+        Ok(c) if c.domain_id == domain && c.owner_user_id == owner => {}
         _ => {
             res.status_code(StatusCode::NOT_FOUND);
             res.render(Json(ApiProblem::not_found("OAuth2 client not found")));
@@ -2042,6 +2072,7 @@ mod tests {
                     "client_secret_basic",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client A");
@@ -2066,6 +2097,7 @@ mod tests {
                     "client_secret_basic",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client B");
@@ -2080,6 +2112,7 @@ mod tests {
                     "client_secret_basic",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client C");
@@ -2309,6 +2342,49 @@ mod tests {
 
     const HTTP_DOMAIN: &str = "oidcext.local";
 
+    /// The user the DCR tests register AS. Owner-everywhere: `register`
+    /// stamps the client with the caller's surrogate key, so the unit tests
+    /// must present a caller — in production that is the `protect_dcr`
+    /// guard's job (its 401/403 paths are covered by the integration
+    /// suite), and these tests stand in for it the same way the account
+    /// surface's tests stand in for the `session` hoop.
+    const DCR_TEST_USER: &str = "dcr-tester";
+
+    /// Stands in for the `protect_dcr` guard: injects the caller the role
+    /// gate would have admitted — `DCR_TEST_USER` on the ext domain.
+    #[handler]
+    async fn inject_dcr_caller(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        use crate::db::{JwtData, JwtVerify};
+        use std::collections::HashSet;
+        let user_id = {
+            let state = depot
+                .get_typed_mut::<crate::server::ServerState>()
+                .expect("ServerState");
+            let mut tenant = state.storage.tenant_by_domain(HTTP_DOMAIN).expect("tenant");
+            tenant.user(DCR_TEST_USER).await.expect("test user").id.to_string()
+        };
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: JwtData {
+                user: user_id,
+                username: DCR_TEST_USER.to_string(),
+                domain: HTTP_DOMAIN.to_string(),
+                mfa: HashSet::new(),
+                roles: HashSet::new(),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: HTTP_DOMAIN.to_string(),
+            auth_time: None,
+        });
+        ctrl.call_next(req, depot, res).await;
+    }
+
     /// The revocation store is a process-wide singleton shared by every
     /// test module — one backing dir outliving all per-test TempDirs,
     /// initialized on a runtime that outlives each `#[tokio::test]`
@@ -2352,6 +2428,7 @@ mod tests {
         {
             let mut tenant = storage.tenant_by_id("ext-tenant").expect("tenant");
             tenant.key_create(HTTP_DOMAIN, "key1").await.expect("key");
+            tenant.user_create(DCR_TEST_USER).await.expect("dcr-tester");
         }
         let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
@@ -2362,6 +2439,7 @@ mod tests {
     fn ext_service(state: crate::server::ServerState) -> salvo::Router {
         Router::new()
             .hoop(salvo::affix_state::inject(state))
+            .hoop(inject_dcr_caller)
             .push(
                 Router::with_path("register").post(register).push(
                     Router::with_path("{client_id}")
@@ -2639,6 +2717,7 @@ mod tests {
                     "client_secret_basic",
                     "openid",
                     true,
+                    uuid::Uuid::now_v7(),
                 )
                 .await
                 .expect("client");

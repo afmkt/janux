@@ -1020,11 +1020,14 @@ async fn discovery_advertises_logout_profiles() {
     );
 }
 
-/// RFC 7591 registration is tenant-gated: the default is closed, so a
-/// well-formed request still gets an OAuth2-style error, not a client.
+/// RFC 7591 registration is tenant-gated: the default is closed, so even a
+/// `dcr`-role principal gets an OAuth2-style error, not a client. An
+/// unauthenticated caller never reaches the handler at all — the router's
+/// role guard answers first.
 #[tokio::test]
 async fn register_rejected_while_dcr_disabled() {
-    let env = TestEnv::new().await;
+    let env = TestEnv::new_with_auth().await;
+    // No credential: the `dcr` role guard rejects before the tenant gate.
     let resp = Client::new()
         .post(format!("{}/register", env.base_url()))
         .header("Host", "localhost")
@@ -1035,9 +1038,107 @@ async fn register_rejected_while_dcr_disabled() {
         .send()
         .await
         .expect("register reachable");
+    assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // `dcr` role held, tenant switch still closed: the handler's own gate.
+    let resp = Client::new()
+        .post(format!("{}/register", env.base_url()))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.dcr_token.clone().unwrap()),
+        )
+        .json(&json!({
+            "redirect_uris": ["https://rp.example.com/callback"],
+            "client_name": "test rp"
+        }))
+        .send()
+        .await
+        .expect("register reachable");
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
     let body = resp.json::<serde_json::Value>().await.expect("valid JSON");
     assert_eq!(body["error"], "invalid_client_metadata");
+}
+
+/// With the tenant gate OPEN, the `dcr` role IS the grant: no credential →
+/// 401, a valid session without the role → 403 (G-28 shape), the `dcr`
+/// principal → 201 with the RFC 7591 §3 credentials.
+#[tokio::test]
+async fn register_requires_dcr_role() {
+    let env = TestEnv::new_with_auth().await;
+    // Open the tenant switch through the admin API (protect_admin).
+    let resp = Client::new()
+        .post(format!("{}/api/v1/admin/oidc/config", env.base_url()))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.admin_token.clone().unwrap()),
+        )
+        .json(&json!({
+            "dcr_enabled": true,
+            // Required on update (read-modify-write contract): never let a
+            // partial body silently flip the other switch.
+            "self_service_clients_enabled": false
+        }))
+        .send()
+        .await
+        .expect("admin oidc/config reachable");
+    assert!(
+        resp.status().is_success(),
+        "enabling DCR failed: {}",
+        resp.status()
+    );
+
+    let body = || {
+        json!({
+            "redirect_uris": ["https://rp.example.com/callback"],
+            "client_name": "role-gated rp"
+        })
+    };
+
+    // No credential → 401 from the role guard.
+    let resp = Client::new()
+        .post(format!("{}/register", env.base_url()))
+        .header("Host", "localhost")
+        .json(&body())
+        .send()
+        .await
+        .expect("register reachable");
+    assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Valid session, wrong role → 403 (authenticated but not `dcr`).
+    let resp = Client::new()
+        .post(format!("{}/register", env.base_url()))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.user_token.clone().unwrap()),
+        )
+        .json(&body())
+        .send()
+        .await
+        .expect("register reachable");
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // The `dcr` principal → 201.
+    let resp = Client::new()
+        .post(format!("{}/register", env.base_url()))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.dcr_token.clone().unwrap()),
+        )
+        .json(&body())
+        .send()
+        .await
+        .expect("register reachable");
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+    let body: serde_json::Value = resp.json().await.expect("valid JSON");
+    assert!(body["client_id"].is_string(), "client_id issued");
+    assert!(
+        body["registration_access_token"].is_string(),
+        "RFC 7592 credential issued"
+    );
 }
 
 /// A bare `/end_session` with no parameters is a valid logout (no client,

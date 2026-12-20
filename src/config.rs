@@ -307,6 +307,10 @@ pub struct OAuth2ClientSeedDTO {
     /// plaintext. May be empty only for `token_endpoint_auth_method = "none"`
     /// clients.
     pub client_secret: String,
+    /// The responsible human's USERNAME (owner-everywhere): resolved to
+    /// `User.id` at seed time — users are seeded before clients, and a
+    /// missing owner is a loud boot failure, never an owner-less row.
+    pub owner: String,
     /// Registered redirect URIs — each matched exactly at authorize. Unlike
     /// the social provider's `redirect_uri`, these are the RP's own callbacks
     /// and are not constrained to this tenant's domains.
@@ -448,6 +452,7 @@ mod snippet_tests {
         let dto = OAuth2ClientSeedDTO {
             client_id: "webapp".to_string(),
             client_secret: "s3cr3t".to_string(),
+            owner: "admin".to_string(),
             redirect_uris: vec!["https://app.test/cb".to_string()],
             domain: None,
             grant_types: default_oauth2_grant_types(),
@@ -481,6 +486,7 @@ mod snippet_tests {
         let dto = OAuth2ClientSeedDTO {
             client_id: "machine".to_string(),
             client_secret: String::new(),
+            owner: "provisioner".to_string(),
             redirect_uris: vec![],
             domain: Some("tenant.test".to_string()),
             grant_types: vec!["client_credentials".to_string()],

@@ -34,13 +34,27 @@ def test_registration_endpoint_tracks_dcr_gate(discovery):
     assert "registration_endpoint" not in discovery
 
 
-# ── /register: tenant gate and validation (DCR disabled) ─────────────────────
+# ── /register: role guard and tenant gate (DCR disabled) ──────────────────────
 
 
-def test_register_rejected_while_dcr_disabled(janux_env):
+def test_register_requires_dcr_role(janux_env):
+    # POST /register is guarded by the `dcr` builtin role: an
+    # unauthenticated registration is rejected by the guard (401) before
+    # the tenant gate is ever reached.
     r = janux_env.http.post(
         "/register",
         json={"redirect_uris": ["https://rp.example.com/callback"]},
+    )
+    assert r.status_code == 401
+
+
+def test_register_rejected_while_dcr_disabled(janux_env, admin):
+    # The harness admin holds the `dcr` role, but the tenant switch is
+    # closed: the handler's own gate answers — OAuth2-style 400, not a client.
+    r = janux_env.http.post(
+        "/register",
+        json={"redirect_uris": ["https://rp.example.com/callback"]},
+        headers=admin.headers,
     )
     assert r.status_code == 400
     body = r.json()

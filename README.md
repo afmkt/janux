@@ -12,7 +12,7 @@ Stack: Rust · Salvo · Toasty (shared DB, tenant-scoped) · webauthn-rs · RSA-
 ### Core
 
 - **Passwordless authentication** — magic-link email, SMS OTP, social/OIDC federation, passkeys (WebAuthn), and TOTP as step-up MFA. One unified `request`/`verify` flow: sign-in and sign-up are the same ceremony.
-- **OIDC / OAuth 2.0 provider** — authorization code + PKCE, refresh rotation with reuse detection, `/userinfo`, JWKS, introspection & revocation (RFC 7662/7009), device flow, dynamic client registration (RFC 7591, opt-in), RP-initiated logout, and back-channel logout.
+- **OIDC / OAuth 2.0 provider** — authorization code + PKCE, refresh rotation with reuse detection, `/userinfo`, JWKS, introspection & revocation (RFC 7662/7009), device flow, dynamic client registration (RFC 7591, per-tenant opt-in, `dcr`-role gated), RP-initiated logout, and back-channel logout.
 - **Hosted UI** — one unified login page (username → factor picker → verify), plus admin, consent, and device-login pages; every API call goes through a TypeScript client generated from the server's OpenAPI spec.
 
 ### Advanced

@@ -154,7 +154,7 @@ domains = [{ id = "localhost", cors = [] }, { id = "0.0.0.0", cors = [] }]
 
 # Pre-built roles. Created before users and policies so that
 # policy_create can resolve them.
-roles = ["root", "admin", "scim", "user", "guest"]
+roles = ["root", "admin", "scim", "dcr", "user", "guest"]
 
 # ON CONFLICT policy for SEED DATA — the rows janux writes into its own
 # tables from janux.toml (users, domains, policies, social providers,
@@ -343,5 +343,6 @@ providers = [
 # [[seed.oauth2_clients]]
 # client_id = "my-app"
 # client_secret = "change-me-to-a-long-random-secret"
+# owner = "admin"             # REQUIRED: username of the responsible human (a seeded user; resolved to its id at seed time)
 # redirect_uris = ["https://my-app.example.com/callback"]
 # domain = "localhost"        # optional; defaults to the first seeded domain
