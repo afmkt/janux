@@ -194,6 +194,10 @@ export type OpenapiEmailAttachEmailRequest = {
 
 export type OpenapiEmailEmailAddRequest = {
     email: string;
+    /**
+     * Active locale, as in [`ReqRequest::lang`] (#6).
+     */
+    lang?: string | null;
 };
 
 export type OpenapiEmailEmailAddVerifyRequest = {
@@ -227,6 +231,12 @@ export type OpenapiEmailReqRequest = {
      */
     client_id?: string | null;
     email: string;
+    /**
+     * The SPA's active locale (#6): request-time only, validated against
+     * the locale index (file presence), never persisted. Absent =
+     * `Accept-Language` fallback, then `en`.
+     */
+    lang?: string | null;
     name: string;
     redirect_uri?: string | null;
     state?: string | null;

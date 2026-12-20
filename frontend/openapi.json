@@ -352,6 +352,13 @@
         "properties": {
           "email": {
             "type": "string"
+          },
+          "lang": {
+            "description": "Active locale, as in [`ReqRequest::lang`] (#6).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -438,6 +445,13 @@
           },
           "email": {
             "type": "string"
+          },
+          "lang": {
+            "description": "The SPA's active locale (#6): request-time only, validated against\nthe locale index (file presence), never persisted. Absent =\n`Accept-Language` fallback, then `en`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": "string"
