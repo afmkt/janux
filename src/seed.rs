@@ -1,3 +1,4 @@
+use crate::config::ApiKeySeedDTO;
 use crate::config::OAuth2ClientSeedDTO;
 use crate::config::OTPDTO;
 use crate::config::OnConflict;
@@ -82,6 +83,14 @@ pub struct TenantDTO {
     /// and resurrects a deactivated client.
     #[serde(default)]
     oauth2_clients: Vec<OAuth2ClientSeedDTO>,
+    /// Long-lived API keys minted at boot (optional — the session-gated mint
+    /// endpoint and the cold `janux mint` CLI are the normal paths). Mint-once
+    /// by `(user, domain, label)`: the token is printed to stdout at the boot
+    /// that mints it and skipped thereafter while the row stays live; an
+    /// expired or revoked identity re-mints. `on_conflict` does NOT apply —
+    /// see [`ApiKeySeedDTO`] for the full contract.
+    #[serde(default)]
+    pub api_keys: Vec<ApiKeySeedDTO>,
 }
 
 impl TenantDTO {
@@ -237,6 +246,142 @@ impl TenantDTO {
                 .await
                 .map_err(|e| anyhow::anyhow!("oauth2 client '{}': {e}", c.client_id))?;
         }
+        // Seeded API keys: boot-time minting for bootstrap/automation. Each
+        // entry is identified by (user, domain, label) — minted once, token
+        // printed to stdout once, skipped on later boots while the row stays
+        // live. Runs LAST: it needs the users above and the per-domain signing
+        // keys created at the top of this method.
+        for k in self.api_keys.iter() {
+            k.save(&mut tenant, &self.name, default_domain)
+                .await
+                .map_err(|e| anyhow::anyhow!("seed api key '{}': {e}", k.label))?;
+        }
+        Ok(())
+    }
+}
+
+impl ApiKeySeedDTO {
+    /// Seed one API key on `tenant`: domain resolution (the entry's own
+    /// `domain` or the tenant's first seeded domain), the owner-everywhere
+    /// user lookup, the role-subset rule, then mint-once against a live-row
+    /// check. Every violation (bad issuer, unknown/inactive user, role
+    /// escalation, unresolvable domain, no signing key) is a loud boot
+    /// failure — a tenant that boots with a silently missing credential is
+    /// exactly what seeding exists to prevent.
+    ///
+    /// Show-once handoff: the minted token is printed to stdout (the same
+    /// contract as `janux mint`), GREP-prefixed for capture at the minting
+    /// boot; the registry stores it encrypted and never re-exposes it.
+    pub async fn save(
+        &self,
+        tenant: &mut crate::db::Tenant,
+        tenant_name: &str,
+        default_domain: Option<&str>,
+    ) -> Result<()> {
+        let issuer = crate::utils::canonical_issuer_url(&self.issuer).ok_or_else(|| {
+            anyhow::anyhow!(
+                "issuer '{}' is not a canonical origin — expected \
+                 <http|https>://<host>[:<port>] with no path, query, or userinfo",
+                self.issuer
+            )
+        })?;
+        let domain = self.domain.as_deref().or(default_domain).ok_or_else(|| {
+            anyhow::anyhow!("needs a domain, but none is seeded for tenant '{tenant_name}'")
+        })?;
+        // Owner-everywhere: the entry's `user` resolves to a user id here
+        // (users are seeded before keys). A missing owner is a loud boot
+        // failure, never an owner-less key.
+        let user = tenant.user(&self.user).await.map_err(|_| {
+            anyhow::anyhow!(
+                "names user '{}', but no such user is seeded for tenant '{tenant_name}'",
+                self.user
+            )
+        })?;
+        if !user.active {
+            anyhow::bail!(
+                "names user '{}', who is deactivated — seeding refuses to mint \
+                 a key for an inactive account",
+                self.user
+            );
+        }
+        // Roles: the same subset rule as the mint endpoint / CLI — omitted or
+        // empty copies the user's full role set; a role they do not hold is a
+        // boot failure (no escalation).
+        let held: std::collections::HashSet<String> = tenant
+            .user_roles(user.id)
+            .await?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let roles = crate::apikey::resolve_api_key_roles(
+            if self.roles.is_empty() {
+                None
+            } else {
+                Some(self.roles.clone())
+            },
+            &held,
+        )
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "requests roles {:?}, which must be a subset of the user's roles",
+                self.roles
+            )
+        })?;
+        // Mint-once: a LIVE row for (user, domain, label) means the key
+        // exists — its token was printed at the boot that minted it and is
+        // never re-shown. Expired or revoked identities fall through and
+        // re-mint (a revoked one mints a NEW key; the old token stays
+        // blacklisted, honoring the retirement).
+        if tenant
+            .live_api_key(user.id, domain, &self.label)
+            .await?
+            .is_some()
+        {
+            tracing::info!(
+                target: "auth::seed",
+                tenant = tenant_name,
+                user = %self.user,
+                domain,
+                label = %self.label,
+                "seeded API key already exists — skipping; the token was \
+                 printed at the boot that minted it"
+            );
+            return Ok(())
+        }
+        // Synthesize the mint identity: the user row IS the subject. `mfa` is
+        // empty — no factor ceremony happened, the config file is the proof;
+        // `mint_api_key` stamps the `typ` marker itself.
+        let identity = crate::db::JwtData {
+            user: user.id.to_string(),
+            username: user.name.clone(),
+            domain: domain.to_string(),
+            mfa: std::collections::HashSet::new(),
+            roles: roles.clone(),
+            typ: None,
+        };
+        let (token, secs) = tenant
+            .mint_api_key(&issuer, domain, &identity, self.lifetime_seconds, roles.clone())
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to mint on domain '{domain}' \
+                     (does the domain have an active signing key?): {e}"
+                )
+            })?;
+        // Match the endpoint's expiry math so the stored `expires_at` and the
+        // revocation window agree with what actually verifies.
+        let now = jiff::Timestamp::now();
+        let expires_at =
+            jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+        tenant
+            .record_api_key(user.id, domain, &token, &roles, Some(&self.label), expires_at)
+            .await?;
+        // Show-once handoff — stdout, prefixed for grep-ability (the serving
+        // process's stdout also carries operational logs).
+        println!(
+            "seeded api key: tenant={tenant_name} user={} domain={domain} label={} issuer={issuer} expires_in={secs} token={token}",
+            self.user, self.label
+        );
         Ok(())
     }
 }
@@ -1522,5 +1667,264 @@ domains = [{ id = "minimal.local", cors = [] }]
                 .is_empty(),
             "no bootstrap users were seeded"
         );
+    }
+
+    // ── [[seed.api_keys]] ────────────────────────────────────────────────────
+
+    /// The first boot mints the key (registry row + a token that verifies at
+    /// the CANONICALIZED issuer — the `:80` + trailing slash normalize away);
+    /// a later boot against the same file SKIPS it: the token was shown once
+    /// (stdout at the minting boot) and is never re-minted while the row
+    /// stays live.
+    #[tokio::test]
+    async fn seed_api_keys_mint_once_and_skip_on_reboot() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "ak-seed"
+domains = [{ id = "ak.local", cors = [] }]
+roles = ["root"]
+policies = []
+users = [{ name = "root", active = true, roles = ["root"] }]
+
+[[api_keys]]
+user = "root"
+issuer = "http://ak.local:80/"
+label = "bootstrap"
+lifetime_seconds = 86400
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
+
+        // The key exists, labelled and live; its stored token decrypts to a
+        // JWT that verifies like a session at the canonical issuer.
+        let token = {
+            let mut tenant = storage.tenant_by_id("ak-seed").expect("tenant");
+            let root = tenant.user("root").await.expect("root");
+            let page = tenant
+                .api_keys_page(root.id, "ak.local", 10, 0)
+                .await
+                .expect("page");
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].label, "bootstrap");
+            assert!(page.items[0].revoked_at.is_none());
+            assert!(page.items[0].expires_at > jiff::Timestamp::now());
+            let stored = page.items[0].token.clone();
+            crate::crypto::decrypt_secret_or_legacy(&stored)
+        };
+        {
+            let mut tenant = storage.tenant_by_id("ak-seed").expect("tenant");
+            let decision = crate::utils::validate_token::<crate::db::JwtData>(
+                &mut tenant,
+                "http://ak.local",
+                "ak.local",
+                &token,
+                crate::utils::ValidateOpts::default(),
+            )
+            .await
+            .expect("a seeded key verifies at its canonical issuer");
+            assert_eq!(
+                decision.claims.data.typ.as_deref(),
+                Some(crate::db::API_KEY_TYP)
+            );
+            assert_eq!(
+                decision.claims.data.roles,
+                std::collections::HashSet::from(["root".to_string()])
+            );
+        }
+
+        // A restart against the same file skips: still exactly one row, and
+        // the ORIGINAL token still verifies (nothing was re-minted).
+        let dto2: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto2.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("re-seed");
+        let mut tenant = storage.tenant_by_id("ak-seed").expect("tenant");
+        let root = tenant.user("root").await.expect("root");
+        let page = tenant
+            .api_keys_page(root.id, "ak.local", 10, 0)
+            .await
+            .expect("page");
+        assert_eq!(
+            page.items.len(),
+            1,
+            "the re-seed must NOT mint a duplicate while the row is live"
+        );
+        crate::utils::validate_token::<crate::db::JwtData>(
+            &mut tenant,
+            "http://ak.local",
+            "ak.local",
+            &token,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("the original token still verifies after the skip");
+    }
+
+    /// A REVOKED seeded identity re-mints on a later boot: the operator
+    /// retired the key through the registry, and re-seeding honors that by
+    /// issuing a NEW key (the old token stays blacklisted) rather than
+    /// resurrecting the revoked one.
+    #[tokio::test]
+    async fn seed_api_key_revoked_row_re_mints() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "ak-revoke"
+domains = [{ id = "akr.local", cors = [] }]
+roles = ["root"]
+policies = []
+users = [{ name = "root", active = true, roles = ["root"] }]
+
+[[api_keys]]
+user = "root"
+issuer = "http://akr.local"
+label = "ci"
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
+        let first_token = {
+            let mut tenant = storage.tenant_by_id("ak-revoke").expect("tenant");
+            let root = tenant.user("root").await.expect("root");
+            let page = tenant
+                .api_keys_page(root.id, "akr.local", 10, 0)
+                .await
+                .expect("page");
+            assert_eq!(page.items.len(), 1);
+            let row = &page.items[0];
+            let stored = row.token.clone();
+            let token = crate::crypto::decrypt_secret_or_legacy(&stored);
+            // The operator retires the seeded key through the registry path.
+            assert!(
+                tenant.revoke_api_key(root.id, row.id).await.expect("revoke"),
+                "revoking the seeded key must succeed"
+            );
+            token
+        };
+        // Re-seed: the revoked identity is not live → a NEW key is minted.
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("re-seed over a revoked identity");
+        let mut tenant = storage.tenant_by_id("ak-revoke").expect("tenant");
+        let root = tenant.user("root").await.expect("root");
+        let page = tenant
+            .api_keys_page(root.id, "akr.local", 10, 0)
+            .await
+            .expect("page");
+        assert_eq!(
+            page.items.len(),
+            2,
+            "the re-seed minted a fresh key beside the revoked row"
+        );
+        // The OLD token is blacklisted…
+        assert!(matches!(
+            crate::utils::validate_token::<crate::db::JwtData>(
+                &mut tenant,
+                "http://akr.local",
+                "akr.local",
+                &first_token,
+                crate::utils::ValidateOpts::default(),
+            )
+            .await,
+            Err(crate::utils::TokenReject::Revoked)
+        ));
+        // …and the NEW one verifies.
+        let live = page
+            .items
+            .iter()
+            .find(|k| k.revoked_at.is_none())
+            .expect("a live row");
+        let stored = live.token.clone();
+        let new_token = crate::crypto::decrypt_secret_or_legacy(&stored);
+        crate::utils::validate_token::<crate::db::JwtData>(
+            &mut tenant,
+            "http://akr.local",
+            "akr.local",
+            &new_token,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("the re-minted key verifies");
+    }
+
+    /// Every seeded-key violation is a loud boot failure that leaves NO row:
+    /// unknown user, inactive user, role escalation, non-canonical issuer.
+    #[tokio::test]
+    async fn seed_api_key_refusals_leave_no_row() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let base = r#"
+name = "ak-refuse"
+domains = [{ id = "akr2.local", cors = [] }]
+roles = ["root", "user"]
+policies = []
+users = [
+  { name = "root", active = true, roles = ["root"] },
+  { name = "ghost", active = false, roles = ["user"] },
+]
+"#;
+
+        async fn must_fail(storage: &mut crate::db::Storage, raw: String, want: &str) {
+            let dto: super::TenantDTO = toml::from_str(&raw).expect("dto parses");
+            let err = dto
+                .save(storage, OnConflict::Warning)
+                .await
+                .expect_err("the seed must fail loudly");
+            assert!(
+                err.to_string().contains(want),
+                "expected '{want}' in: {err}"
+            );
+        }
+
+        let keys = |body: &str| format!("{base}\n[[api_keys]]\n{body}\n");
+        must_fail(
+            &mut storage,
+            keys("user = \"nobody\"\nissuer = \"http://akr2.local\"\nlabel = \"k\"\n"),
+            "no such user",
+        )
+        .await;
+        must_fail(
+            &mut storage,
+            keys("user = \"ghost\"\nissuer = \"http://akr2.local\"\nlabel = \"k\"\n"),
+            "deactivated",
+        )
+        .await;
+        must_fail(
+            &mut storage,
+            keys("user = \"root\"\nissuer = \"http://akr2.local\"\nlabel = \"k\"\nroles = [\"user\"]\n"),
+            "subset",
+        )
+        .await;
+        must_fail(
+            &mut storage,
+            keys("user = \"root\"\nissuer = \"akr2.local/login\"\nlabel = \"k\"\n"),
+            "canonical origin",
+        )
+        .await;
+
+        // No row survived any refused attempt.
+        let mut tenant = storage.tenant_by_id("ak-refuse").expect("tenant");
+        let root = tenant.user("root").await.expect("root");
+        let page = tenant
+            .api_keys_page(root.id, "akr2.local", 10, 0)
+            .await
+            .expect("page");
+        assert!(page.items.is_empty(), "a refused seed leaves no key row");
     }
 }

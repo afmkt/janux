@@ -11,6 +11,7 @@ use crate::db::{API_KEY_TYP, JwtData, JwtVerify, Tenant};
 use crate::role::Caller;
 use crate::server::ServerState;
 use crate::tenant::TenantRecord;
+use crate::user::User;
 use crate::utils::{
     ApiProblem, ApiResponse, Page, caller_from_depot, extract, get_domain, get_issuer, page_bounds,
     page_params,
@@ -117,6 +118,20 @@ pub struct ApiKey {
 
     #[belongs_to(key = tenant_id, references = id)]
     pub tenant_record: Deferred<TenantRecord>,
+
+    /// The key's owner AND subject — column `user_id` (required), the same
+    /// UUID the JWT `sub`/`user` claims carry. Completes the pair with
+    /// `User::api_keys`: schema-level completeness (D1) like every other
+    /// `User` child, and the column the `list`/`revoke` handlers scope by.
+    /// Deletion consistency stays APPLICATION-level (toasty relations carry
+    /// no DB FK constraints): `user_delete`/`user_delete_self` poison and
+    /// remove the keys before the user row goes, `user_deactivate*` retires
+    /// them — a row-level cascade alone would never blacklist the token
+    /// string, which is the security-critical half (`revoke_user_api_keys`).
+    /// Named `user_id`, not OAuth2Client's `owner_user_id`: the client's
+    /// owner is a RESPONSIBILITY (a human), this user IS the subject.
+    #[belongs_to(key = user_id, references = id)]
+    pub user: Deferred<User>,
 }
 
 /// The non-secret projection of an [`ApiKey`] returned by `list`. The token
@@ -241,6 +256,104 @@ impl Tenant {
         .exec(&mut self.database)
         .await?;
         Ok(true)
+    }
+
+    /// User-delete cascade: revoke every API key the user holds and remove its
+    /// registry rows. An API key is a stateless JWT — `validate_token` never
+    /// consults the user row, so the revocation store is the ONLY kill switch —
+    /// which means a deleted user's keys must be poisoned here or they outlive
+    /// the row until `exp` (up to a year), still carrying the roles frozen at
+    /// mint time.
+    ///
+    /// Poison FIRST, delete after: a revocation-store failure aborts the
+    /// deletion with the rows intact, mirroring the G-123 client cascade — a
+    /// principal is never removed while its tokens still verify. Owner-scoped
+    /// by the globally-unique `user_id` UUID, so the shared-table filter can
+    /// never reach another tenant's rows. Already-revoked rows need no poison
+    /// (their tokens are blacklisted) and are removed like the rest: no
+    /// owner-less zombies.
+    pub async fn revoke_user_api_keys(&mut self, user_id: uuid::Uuid) -> Result<()> {
+        let rows: Vec<ApiKey> = ApiKey::filter(ApiKey::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err::<anyhow::Error, _>(Into::into)?;
+        for row in rows {
+            if row.revoked_at.is_none() {
+                let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+                crate::utils::revoke_token(self, &token, Some(row.expires_at), "user deleted")
+                    .await?;
+            }
+            ApiKey::delete_by_id(&mut self.database, row.id).await?;
+        }
+        Ok(())
+    }
+
+    /// Deactivation cascade: poison every LIVE API key of the user in the
+    /// revocation store and mark its registry row revoked — but KEEP the row.
+    /// Unlike [`Self::revoke_user_api_keys`] (delete: the owner is gone, so the
+    /// rows go too), a deactivated user persists, and `list` should still show
+    /// the retired keys with their history.
+    ///
+    /// Reactivation does NOT resurrect the keys: the blacklist is permanent by
+    /// design (a revoked token never verifies again), so a reactivated owner
+    /// mints fresh keys. Runs BEFORE the `active` flip — a poisoning failure
+    /// aborts the deactivation with the keys still live, rather than leaving a
+    /// deactivated account with working bearer credentials (G-123 posture).
+    /// Sessions need no cascade here: refresh already refuses a deactivated
+    /// user, so they drain within one token lifetime; an API key never
+    /// refreshes, which is why it needs this.
+    pub async fn retire_user_api_keys(&mut self, user_id: uuid::Uuid) -> Result<()> {
+        let rows: Vec<ApiKey> = ApiKey::filter(ApiKey::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err::<anyhow::Error, _>(Into::into)?;
+        for row in rows {
+            if row.revoked_at.is_some() {
+                continue;
+            }
+            let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+            crate::utils::revoke_token(self, &token, Some(row.expires_at), "user deactivated")
+                .await?;
+            toasty::update!(ApiKey::filter(ApiKey::fields().id().eq(row.id)) {
+                revoked_at: Some(jiff::Timestamp::now()),
+            })
+            .exec(&mut self.database)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The LIVE (unrevoked, unexpired) registry row for a
+    /// (user, domain, label) identity, if any — the seeded-API-key
+    /// idempotency check: a live row means the key was minted at an earlier
+    /// boot and its token was already shown once (stdout), so seeding must
+    /// skip rather than mint a duplicate. Expired and revoked rows are NOT
+    /// live: an expired identity re-mints on the next boot, a revoked one
+    /// too (the operator retired it by revoking — re-seeding honors that
+    /// retirement by minting a NEW key, the old token staying blacklisted).
+    /// Owner-scoped by the globally-unique `user_id` UUID, so the shared-table
+    /// filter can never reach another tenant's rows.
+    pub async fn live_api_key(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        label: &str,
+    ) -> Result<Option<ApiKey>> {
+        let rows: Vec<ApiKey> = ApiKey::filter(
+            ApiKey::fields()
+                .user_id()
+                .eq(user_id)
+                .and(ApiKey::fields().domain_id().eq(domain))
+                .and(ApiKey::fields().label().eq(label)),
+        )
+        .order_by(ApiKey::fields().created_at().desc())
+        .exec(&mut self.database)
+        .await
+        .map_err::<anyhow::Error, _>(Into::into)?;
+        let now = jiff::Timestamp::now();
+        Ok(rows
+            .into_iter()
+            .find(|k| k.revoked_at.is_none() && k.expires_at > now))
     }
 }
 
@@ -1010,6 +1123,133 @@ pub async fn admin_revoke(req: &mut Request, depot: &mut Depot, res: &mut Respon
     }
 }
 
+// ─── Cold CLI mint (`janux mint`) ────────────────────────────────────────────
+
+/// Result of a successful `janux mint` run — everything the operator (or a
+/// wrapping script) needs besides the token itself.
+#[derive(Debug, Clone)]
+pub struct CliMintReport {
+    /// The minted API-key JWT — the bearer credential. The CLI prints it as
+    /// the ONLY line on stdout.
+    pub token: String,
+    /// Registry id of the recorded key (the `list`/`revoke` handle).
+    pub id: String,
+    /// The canonicalized issuer URL stamped into the token.
+    pub issuer: String,
+    /// Effective lifetime in seconds, after clamping.
+    pub expires_in: i64,
+    pub username: String,
+    pub domain: String,
+    pub tenant: String,
+    /// The registry label, empty when none was given.
+    pub label: String,
+}
+
+/// `janux mint <domain> <username> [roles...]`: sign a long-lived API key for
+/// an existing user, record the registry row, and hand the token back for the
+/// CLI to print.
+///
+/// A COLD operation — like `rekey`/`dump`, the server must be stopped (the
+/// database file is locked while janux runs). This is the out-of-band bootstrap
+/// path for the session-gated mint endpoint: there is no session to stamp, so
+/// the CLI synthesizes the key's identity from the user row — `mfa` stays
+/// EMPTY (no factor ceremony happened; the operator's shell IS the proof, the
+/// same trust model as `rekey`).
+///
+/// Requested roles must be a subset of the user's current roles (no escalation
+/// — the same rule as the endpoint); omitted, the key carries all of them.
+/// `issuer` is canonicalized via [`crate::utils::canonical_issuer_url`]:
+/// verification compares `iss` byte-for-byte against the request-derived
+/// issuer, so a declared issuer that is not the URL clients actually reach
+/// janux at yields a key that never verifies — canonicalization catches the
+/// typos (default ports, trailing slashes, non-origin shapes) at mint time.
+#[allow(clippy::too_many_arguments)] // one knob per CLI flag; a request struct would just move the same fields
+pub async fn cli_mint(
+    data_dir: &std::path::Path,
+    database_url: Option<&str>,
+    domain: &str,
+    username: &str,
+    requested_roles: &[String],
+    lifetime_seconds: Option<i64>,
+    label: Option<&str>,
+    issuer: &str,
+) -> Result<CliMintReport> {
+    let issuer = crate::utils::canonical_issuer_url(issuer).ok_or_else(|| {
+        anyhow::anyhow!(
+            "issuer '{issuer}' is not a canonical origin — expected \
+             <http|https>://<host>[:<port>] with no path, query, or userinfo"
+        )
+    })?;
+    let storage = crate::db::Storage::init_with_database(data_dir, database_url).await?;
+    let mut tenant = storage.tenant_by_domain(domain).ok_or_else(|| {
+        anyhow::anyhow!("domain '{domain}' does not resolve to a tenant")
+    })?;
+    let user = tenant.user(username).await.map_err(|_| {
+        anyhow::anyhow!("no user '{username}' in the tenant owning '{domain}'")
+    })?;
+    if !user.active {
+        anyhow::bail!("user '{username}' is deactivated — reactivate before minting a key");
+    }
+    let held: HashSet<String> = tenant
+        .user_roles(user.id)
+        .await?
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    let roles = resolve_api_key_roles(
+        if requested_roles.is_empty() {
+            None
+        } else {
+            Some(requested_roles.to_vec())
+        },
+        &held,
+    )
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "requested roles must be a subset of the user's roles (held: {:?})",
+            held
+        )
+    })?;
+
+    // Synthesize the mint identity: the user row IS the subject. `mfa` is
+    // empty (no ceremony); `mint_api_key` stamps the `typ` marker itself.
+    let identity = JwtData {
+        user: user.id.to_string(),
+        username: user.name.clone(),
+        domain: domain.to_string(),
+        mfa: HashSet::new(),
+        roles: roles.clone(),
+        typ: None,
+    };
+    let (token, secs) = tenant
+        .mint_api_key(&issuer, domain, &identity, lifetime_seconds, roles.clone())
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "failed to mint for domain '{domain}' \
+                 (does it have an active signing key?): {e}"
+            )
+        })?;
+    // Match the endpoint's expiry math so the stored `expires_at` and the
+    // revocation window agree with what actually verifies.
+    let now = jiff::Timestamp::now();
+    let expires_at =
+        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+    let key = tenant
+        .record_api_key(user.id, domain, &token, &roles, label, expires_at)
+        .await?;
+    Ok(CliMintReport {
+        id: key.id.to_string(),
+        token,
+        issuer,
+        expires_in: secs,
+        username: user.name,
+        domain: domain.to_string(),
+        tenant: tenant.name.clone(),
+        label: label.unwrap_or("").to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,6 +1298,458 @@ mod tests {
             resolve_api_key_roles(Some(vec!["user".into(), "admin".into()]), &session),
             None,
             "a partial escalation fails the entire request"
+        );
+    }
+
+    // ── CLI mint (`janux mint`) + the user-delete cascade ────────────────────
+    //
+    // Revocation-store harness, mirroring the other modules: the toasty store
+    // binds its connection task to a dedicated outliving multi-thread runtime
+    // (a per-test `#[tokio::test]` runtime would die and panic the shared
+    // store — G-127), while each test's data dir is a throwaway tempdir.
+
+    use std::sync::LazyLock;
+
+    static CLI_STORE_DIR: LazyLock<tempfile::TempDir> =
+        LazyLock::new(|| tempfile::tempdir().expect("tempdir"));
+    static CLI_STORE_RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("store runtime")
+    });
+    static CLI_STORE_INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+    async fn init_revocation_store() {
+        CLI_STORE_RT
+            .spawn(CLI_STORE_INIT.get_or_init(|| async {
+                crate::jwt::InvalidJwt::init_global(CLI_STORE_DIR.path())
+                    .await
+                    .expect("init revocation store");
+            }))
+            .await
+            .expect("store init task");
+    }
+
+    /// Provision a data dir with one tenant/domain/signing key/role/user
+    /// through the library, then DROP the storage handle so the cold CLI can
+    /// open the same file exclusively (turso file lock).
+    async fn provision_data_dir() -> tempfile::TempDir {
+        init_revocation_store().await;
+        // Signing keys and registry tokens are encrypted at rest; the
+        // process-wide key is first-call-wins across test envs.
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("cli-tenant").await.expect("tenant");
+        storage
+            .add_domain("localhost", "cli-tenant")
+            .await
+            .expect("domain");
+        {
+            let mut tenant = storage.tenant_by_id("cli-tenant").expect("tenant");
+            tenant
+                .key_create("localhost", "key1")
+                .await
+                .expect("signing key");
+            tenant
+                .role_create(&crate::role::Caller::Bootstrap, "user", 0)
+                .await
+                .expect("role");
+            tenant.user_create("alice").await.expect("user");
+            tenant
+                .user_add_role(&crate::role::Caller::Bootstrap, "alice", "user")
+                .await
+                .expect("role grant");
+        }
+        tmp
+    }
+
+    #[tokio::test]
+    async fn cli_mint_signs_a_verifying_key_and_records_the_registry_row() {
+        let tmp = provision_data_dir().await;
+        let report = cli_mint(
+            tmp.path(),
+            None,
+            "localhost",
+            "alice",
+            &[],
+            None,
+            Some("ci-bootstrap"),
+            // Deliberately non-canonical: default port + trailing slash.
+            "http://localhost:80/",
+        )
+        .await
+        .expect("mint");
+        assert_eq!(report.issuer, "http://localhost");
+        assert_eq!(
+            report.expires_in,
+            crate::utils::API_KEY_MIN_LIFETIME_SECS,
+            "an omitted lifetime takes the 1-hour minimum"
+        );
+        assert_eq!(report.label, "ci-bootstrap");
+        assert_eq!(report.username, "alice");
+        assert_eq!(report.tenant, "cli-tenant");
+
+        // The token verifies like a session at its declared issuer and
+        // carries the marker + the user's full role set.
+        let storage = crate::db::Storage::init_with_database(tmp.path(), None)
+            .await
+            .expect("reopen");
+        let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+        let decision = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            "http://localhost",
+            "localhost",
+            &report.token,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("a CLI-minted key verifies at its declared issuer");
+        assert_eq!(decision.claims.data.typ.as_deref(), Some(API_KEY_TYP));
+        assert_eq!(decision.claims.data.roles, roles("user", &[]));
+        assert_eq!(decision.claims.data.username, "alice");
+        assert!(
+            decision.claims.data.mfa.is_empty(),
+            "a CLI-minted key proves no factor ceremony"
+        );
+
+        // A different origin never matches — `iss` is compared byte-for-byte.
+        assert!(matches!(
+            crate::utils::validate_token::<JwtData>(
+                &mut tenant,
+                "https://auth.example.com",
+                "localhost",
+                &report.token,
+                crate::utils::ValidateOpts::default(),
+            )
+            .await,
+            Err(crate::utils::TokenReject::IssuerMismatch)
+        ));
+
+        // The registry row exists (the list/revoke handle), non-secret.
+        let alice = tenant.user("alice").await.expect("alice");
+        let page = tenant
+            .api_keys_page(alice.id, "localhost", 10, 0)
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].label, "ci-bootstrap");
+        assert!(page.items[0].revoked_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn cli_mint_refuses_unknown_user_and_bad_issuer() {
+        let tmp = provision_data_dir().await;
+        let err = cli_mint(
+            tmp.path(),
+            None,
+            "localhost",
+            "nobody",
+            &[],
+            None,
+            None,
+            "http://localhost",
+        )
+        .await
+        .expect_err("an unknown user must fail loudly");
+        assert!(
+            err.to_string().contains("no user 'nobody'"),
+            "unexpected error: {err}"
+        );
+
+        let err = cli_mint(
+            tmp.path(),
+            None,
+            "localhost",
+            "alice",
+            &[],
+            None,
+            None,
+            "ftp://localhost",
+        )
+        .await
+        .expect_err("a non-http issuer must be refused");
+        assert!(
+            err.to_string().contains("canonical origin"),
+            "unexpected error: {err}"
+        );
+
+        let err = cli_mint(
+            tmp.path(),
+            None,
+            "nonexistent.example",
+            "alice",
+            &[],
+            None,
+            None,
+            "http://localhost",
+        )
+        .await
+        .expect_err("an unresolvable domain must fail");
+        assert!(
+            err.to_string().contains("does not resolve"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_mint_refuses_role_escalation() {
+        let tmp = provision_data_dir().await;
+        let err = cli_mint(
+            tmp.path(),
+            None,
+            "localhost",
+            "alice",
+            &["admin".to_string()],
+            None,
+            None,
+            "http://localhost",
+        )
+        .await
+        .expect_err("a role the user does not hold must be refused");
+        assert!(
+            err.to_string().contains("subset"),
+            "unexpected error: {err}"
+        );
+        // A held role passes the same gate.
+        let report = cli_mint(
+            tmp.path(),
+            None,
+            "localhost",
+            "alice",
+            &["user".to_string()],
+            None,
+            None,
+            "http://localhost",
+        )
+        .await
+        .expect("a held role is not escalation");
+        assert_eq!(report.expires_in, crate::utils::API_KEY_MIN_LIFETIME_SECS);
+    }
+
+    #[tokio::test]
+    async fn user_delete_revokes_the_users_api_keys() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("del-tenant").await.expect("tenant");
+        storage
+            .add_domain("localhost", "del-tenant")
+            .await
+            .expect("domain");
+        {
+            let mut tenant = storage.tenant_by_id("del-tenant").expect("tenant");
+            tenant
+                .key_create("localhost", "key1")
+                .await
+                .expect("signing key");
+            tenant.user_create("alice").await.expect("user");
+        }
+
+        // Mint + record a key for alice, exactly as the endpoint would.
+        let token = {
+            let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            let api_roles = roles("user", &[]);
+            let identity = JwtData {
+                user: alice.id.to_string(),
+                username: "alice".into(),
+                domain: "localhost".into(),
+                mfa: HashSet::new(),
+                roles: api_roles.clone(),
+                typ: None,
+            };
+            let (jwt, secs) = tenant
+                .mint_api_key(
+                    "http://localhost",
+                    "localhost",
+                    &identity,
+                    None,
+                    api_roles.clone(),
+                )
+                .await
+                .expect("mint");
+            let now = jiff::Timestamp::now();
+            let expires_at =
+                jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+            tenant
+                .record_api_key(
+                    alice.id,
+                    "localhost",
+                    &jwt,
+                    &api_roles,
+                    Some("doomed"),
+                    expires_at,
+                )
+                .await
+                .expect("record");
+            jwt
+        };
+
+        // It verifies while the user lives…
+        {
+            let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+            crate::utils::validate_token::<JwtData>(
+                &mut tenant,
+                "http://localhost",
+                "localhost",
+                &token,
+                crate::utils::ValidateOpts::default(),
+            )
+            .await
+            .expect("a live user's key verifies");
+        }
+
+        // …and dies WITH the user: the token is revoked on every path that
+        // consults the store, and the registry row leaves no zombie.
+        {
+            let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            let alice_id = alice.id;
+            tenant
+                .user_delete(&crate::role::Caller::Bootstrap, "alice")
+                .await
+                .expect("delete");
+            assert!(
+                matches!(
+                    crate::utils::validate_token::<JwtData>(
+                        &mut tenant,
+                        "http://localhost",
+                        "localhost",
+                        &token,
+                        crate::utils::ValidateOpts::default(),
+                    )
+                    .await,
+                    Err(crate::utils::TokenReject::Revoked)
+                ),
+                "a deleted user's API key must be revoked, not left to run to `exp`"
+            );
+            let page = tenant
+                .api_keys_page(alice_id, "localhost", 10, 0)
+                .await
+                .expect("page");
+            assert!(page.items.is_empty(), "the registry row must be removed");
+        }
+    }
+
+    /// Deactivation retires the user's keys: tokens poisoned (a key never
+    /// refreshes, so it cannot drain on its own like a session), rows marked
+    /// revoked and KEPT — the owner persists, and `list` should still show
+    /// the history. Reactivation does NOT resurrect a retired key: the
+    /// blacklist is permanent; the owner mints fresh.
+    #[tokio::test]
+    async fn user_deactivate_retires_keys_and_keeps_the_rows() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        storage
+            .new_tenant("deact-tenant")
+            .await
+            .expect("tenant");
+        storage
+            .add_domain("localhost", "deact-tenant")
+            .await
+            .expect("domain");
+        {
+            let mut tenant = storage.tenant_by_id("deact-tenant").expect("tenant");
+            tenant
+                .key_create("localhost", "key1")
+                .await
+                .expect("signing key");
+            tenant.user_create("alice").await.expect("user");
+        }
+        let token = {
+            let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            let api_roles = roles("user", &[]);
+            let identity = JwtData {
+                user: alice.id.to_string(),
+                username: "alice".into(),
+                domain: "localhost".into(),
+                mfa: HashSet::new(),
+                roles: api_roles.clone(),
+                typ: None,
+            };
+            let (jwt, secs) = tenant
+                .mint_api_key(
+                    "http://localhost",
+                    "localhost",
+                    &identity,
+                    None,
+                    api_roles.clone(),
+                )
+                .await
+                .expect("mint");
+            let now = jiff::Timestamp::now();
+            let expires_at =
+                jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
+            tenant
+                .record_api_key(
+                    alice.id,
+                    "localhost",
+                    &jwt,
+                    &api_roles,
+                    Some("doomed"),
+                    expires_at,
+                )
+                .await
+                .expect("record");
+            jwt
+        };
+        let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
+        let alice_id = alice.id;
+        tenant
+            .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+            .await
+            .expect("deactivate");
+        assert!(
+            matches!(
+                crate::utils::validate_token::<JwtData>(
+                    &mut tenant,
+                    "http://localhost",
+                    "localhost",
+                    &token,
+                    crate::utils::ValidateOpts::default(),
+                )
+                .await,
+                Err(crate::utils::TokenReject::Revoked)
+            ),
+            "deactivation must poison the user's live API keys"
+        );
+        {
+            let page = tenant
+                .api_keys_page(alice_id, "localhost", 10, 0)
+                .await
+                .expect("page");
+            assert_eq!(
+                page.items.len(),
+                1,
+                "the registry row stays (the owner persists)"
+            );
+            assert!(page.items[0].revoked_at.is_some(), "marked revoked");
+        }
+        // Reactivation does not resurrect the retired key.
+        tenant
+            .user_activate(&crate::role::Caller::Bootstrap, "alice")
+            .await
+            .expect("activate");
+        assert!(
+            matches!(
+                crate::utils::validate_token::<JwtData>(
+                    &mut tenant,
+                    "http://localhost",
+                    "localhost",
+                    &token,
+                    crate::utils::ValidateOpts::default(),
+                )
+                .await,
+                Err(crate::utils::TokenReject::Revoked)
+            ),
+            "reactivation must NOT resurrect a retired key — the owner mints fresh"
         );
     }
 }

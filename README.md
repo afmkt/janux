@@ -45,6 +45,31 @@ janux.toml at boot and never stored — are documented in
 
 ---
 
+## CLI operations
+
+Cold subcommands operate on the data dir directly and exit without starting
+the server. Stop janux first — the database is locked while it runs. Their
+logs go to stderr so stdout stays machine-readable.
+
+| Command | Purpose |
+|---|---|
+| `janux mint <domain> <username> [roles...] [--issuer <url>] [--lifetime <secs>] [--label <name>]` | Sign a long-lived API key for an existing user and print the token to stdout (the ONLY line, so `janux mint … 2>/dev/null` pipes straight into a secret store; metadata goes to stderr). The key is recorded in the API-key registry (`list`/`revoke` as usual) and carries the user's roles, or the requested subset — no escalation. Out-of-band bootstrap for the session-gated `POST /api/v1/auth/api-key` endpoint: there is no session to stamp, so the operator's shell IS the proof (same trust model as `rekey`); the key's `mfa` is empty. `--issuer` must be the client-visible origin the key will be presented at (`http://<domain>` by default) — `iss` is compared byte-for-byte at verification, so a key only verifies at the exact URL clients reach janux at. |
+| `janux jwks [domain]` | Print the JWKS (public keys) for a PostgREST-style verifier. |
+| `janux rekey <new-key>` | Re-encrypt every at-rest secret under a new encryption key. |
+| `janux dump [--domain d] [--secrets --yes] [--output f]` | Export a `janux-dump/1` migration bundle. |
+| `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold. |
+
+Deleting a user revokes their API keys: the tokens are poisoned in the
+revocation store and the registry rows removed, so a key never outlives its
+owner (an API key is a stateless JWT — the revocation store is its only kill
+switch, and validation never consults the user row). Deactivating a user
+retires their keys the same way (tokens poisoned, rows marked revoked and
+kept for history) — reactivation does not resurrect them; the owner mints
+fresh. Boot-time seeding of keys is documented in
+[`docs/config.md`](docs/config.md#seed-data--on_conflict) (`[[seed.api_keys]]`).
+
+---
+
 
 ## Repository layout
 

@@ -1,4 +1,5 @@
 use crate::config::OnConflict;
+use crate::apikey::ApiKey;
 use crate::db::Tenant;
 use crate::email::Email;
 use crate::idp::OAuth2Client;
@@ -267,6 +268,15 @@ pub struct User {
     #[has_many]
     pub owned_oauth2_clients: Deferred<Vec<OAuth2Client>>,
 
+    /// Long-lived API keys this user holds (`user_id` — the key's subject).
+    /// Completes the pair with `ApiKey::user`. Consistency is application-
+    /// level (no DB FK constraints): `user_delete*` poisons and removes the
+    /// keys before the row goes, `user_deactivate*` retires them — the
+    /// relation exists for schema completeness (D1) and relation queries,
+    /// never as a deletion cascade (see `revoke_user_api_keys`).
+    #[has_many]
+    pub api_keys: Deferred<Vec<ApiKey>>,
+
     #[belongs_to(key = tenant_id, references = id)]
     pub tenant_record: Deferred<TenantRecord>,
 }
@@ -411,6 +421,13 @@ impl Tenant {
     ) -> Result<()> {
         let user = self.user(name).await?;
         self.require_above_user(caller, user.id).await?;
+        // API-key cascade: an API key never refreshes, so unlike sessions it
+        // would not drain at `active = false` — poison the live keys BEFORE
+        // the flip (a poisoning failure aborts the deactivation rather than
+        // leaving a deactivated account with working bearer credentials).
+        // Reactivation does NOT resurrect them: the blacklist is permanent;
+        // the owner mints fresh keys.
+        self.retire_user_api_keys(user.id).await?;
         User::update_by_id(user.id)
             .active(false)
             .exec(&mut self.database)
@@ -428,6 +445,12 @@ impl Tenant {
         // children, machine tokens poisoned first (G-123). No dangling
         // references, no owner-less residue.
         self.oauth2client_cascade_delete_owned(user.id).await?;
+        // API-key cascade: a deleted user's long-lived keys die with the row.
+        // The tokens are stateless JWTs — validation never consults the user
+        // row — so they are poisoned in the revocation store (and the registry
+        // rows removed) BEFORE the user goes; a revocation failure aborts the
+        // deletion, same posture as G-123.
+        self.revoke_user_api_keys(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())
@@ -501,6 +524,9 @@ impl Tenant {
     ) -> Result<()> {
         let user = self.user(name).await?;
         Self::require_self(caller, &user)?;
+        // Same API-key cascade as `user_deactivate`: self-deactivation takes
+        // the user's long-lived keys with it (they cannot drain on their own).
+        self.retire_user_api_keys(user.id).await?;
         User::update_by_id(user.id)
             .active(false)
             .exec(&mut self.database)
@@ -519,6 +545,8 @@ impl Tenant {
         // Same owned-client cascade as `user_delete`: self-deletion takes the
         // user's clients with it — required references must never dangle.
         self.oauth2client_cascade_delete_owned(user.id).await?;
+        // …and the same API-key cascade: a key must never outlive its owner.
+        self.revoke_user_api_keys(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
             .map(|_| ())

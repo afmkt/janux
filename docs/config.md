@@ -108,6 +108,7 @@ One contract, every seed-data item:
 | `policies` | `(tenant, resource, domain, role, action)` | skip; `source`/`target`/`mfa`/`allowed` drift warned | converge the non-key fields |
 | social `providers` | `(tenant, client_id, issuer_url)` | skip; drift warned | converge — `redirect_uri` re-validated fail-closed, secret re-encrypted |
 | `[[seed.oauth2_clients]]` | `client_id` (+ tenant-domain guard) | skip; drift warned; deactivated stays dead | converge every field **including `client_secret`**; resurrect a deactivated client |
+| `[[seed.api_keys]]` | `(user, domain, label)` | mint-once; a live row skips (token was printed at its minting boot) | same — `on_conflict` does **not** apply (see below) |
 
 Uniform rules that fall out of the contract (not per-item behavior):
 
@@ -160,6 +161,24 @@ Per-item details worth knowing:
   collision surfaces loudly. A moved client's `aud` claim follows its new
   domain (issuance requires the request domain to BE the client's
   registered domain), so RPs validating `aud` see the change.
+- **API keys** (`[[seed.api_keys]]`): boot-time minting for bootstrap and
+  automation; the normal paths are the session-gated mint endpoint and the
+  cold `janux mint` CLI. An entry declares `user` (a seeded, ACTIVE username
+  — resolved owner-everywhere like an OAuth2 client's `owner`), `issuer`
+  (canonicalized via `<scheme>://<host>[:<port>]`; verification compares `iss`
+  byte-for-byte, so it must be the client-visible origin) and `label`;
+  `domain` defaults to the first seeded domain, `lifetime_seconds` and
+  `roles` follow the mint endpoint's rules (clamped lifetime; roles must be a
+  subset of the user's — no escalation). Mint-once: the token is printed to
+  stdout ONCE — at the boot that mints it, on a grep-able `seeded api key:`
+  line — stored encrypted in the registry, and never re-exposed; later boots
+  skip while the row is live, and an expired or revoked identity re-mints (a
+  revoked one mints a NEW key, the old token staying blacklisted). Every
+  violation (unknown/inactive user, escalation, bad issuer, unresolvable
+  domain) fails the boot loudly and leaves no row. `on_conflict` does not
+  apply — the config holds no token to converge onto, and rotating on every
+  boot would invalidate live keys. Owner lifecycle applies like any key's:
+  deleting the user revokes and removes the row, deactivating retires it.
 
 ## Runtime state
 

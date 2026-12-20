@@ -379,6 +379,55 @@ fn is_default_aud_is_domain(v: &bool) -> bool {
     *v
 }
 
+/// A long-lived API key minted at boot from `[[seed.api_keys]]` — the
+/// config-file bootstrap/automation path for credentials the session-gated
+/// mint endpoint (`POST /api/v1/auth/api-key`) and the cold CLI (`janux
+/// mint`) would otherwise own.
+///
+/// Idempotency identity is `(user, domain, label)`: a LIVE (unrevoked,
+/// unexpired) registry row for that identity means the key already exists —
+/// its token was printed to stdout ONCE, at the boot that minted it, and can
+/// never be re-displayed (the registry stores it encrypted and the token is
+/// show-once by design), so seeding SKIPS it. An expired or revoked identity
+/// re-mints on a later boot and prints the new token. `on_conflict`
+/// deliberately does NOT apply: the config holds no token to converge onto,
+/// and rotating on every boot would invalidate live keys.
+///
+/// The token is a session-shaped JWT verified by exact issuer match —
+/// `issuer` MUST be the client-visible origin (`<scheme>://<host>[:<port>]`,
+/// canonicalized at boot) clients actually reach janux at, or the key never
+/// verifies. Like the CLI, a seeded key's `mfa` is empty: no factor ceremony
+/// happened; the config file is the proof.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ApiKeySeedDTO {
+    /// Username of the key's owner — a seeded (or previously existing) user,
+    /// resolved to its `User.id` at seed time; users are seeded before keys,
+    /// and a missing owner is a loud boot failure, never a key-less row. The
+    /// user must be active.
+    pub user: String,
+    /// The client-visible issuer URL stamped into the token, canonicalized
+    /// via [`crate::utils::canonical_issuer_url`] (default ports and
+    /// trailing slashes normalize; non-origin shapes fail the boot).
+    pub issuer: String,
+    /// Stable human-readable identity of this seeded key — the
+    /// `(user, domain, label)` idempotency key, and what `list` shows.
+    pub label: String,
+    /// Domain the key is minted on; defaults to the tenant's first seeded
+    /// domain. Must be a seeded domain (seeding provisions its signing key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Requested lifetime in seconds, clamped into
+    /// `[API_KEY_MIN_LIFETIME_SECS, API_KEY_MAX_LIFETIME_SECS]`; omitted →
+    /// the 1-hour minimum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_seconds: Option<i64>,
+    /// Roles the key carries — must be a subset of the user's roles (no
+    /// escalation, the same rule as the mint endpoint and CLI); omitted /
+    /// empty → the full role set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+}
+
 #[cfg(test)]
 mod snippet_tests {
     use super::*;

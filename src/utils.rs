@@ -613,6 +613,41 @@ fn issuer_url(host: &str, req: &Request, state: &ServerState) -> String {
     format!("{}://{}", scheme, host)
 }
 
+/// Canonicalize a DECLARED issuer URL into the exact `<scheme>://<host>[:<port>]`
+/// form [`issuer_url`] produces at verification time — the single-derivation
+/// invariant extended to operator-declared issuers (the `janux mint` CLI, where
+/// no request exists to derive one from). The url crate already drops the
+/// scheme's default port on parse; the explicit filter below covers both
+/// spellings, and a trailing slash normalizes to the bare origin.
+///
+/// Returns `None` for anything that cannot be an issuer — a non-http(s) scheme,
+/// userinfo, a path, query, fragment, or empty host — so a typo fails loudly at
+/// declaration time instead of producing a token that never verifies
+/// (`validate_token` compares `iss` byte-for-byte).
+pub fn canonical_issuer_url(input: &str) -> Option<String> {
+    let parsed = url::Url::parse(input).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    let default_port = if parsed.scheme() == "https" { 443 } else { 80 };
+    let port = parsed.port().filter(|p| *p != default_port);
+    Some(match port {
+        Some(p) => format!("{}://{}:{}", parsed.scheme(), host, p),
+        None => format!("{}://{}", parsed.scheme(), host),
+    })
+}
+
 /// Extract the bearer token from the `Authorization` header. The
 /// auth-scheme is case-insensitive (RFC 6749 §2.1, RFC 6750 §2.1), so
 /// `Bearer`, `bearer` and `BEARER` all match. This is the SINGLE bearer
@@ -2466,5 +2501,48 @@ mod tests {
         assert_eq!(json["detail"], serde_json::json!("token is revoked"));
 
         crate::ops::set_debug(prev);
+    }
+
+    #[test]
+    fn canonical_issuer_url_normalizes_and_rejects() {
+        // Canonical origins pass through unchanged.
+        assert_eq!(
+            super::canonical_issuer_url("http://localhost"),
+            Some("http://localhost".to_string())
+        );
+        assert_eq!(
+            super::canonical_issuer_url("https://auth.example.com"),
+            Some("https://auth.example.com".to_string())
+        );
+        assert_eq!(
+            super::canonical_issuer_url("http://localhost:8080"),
+            Some("http://localhost:8080".to_string())
+        );
+        // The declaration normalizes onto the verification-time form: default
+        // ports drop (both spellings), trailing slashes go.
+        assert_eq!(
+            super::canonical_issuer_url("http://localhost:80/"),
+            Some("http://localhost".to_string())
+        );
+        assert_eq!(
+            super::canonical_issuer_url("https://auth.example.com:443"),
+            Some("https://auth.example.com".to_string())
+        );
+        // Anything that cannot be an issuer is refused, not guessed.
+        for bad in [
+            "ftp://localhost",
+            "localhost",
+            "http://user@localhost",
+            "http://localhost/login",
+            "http://localhost?x=1",
+            "http://localhost#f",
+            "",
+        ] {
+            assert_eq!(
+                super::canonical_issuer_url(bad),
+                None,
+                "'{bad}' must be refused as an issuer"
+            );
+        }
     }
 }
