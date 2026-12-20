@@ -47,7 +47,8 @@ services:
     volumes:
       # The config dir janux reads JANUX_CONFIG_FILE from; data_dir is ./data.
       - ./config:/app/config:ro
-      # Per-domain UI override: serve the freshly built frontend from the host's
+      # Frontend UI override — the tenant-level `pages_dir` root declared in
+      # config/janux.toml: serve the freshly built frontend from the host's
       # dist/ instead of the embedded (image-baked) UI, so the running stack
       # shows a new build with NO image rebuild. Remove this line and the
       # `pages_dir` in config/janux.toml to revert to the embedded UI.

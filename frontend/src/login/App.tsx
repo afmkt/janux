@@ -4,16 +4,19 @@ import {
   Alert,
   Button,
   Container,
+  Group,
   Stack,
   Text,
   TextInput,
   Title,
 } from '@mantine/core'
 import '@mantine/core/styles.css'
+import { useTranslation } from 'react-i18next'
+import { BrandMount } from '../shared/Brand'
+import { LanguageSwitcher } from '../shared/LanguageSwitcher'
 import { ThemeProvider } from '../shared/providers'
 import { TotpInput } from '../shared/TotpInput'
 import {
-  NOT_PROVISIONED_TEXT,
   SESSION_COOKIE,
   fetchDiscovery,
   markSession,
@@ -24,22 +27,10 @@ import {
 } from './api'
 import { passkeyCeremony } from './webauthn'
 
-const ERROR_TEXT: Record<string, string> = {
-  session_expired: 'Your session expired — please sign in again.',
-  invalid_state: 'This sign-in link is no longer valid — please try again.',
-  // Social identity resolution: the `social/{id}/verify` refuse surface
-  // redirects back to /login with one of these markers.
-  social_no_binding:
-    'This account is not linked to this social login, so it cannot be used to sign in. Link it from your profile instead.',
-  social_name_taken:
-    'That user name is already taken. Pick another, or sign in and link this provider to the existing account.',
-  social_linked_elsewhere:
-    'This social login is already linked to another account, so it cannot be used here.',
-  social_missing_name: 'Enter your user name, then continue.',
-  social_link_failed: 'Linking this provider to your account did not complete.',
-  social_link_stale: 'This link request expired — start it again from your profile.',
-  social_foreign_binding: 'This social login belongs to another account and cannot be linked.',
-}
+// The `social/{id}/verify` refuse surface redirects back to /login with one
+// of these markers; the copy lives in `login.errors.<marker>` in en.json —
+// an unknown marker degrades to the raw code (the defaultValue below),
+// exactly as the old ERROR_TEXT map's fallback did.
 
 const params = new URLSearchParams(window.location.search)
 const urlError = params.get('error')
@@ -64,14 +55,15 @@ const EMAIL_VERIFY_FALLBACK = '/api/v1/auth/email/verify'
 type Phase = 'form' | 'email-sent' | 'otp-code' | 'done'
 
 function App() {
+  const { t, i18n } = useTranslation()
   const [discovery, setDiscovery] = useState<Discovery | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>('form')
   const [busy, setBusy] = useState(() => Boolean(landing.code || landingTokenComplete))
   const [error, setError] = useState<string | null>(() => {
-    if (urlError) return ERROR_TEXT[urlError] ?? urlError
+    if (urlError) return t(`login.errors.${urlError}`, { defaultValue: urlError })
     if (landing.token && !landingTokenComplete) {
-      return 'This sign-in link is incomplete — use the full link from your email.'
+      return t('login.incompleteLink')
     }
     return null
   })
@@ -145,7 +137,7 @@ function App() {
         email: landing.email,
       })
         .then(() => {
-          setNotice('Email address verified and added to your account.')
+          setNotice(t('login.emailAdded'))
           setPhase('done')
         })
         .catch((e: Error) => setError(e.message))
@@ -177,7 +169,7 @@ function App() {
         // Tier-A discovery: an unprovisioned host still gets a document,
         // but with no factors nothing can authenticate — say so instead
         // of rendering a dead login form.
-        if (d.janux_provisioned === false) setLoadError(NOT_PROVISIONED_TEXT)
+        if (d.janux_provisioned === false) setLoadError(t('login.notProvisioned'))
         else setDiscovery(d)
       })
       .catch((e: Error) => setLoadError(e.message))
@@ -215,7 +207,7 @@ function App() {
 
   const requireUsername = (): boolean => {
     if (!username.trim()) {
-      setError('Enter your username first')
+      setError(t('login.usernameFirst'))
       return false
     }
     return true
@@ -231,6 +223,9 @@ function App() {
       const body: Record<string, string> = {
         name: username.trim(),
         email: emailIdentifier.trim(),
+        // #6: the SPA's active locale — request-time only; the server
+        // validates it against the locale index and nothing is persisted.
+        lang: i18n.language,
       }
       const clientId = params.get('client_id')
       const state = params.get('state')
@@ -256,7 +251,7 @@ function App() {
         name: username.trim(),
         mobile: otpIdentifier.trim(),
       })
-      if (!data.jwt) throw new Error('OTP request succeeded but no ceremony token was issued')
+      if (!data.jwt) throw new Error(t('login.otpNoToken'))
       setOtpToken(data.jwt)
       setPhase('otp-code')
     } catch (e) {
@@ -337,7 +332,7 @@ function App() {
     try {
       const data = await postJson(totpFactor.onboard, { username: username.trim() })
       const d = data.data as { token?: string; qr?: string; uri?: string } | undefined
-      if (!d?.token) throw new Error('Onboarding started but no secret was issued')
+      if (!d?.token) throw new Error(t('login.onboardNoSecret'))
       setTotpOnboard({ token: d.token, qr: d.qr ?? '', uri: d.uri ?? '' })
       setTotpCode('')
     } catch (e) {
@@ -403,23 +398,27 @@ function App() {
     <ThemeProvider>
       <Container size="xs" py="xl">
         <Stack gap="md">
+          <Group justify="space-between" align="center" wrap="nowrap" mb={2}>
+            <BrandMount />
+            <LanguageSwitcher />
+          </Group>
           <div>
-            <Title order={2}>Sign in</Title>
+            <Title order={2}>{t('login.title')}</Title>
             <Text c="dimmed" size="sm">
-              Sign in or create an account — same flow.
+              {t('login.subtitle')}
             </Text>
           </div>
 
           {error && <Alert color="red">{error}</Alert>}
           {loadError && <Alert color="red">{loadError}</Alert>}
           {busy && phase === 'form' && !landingTokenComplete && !socialCode && (
-            <Text c="dimmed">Working…</Text>
+            <Text c="dimmed">{t('login.working')}</Text>
           )}
 
           {phase === 'form' && !landingTokenComplete && !socialCode && (
             <>
               <TextInput
-                label="Username"
+                label={t('login.username')}
                 value={username}
                 onChange={(e) => setUsername(e.currentTarget.value)}
                 disabled={busy}
@@ -444,13 +443,13 @@ function App() {
                   {emailFactor && (
                     <Accordion.Item value="email">
                       <Accordion.Control>
-                        <Text size="sm" fw={600}>Email link</Text>
+                        <Text size="sm" fw={600}>{t('login.emailLink')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
                           <TextInput
-                            label="Email address"
-                            placeholder="you@example.com"
+                            label={t('login.emailAddress')}
+                            placeholder={t('login.emailPlaceholder')}
                             value={emailIdentifier}
                             onChange={(e) => setEmailIdentifier(e.currentTarget.value)}
                             disabled={busy}
@@ -461,7 +460,7 @@ function App() {
                             autoComplete="email"
                           />
                           <Button fullWidth onClick={submitEmail} loading={busy}>
-                            Send link
+                            {t('login.sendLink')}
                           </Button>
                         </Stack>
                       </Accordion.Panel>
@@ -471,13 +470,13 @@ function App() {
                   {otpFactor && (
                     <Accordion.Item value="otp">
                       <Accordion.Control>
-                        <Text size="sm" fw={600}>SMS one-time code</Text>
+                        <Text size="sm" fw={600}>{t('login.smsLink')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
                           <TextInput
-                            label="Mobile number"
-                            placeholder="+86…"
+                            label={t('login.mobileNumber')}
+                            placeholder={t('login.mobilePlaceholder')}
                             value={otpIdentifier}
                             onChange={(e) => setOtpIdentifier(e.currentTarget.value)}
                             disabled={busy}
@@ -488,7 +487,7 @@ function App() {
                             autoComplete="tel"
                           />
                           <Button fullWidth onClick={submitOtpRequest} loading={busy}>
-                            Send code
+                            {t('login.sendCode')}
                           </Button>
                         </Stack>
                       </Accordion.Panel>
@@ -498,7 +497,7 @@ function App() {
                   {socialProviders.length > 0 && (
                     <Accordion.Item value="social">
                       <Accordion.Control>
-                        <Text size="sm" fw={600}>Social sign-in</Text>
+                        <Text size="sm" fw={600}>{t('login.socialLink')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
@@ -509,7 +508,7 @@ function App() {
                               attached. */}
                           {!username.trim() && (
                             <Text c="dimmed" size="xs">
-                              Enter your user name to continue with a social account.
+                              {t('login.socialNeedName')}
                             </Text>
                           )}
                           {socialProviders.map((p) => (
@@ -521,7 +520,7 @@ function App() {
                                 window.location.href = socialUrl(p.request)
                               }}
                             >
-                              Continue with {p.name || p.id}
+                              {t('login.continueWith', { name: p.name || p.id })}
                             </Button>
                           ))}
                         </Stack>
@@ -535,11 +534,11 @@ function App() {
                   {passkeyFactor && (
                     <Accordion.Item value="passkey">
                       <Accordion.Control>
-                        <Text size="sm" fw={600}>Passkey</Text>
+                        <Text size="sm" fw={600}>{t('login.passkey')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Button fullWidth disabled={busy} onClick={submitPasskey}>
-                          Use a passkey
+                          {t('login.usePasskey')}
                         </Button>
                       </Accordion.Panel>
                     </Accordion.Item>
@@ -550,12 +549,12 @@ function App() {
                   {totpFactor && (
                     <Accordion.Item value="totp">
                       <Accordion.Control>
-                        <Text size="sm" fw={600}>Authenticator app</Text>
+                        <Text size="sm" fw={600}>{t('login.totpLink')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
                           <TotpInput
-                            label="Authenticator code"
+                            label={t('login.authenticatorCode')}
                             value={totpCode}
                             onChange={setTotpCode}
                             onComplete={(v) => {
@@ -567,7 +566,7 @@ function App() {
                           {!totpOnboard ? (
                             <>
                               <Button fullWidth onClick={() => void submitTotp()} loading={busy}>
-                                Verify code
+                                {t('login.verifyCode')}
                               </Button>
                               {totpFactor.onboard && (
                                 <Button
@@ -576,7 +575,7 @@ function App() {
                                   loading={busy}
                                   disabled={!username.trim()}
                                 >
-                                  Set up a new account with an authenticator
+                                  {t('login.setupNewAccount')}
                                 </Button>
                               )}
                             </>
@@ -585,7 +584,7 @@ function App() {
                               {totpQrSrc && (
                                 <img
                                   src={totpQrSrc}
-                                  alt="TOTP onboarding QR code"
+                                  alt={t('login.qrAlt')}
                                   width={180}
                                   height={180}
                                   style={{ alignSelf: 'center' }}
@@ -597,7 +596,7 @@ function App() {
                                 </Text>
                               )}
                               <Button fullWidth onClick={() => void confirmTotpOnboard()} loading={busy}>
-                                Create account
+                                {t('login.createAccount')}
                               </Button>
                               <Button
                                 fullWidth
@@ -608,7 +607,7 @@ function App() {
                                   setError(null)
                                 }}
                               >
-                                Cancel
+                                {t('login.cancel')}
                               </Button>
                             </>
                           )}
@@ -619,26 +618,26 @@ function App() {
                 </Accordion>
               )}
 
-              {!discovery && !loadError && <Text c="dimmed">Loading…</Text>}
+              {!discovery && !loadError && <Text c="dimmed">{t('common.loading')}</Text>}
             </>
           )}
 
           {phase === 'email-sent' && (
             <>
               <Alert color="green">
-                Check your inbox — a sign-in link is on its way to {emailIdentifier}.
+                {t('login.emailSent', { email: emailIdentifier })}
               </Alert>
               <Button fullWidth onClick={submitEmail} loading={busy}>
-                Send it again
+                {t('login.sendAgain')}
               </Button>
             </>
           )}
 
           {phase === 'otp-code' && (
             <>
-              <Alert color="green">Enter the 6-digit code sent to {otpIdentifier}.</Alert>
+              <Alert color="green">{t('login.codePrompt', { mobile: otpIdentifier })}</Alert>
               <TextInput
-                label="Code"
+                label={t('login.code')}
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.currentTarget.value)}
                 disabled={busy}
@@ -649,7 +648,7 @@ function App() {
                 }}
               />
               <Button fullWidth onClick={submitOtpVerify} loading={busy}>
-                Verify
+                {t('login.verify')}
               </Button>
             </>
           )}

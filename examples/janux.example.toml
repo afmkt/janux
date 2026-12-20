@@ -129,24 +129,28 @@ port = 8080
 
 [[seed]]
 name = "localhost"
+# pages_dir — TENANT-level frontend override root (file-based config: read
+# at boot, never stored; design in docs/customization.md). Scaffold with
+# `janux dump-frontend <dir>`, prune/edit, declare the root here, restart.
+# The per-file chain is {root}/{domain-id}/{file} → {root}/{file} →
+# embedded: root-level files are inherited by every domain, and a
+# {root}/{domain-id}/ subdir (name equal to the domain id EXACTLY,
+# case-sensitive) customizes one; an unmatched subdir warns at boot, never
+# fails.
+#
+# In this example the tenant's UI is served from a bind-mounted copy of the
+# built frontend (`../frontend/dist` -> `/app/pages-override` in compose.yml),
+# so a fresh `npm run build` in ../frontend shows up in the running stack
+# with NO image rebuild and NO restart (janux reads the tree per request).
+# Remove the `pages_dir` (and the matching volume in compose.yml) to revert
+# to the embedded UI.
+#
+pages_dir = "/app/pages-override"
 # Domain fields:
 #   id        — hostname clients reach this tenant at (Host / X-Forwarded-Host).
 #   cors      — [] forbid, ["tenant"] share among the tenant's domains,
 #               or an explicit allow list.
-#   pages_dir — optional filesystem root of per-domain frontend page
-#               overrides. Scaffold it with `janux dump-frontend <dir>`,
-#               prune/edit, then point the domain at it. Serving is
-#               per-file: anything missing from the dir falls back to the
-#               embedded frontend. Config-file-only by design — see
-#               docs/FRONTEND.md.
-#
-# In this example the `localhost` domain's UI is served from a bind-mounted
-# copy of the built frontend (`../frontend/dist` -> `/app/pages-override` in
-# compose.yml), so a fresh `npm run build` in ../frontend shows up in the
-# running stack with NO image rebuild and NO restart (janux reads the dir
-# per request). The `0.0.0.0` domain keeps the embedded UI. Remove the
-# `pages_dir` (and the matching volume in compose.yml) to revert.
-domains = [{ id = "localhost", pages_dir = "/app/pages-override", cors = [] }, { id = "0.0.0.0", cors = [] }]
+domains = [{ id = "localhost", cors = [] }, { id = "0.0.0.0", cors = [] }]
 
 # Pre-built roles. Created before users and policies so that
 # policy_create can resolve them.

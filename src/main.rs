@@ -54,11 +54,13 @@ struct Cli {
 
 #[derive(clap::Subcommand, Debug)]
 enum Commands {
-    /// Dump the embedded frontend into DIR as a scaffold for per-domain
-    /// page overrides, then exit (the server does NOT start). Prune DIR to
-    /// the files you want to override, point a domain at it with
-    /// `pages_dir` in the seed config, and restart. Serving is per-file:
-    /// anything missing from DIR falls back to the embedded frontend.
+    /// Dump the embedded frontend AND email templates (verify.html) into DIR
+    /// as a scaffold for page overrides, then exit (the server does NOT
+    /// start). DIR is the tenant-level `pages_dir` root: root-level files
+    /// are inherited by every domain, `{DIR}/{domain-id}/` subdirs customize
+    /// one (name equal to the domain id exactly — see
+    /// docs/customization.md). Prune to the files you want to override;
+    /// serving is per-file with embedded fallback.
     DumpFrontend {
         /// Target directory (created if missing; existing files overwritten)
         dir: std::path::PathBuf,

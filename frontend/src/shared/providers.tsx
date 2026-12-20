@@ -1,7 +1,6 @@
 import { type ReactNode } from 'react'
 import { Button, MantineProvider, useMantineColorScheme } from '@mantine/core'
 import '@mantine/core/styles.css'
-import './theme.css'
 import { mantineTheme } from './theme'
 
 // The shared Mantine entry point for every Janux SPA. Wrapping the provider here
@@ -12,9 +11,12 @@ import { mantineTheme } from './theme'
 // injecting its theme CSS variables and responsive helpers as runtime
 // `<style data-mantine-styles>` tags. Those tags are blocked by the server's
 // `style-src 'self'` CSP (no `unsafe-inline`), so the equivalent CSS is shipped
-// statically: `theme.css` carries the theme's `:root` variables, and the
-// responsive helper classes are unused by the app. Re-enabling either reverts to
-// the runtime `<style>` injection and the CSP will block it again.
+// statically: `/brand.css` — the shipped default theme slot
+// (`frontend/public/brand.css`, linked from every HTML entry and moved last in
+// `<head>` by the `brand-css-last` plugin in vite.config.ts) — carries the
+// theme's `:root` variables, and the responsive helper classes are unused by
+// the app. Re-enabling either reverts to the runtime `<style>` injection and
+// the CSP will block it again.
 //
 // Mantine 9 manages the color scheme through a storage-backed manager
 // (localStorage by default), so there is no controlled `colorScheme` prop: the

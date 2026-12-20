@@ -9,7 +9,24 @@ import { resolve } from 'path'
 export default defineConfig({
   plugins: [
     react(),
-    babel({ presets: [reactCompilerPreset()] })
+    babel({ presets: [reactCompilerPreset()] }),
+    // The brand theme hook (/brand.css — the shipped default theme slot,
+    // docs/customization.md Build contract) must be the LAST stylesheet in
+    // <head>: Vite injects the built bundle <link> tags at the end of head,
+    // so a source-HTML brand.css link would otherwise land BEFORE the
+    // component CSS. Cascade order is part of the contract: bundles first,
+    // brand.css last, so an operator theme wins any conflict. enforce:'post'
+    // runs this after Vite's own HTML injection.
+    {
+      name: 'brand-css-last',
+      enforce: 'post',
+      transformIndexHtml(html: string) {
+        const m = html.match(/<link[^>]*\/brand\.css[^>]*>/)
+        if (!m) return html
+        const tag = m[0]
+        return html.replace(tag, '').replace('</head>', `    ${tag}\n  </head>`)
+      },
+    },
   ],
   build: {
     rollupOptions: {

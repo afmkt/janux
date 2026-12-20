@@ -34,9 +34,6 @@ export interface Discovery {
   janux_factors: Record<string, FactorInfo>
 }
 
-export const NOT_PROVISIONED_TEXT =
-  'This site is not set up yet — the domain is not provisioned on this Janux server.'
-
 export async function fetchDiscovery(): Promise<Discovery> {
   const res = await fetch('/.well-known/openid-configuration')
   if (!res.ok) throw new Error(`Discovery failed (${res.status})`)

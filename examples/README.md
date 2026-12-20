@@ -239,10 +239,11 @@ collapses access to "you may only reach **your own** thing": `alice` reaches
 
 ## Frontend hot-reload (no image rebuild)
 
-The `localhost` domain's UI is served from a **bind-mounted** copy of the built
-frontend instead of the image-baked one (`../frontend/dist` → `/app/pages-override`,
-mounted in `compose.yml` and pointed at by `pages_dir` in `config/janux.toml`). janux
-reads that directory **per request**, so after editing `../frontend/src/*`:
+The tenant's UI (every domain of the `localhost` seed entry) is served from a
+**bind-mounted** copy of the built frontend instead of the image-baked one
+(`../frontend/dist` → `/app/pages-override`, mounted in `compose.yml` and
+declared as the tenant-level `pages_dir` root in `config/janux.toml`). janux
+reads that tree **per request**, so after editing `../frontend/src/*`:
 
 ```sh
 cd ../frontend && npm run build   # regenerates ../frontend/dist

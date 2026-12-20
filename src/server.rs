@@ -455,11 +455,13 @@ pub struct ServerStateInner {
     /// Deployment-wide switch for trusting `X-Forwarded-*` headers during
     /// tenant/path resolution (see `JanuxConfig::trust_forwarded_headers`).
     pub trust_forwarded_headers: bool,
-    /// domain -> canonicalized frontend override root (`crate::pages`).
-    /// Built once at boot from the seed config (`pages_dir` per domain in
-    /// janux.toml — file-based, never stored); overrides are config-file-only,
-    /// so the cache never needs invalidation at runtime.
-    pub pages_dirs: dashmap::DashMap<String, std::path::PathBuf>,
+    /// domain -> the override dir pair for that domain (`crate::pages::
+    /// DomainPages`: the tenant root + `{root}/{domain-id}`). Built once at
+    /// boot from the seed config — `pages_dir` is TENANT-level in janux.toml
+    /// (file-based, never stored); every domain of a rooted tenant is mapped
+    /// eagerly (a missing subdir is the normal state, not an error), so the
+    /// cache never needs invalidation at runtime.
+    pub pages_dirs: dashmap::DashMap<String, crate::pages::DomainPages>,
     // ── File-based per-domain config, resolved from the seed file at boot ──
     // None of these maps is stored in the database: janux.toml is the single
     // source of truth, these are the boot-time reads, and `on_conflict` does
@@ -499,29 +501,63 @@ impl std::ops::Deref for ServerState {
     }
 }
 
-/// Collect the per-domain frontend override dirs from the SEED CONFIG
-/// (`pages_dir` on each `domains = [...]` entry — file-based by design: the
-/// dir is read here at boot and never stored in the database) and run the
-/// boot-time version drift check on each. Canonicalized once here so
-/// request-time confinement compares against an absolute, `..`-free root; a
-/// dir that cannot be canonicalized (missing at boot) is kept as an absolute
-/// path — per-file lookups then miss and fall back to the embedded frontend.
-fn load_pages_dirs(config: &JanuxConfig) -> dashmap::DashMap<String, std::path::PathBuf> {
+/// Collect the frontend override dirs from the SEED CONFIG. `pages_dir` is
+/// TENANT-level (the root): each of the tenant's seeded domains maps to the
+/// `{root}` + `{root}/{domain-id}` pair eagerly — a missing subdir is the
+/// normal state and costs one missed stat at request time. Canonicalized
+/// once here so request-time confinement compares against an absolute,
+/// `..`-free root; a root that cannot be canonicalized (missing at boot) is
+/// kept as an absolute path — per-file lookups then miss and fall back to
+/// the embedded frontend. Runs the boot-time version drift check on the
+/// ROOT, and warns (never fails — docs/customization.md #11(b)) about
+/// subdirs matching no registered domain id: their files would be silently
+/// inert. `registered` is the router table's domain set at boot (seeding has
+/// already run, so it carries every seeded domain plus any runtime-added
+/// ones).
+fn load_pages_dirs(
+    config: &JanuxConfig,
+    registered: &dashmap::DashMap<String, String>,
+) -> dashmap::DashMap<String, crate::pages::DomainPages> {
     let map = dashmap::DashMap::new();
     let Some(seed) = &config.seed else {
         return map;
     };
     for tenant in seed {
+        let Some(dir) = tenant.pages_dir() else {
+            continue;
+        };
+        let path = std::path::PathBuf::from(dir);
+        let root = std::fs::canonicalize(&path)
+            .or_else(|_| std::path::absolute(&path))
+            .unwrap_or(path);
+        crate::pages::check_drift(tenant.tenant_name(), &root);
+        let mut expected: Vec<String> = Vec::new();
         for d in tenant.domains() {
-            let Some(dir) = &d.pages_dir else {
-                continue;
-            };
-            let path = std::path::PathBuf::from(dir);
-            let root = std::fs::canonicalize(&path)
-                .or_else(|_| std::path::absolute(&path))
-                .unwrap_or(path);
-            crate::pages::check_drift(&d.id, &root);
-            map.insert(d.id.clone(), root);
+            expected.push(d.id.clone());
+            map.insert(
+                d.id.clone(),
+                crate::pages::DomainPages {
+                    root: root.clone(),
+                    domain: root.join(&d.id),
+                },
+            );
+        }
+        // Orphan-subdir warning: this tenant's seeded domains UNION the
+        // registered router keys — the warning fires only on names that can
+        // never be served under this root (or any other).
+        expected.extend(registered.iter().map(|r| r.key().clone()));
+        expected.sort();
+        expected.dedup();
+        let orphans = crate::pages::orphan_subdirs(&root, &expected);
+        if !orphans.is_empty() {
+            tracing::warn!(
+                tenant = %tenant.tenant_name(),
+                root = %root.display(),
+                orphans = %orphans.join(", "),
+                "frontend override subdir(s) match no registered domain id — \
+                 their files will never be served (subdir names must equal \
+                 domain ids exactly, case-sensitive); rename or remove them"
+            );
         }
     }
     map
@@ -539,7 +575,13 @@ impl ServerState {
         forward_auth_redirect: bool,
         config: &JanuxConfig,
     ) -> Result<ServerState> {
-        let pages_dirs = load_pages_dirs(config);
+        let pages_dirs = load_pages_dirs(config, &storage.router);
+        // #7: boot-time template validation — a Tera SYNTAX error in the
+        // shipped template fails the boot fail-closed, exactly like
+        // cookie_scope. Per-domain configured templates are validated in
+        // the seed loop below (through each domain's chain).
+        crate::email::validate_template("verify.html", None)
+            .map_err(|e| anyhow::anyhow!("embedded verify.html does not parse: {e}"))?;
         // File-based per-domain config, resolved once here. Mail/SMS/presets
         // are tenant-level in the seed file but keyed by domain below: every
         // request path resolves domain → tenant anyway, and a tenant whose
@@ -571,6 +613,19 @@ impl ServerState {
                         session_settings.insert(d.id.clone(), session);
                     }
                     if let Some(m) = &mail_cfg {
+                        // #7: the configured template (of whichever backend
+                        // wins), as resolved through this domain's chain,
+                        // must parse — fail-closed. No backend configured =
+                        // no template to validate.
+                        if let Some(mailer) = crate::mailer::build_mailer(m) {
+                            crate::email::validate_template(
+                                mailer.common().template.as_str(),
+                                pages_dirs.get(&d.id).map(|r| r.value().clone()).as_ref(),
+                            )
+                            .map_err(|e| {
+                                anyhow::anyhow!("invalid email template at domain {}: {e}", d.id)
+                            })?;
+                        }
                         mail.insert(d.id.clone(), m.clone());
                     }
                     if let Some(o) = &sms_cfg {
@@ -648,9 +703,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// `pages_dir` is file-based: the boot override map is built from the
-    /// seed config — never from the database — and domains without a
-    /// `pages_dir` are simply not mapped.
+    /// `pages_dir` is TENANT-level file-based config: the boot map is built
+    /// from the seed config — never from the database — and EVERY domain of
+    /// the rooted tenant is mapped eagerly (a missing subdir is the normal
+    /// state, not an unmapped one).
     #[test]
     fn load_pages_dirs_reads_the_seed_config() {
         let tmp = tempfile::tempdir().unwrap();
@@ -660,8 +716,9 @@ mod tests {
         let dto: crate::seed::TenantDTO = toml::from_str(&format!(
             r#"
 name = "pd-test"
+pages_dir = "{}"
 domains = [
-  {{ id = "with.test", cors = [], pages_dir = "{}" }},
+  {{ id = "with.test", cors = [] }},
   {{ id = "without.test", cors = [] }}
 ]
 "#,
@@ -672,17 +729,70 @@ domains = [
             seed: Some(vec![dto]),
             ..JanuxConfig::default()
         };
-        let map = load_pages_dirs(&config);
-        assert_eq!(
-            map.len(),
-            1,
-            "only domains declaring a pages_dir are mapped"
-        );
-        let root = map
-            .get("with.test")
-            .map(|r| r.value().clone())
-            .expect("with.test must be mapped");
-        assert_eq!(root, std::fs::canonicalize(&pages).unwrap());
+        let registered = dashmap::DashMap::new();
+        let map = load_pages_dirs(&config, &registered);
+        assert_eq!(map.len(), 2, "every domain of a rooted tenant is mapped");
+        let canonical = std::fs::canonicalize(&pages).unwrap();
+        for id in ["with.test", "without.test"] {
+            let entry = map.get(id).map(|r| r.value().clone()).expect("mapped");
+            assert_eq!(entry.root, canonical, "{id}: root tier");
+            assert_eq!(entry.domain, canonical.join(id), "{id}: domain tier");
+        }
+    }
+
+    /// A tenant WITHOUT a root maps nothing — its domains serve the embedded
+    /// frontend (the documented default for file-less tenants).
+    #[test]
+    fn load_pages_dirs_without_a_root_maps_nothing() {
+        let dto: crate::seed::TenantDTO = toml::from_str(
+            r#"
+name = "no-root"
+domains = [{ id = "plain.test", cors = [] }]
+"#,
+        )
+        .unwrap();
+        let config = JanuxConfig {
+            seed: Some(vec![dto]),
+            ..JanuxConfig::default()
+        };
+        let map = load_pages_dirs(&config, &dashmap::DashMap::new());
+        assert!(map.is_empty());
+    }
+
+    /// Orphan subdirs (a typo, a stray name) WARN but never fail the boot —
+    /// janux stays fully usable with any subdir layout (#11(b)) — and the
+    /// domains themselves still map. (The fixture uses a name distinguishable
+    /// case-insensitively: on macOS dev filesystems a case-variant of
+    /// `good.test` cannot even be created as a separate dir — see the
+    /// `orphan_subdirs` note in `pages::tests`.)
+    #[test]
+    fn load_pages_dirs_tolerates_orphan_subdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pages = tmp.path().join("pages");
+        std::fs::create_dir_all(pages.join("good.test")).unwrap();
+        std::fs::create_dir_all(pages.join("stray-dir")).unwrap(); // orphan
+        std::fs::create_dir_all(pages.join(".git")).unwrap(); // hidden: skipped
+
+        let dto: crate::seed::TenantDTO = toml::from_str(&format!(
+            r#"
+name = "orphan"
+pages_dir = "{}"
+domains = [{{ id = "good.test", cors = [] }}]
+"#,
+            pages.display()
+        ))
+        .unwrap();
+        let config = JanuxConfig {
+            seed: Some(vec![dto]),
+            ..JanuxConfig::default()
+        };
+        let map = load_pages_dirs(&config, &dashmap::DashMap::new());
+        assert_eq!(map.len(), 1, "boot survives orphan subdirs");
+        assert!(map.contains_key("good.test"));
+
+        // Detection itself is a pure function — exact string equality:
+        let orphans = crate::pages::orphan_subdirs(&pages, &["good.test".to_string()]);
+        assert_eq!(orphans, vec!["stray-dir".to_string()]);
     }
 
     /// The file-based per-domain maps are fed ONLY by the seed config:

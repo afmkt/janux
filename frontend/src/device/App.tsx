@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Container,
+  Group,
   List,
   Stack,
   Text,
@@ -10,6 +11,9 @@ import {
   Title,
 } from '@mantine/core'
 import '@mantine/core/styles.css'
+import { useTranslation } from 'react-i18next'
+import { BrandMount } from '../shared/Brand'
+import { LanguageSwitcher } from '../shared/LanguageSwitcher'
 import { ThemeProvider } from '../shared/providers'
 
 const urlCode = new URLSearchParams(window.location.search).get('user_code')
@@ -38,6 +42,7 @@ function loginRedirect(code: string): string {
 }
 
 function App() {
+  const { t } = useTranslation()
   const [phase, setPhase] = useState<Phase>(urlCode ? 'details' : 'enter-code')
   const [code, setCode] = useState(urlCode ?? '')
   const [info, setInfo] = useState<DeviceInfo | null>(null)
@@ -51,7 +56,7 @@ function App() {
       .then(async (res) => {
         const data = (await res.json().catch(() => ({}))) as InfoResponse
         if (!res.ok || !data.data) {
-          throw new Error(data.detail ?? `Unknown or expired code (${res.status})`)
+          throw new Error(data.detail ?? t('device.unknownCode', { status: res.status }))
         }
         setInfo(data.data)
       })
@@ -71,7 +76,7 @@ function App() {
       const res = await fetch(`/device-login/info?user_code=${encodeURIComponent(trimmed)}`)
       const data = (await res.json().catch(() => ({}))) as InfoResponse
       if (!res.ok || !data.data) {
-        throw new Error(data.detail ?? `Unknown or expired code (${res.status})`)
+        throw new Error(data.detail ?? t('device.unknownCode', { status: res.status }))
       }
       setInfo(data.data)
       setPhase('details')
@@ -102,12 +107,12 @@ function App() {
         return
       }
       if (!res.ok) {
-        throw new Error(data.detail ?? `Submitting the decision failed (${res.status})`)
+        throw new Error(data.detail ?? t('device.submitFailed', { status: res.status }))
       }
       setResult(
         data.already_processed
-          ? `This code was already ${data.status ?? 'processed'} — you can close this page.`
-          : `Authorization ${data.status ?? 'processed'} — you can close this page.`,
+          ? t('device.alreadyProcessed', { status: data.status ?? 'processed' })
+          : t('device.authorized', { status: data.status ?? 'processed' }),
       )
       setPhase('done')
     } catch (e) {
@@ -121,10 +126,14 @@ function App() {
     <ThemeProvider>
       <Container size="xs" py="xl">
         <Stack gap="md">
+          <Group justify="space-between" align="center" wrap="nowrap" mb={2}>
+            <BrandMount />
+            <LanguageSwitcher />
+          </Group>
           <div>
-            <Title order={2}>Device authorization</Title>
+            <Title order={2}>{t('device.title')}</Title>
             <Text c="dimmed" size="sm">
-              Enter the code shown on your device to authorize it.
+              {t('device.subtitle')}
             </Text>
           </div>
 
@@ -134,14 +143,14 @@ function App() {
           {phase === 'enter-code' && (
             <>
               <TextInput
-                label="Code"
-                placeholder="e.g. ABCD-1234"
+                label={t('device.code')}
+                placeholder={t('device.codePlaceholder')}
                 value={code}
                 onChange={(e) => setCode(e.currentTarget.value)}
                 disabled={busy}
               />
               <Button fullWidth onClick={submitCode} loading={busy}>
-                Continue
+                {t('device.continue')}
               </Button>
             </>
           )}
@@ -149,7 +158,7 @@ function App() {
           {phase === 'details' && info && (
             <>
               <Text c="dimmed" size="sm">
-                <b>{info.client_id}</b> is requesting access to your account.
+                <b>{info.client_id}</b> {t('device.accessRequestTail')}
               </Text>
               {info.scopes.length > 0 ? (
                 <List>
@@ -158,13 +167,13 @@ function App() {
                   ))}
                 </List>
               ) : (
-                <Text c="dimmed" size="sm">No additional permissions are requested.</Text>
+                <Text c="dimmed" size="sm">{t('device.noPermissions')}</Text>
               )}
               <Button fullWidth onClick={() => decide('approve')} loading={busy}>
-                Approve
+                {t('device.approve')}
               </Button>
               <Button variant="default" fullWidth onClick={() => decide('deny')} disabled={busy}>
-                Deny
+                {t('device.deny')}
               </Button>
               <Button
                 variant="subtle"
@@ -176,12 +185,12 @@ function App() {
                   setError(null)
                 }}
               >
-                Use a different code
+                {t('device.useDifferentCode')}
               </Button>
             </>
           )}
 
-          {phase === 'details' && !info && busy && <Text c="dimmed">Loading…</Text>}
+          {phase === 'details' && !info && busy && <Text c="dimmed">{t('common.loading')}</Text>}
         </Stack>
       </Container>
     </ThemeProvider>

@@ -50,9 +50,23 @@ janux resolves every configuration item from janux.toml once at boot:
   forward-auth probe is bounced to, + `/login`; unset = bare relative
   `/login`). `cookie_scope` is validated at boot — a malformed or too-broad
   scope fails the boot, fail-closed, exactly as it always did.
-- **`pages_dir`** — the per-domain frontend override root (scaffold:
-  `janux dump-frontend <dir>`). Serving reads the directory per request; the
-  path itself is never stored.
+- **`pages_dir`** — the tenant's frontend override ROOT (scaffold:
+  `janux dump-frontend <dir>`; design: `docs/customization.md`). The per-file
+  chain per request: `{root}/{domain-id}/{file}` → `{root}/{file}` → embedded
+  frontend. Root-level files are inherited by every domain; per-domain subdirs
+  must equal domain ids exactly (case-sensitive) — an unmatched subdir warns at
+  boot, never fails. Serving reads the tree per request; the path itself is
+  never stored.
+- **Email template & brand slots** — `[seed.resend]`/`[seed.zonemail]`/
+  `[seed.smtp]` `template` names the body template. Resolution per send: the
+  legacy disk-first read (cwd-relative or absolute path), then the same
+  `pages_dir` chain as the pages (`{root}/{domain-id}/{template}` →
+  `{root}/{template}`), then the embedded template under the configured name,
+  then embedded `verify.html` as the last-resort default. At render time the
+  domain-resolved `brand.css` (`--janux-*` literal tokens, scanned generically)
+  and `brand.json` (name; logo → absolute `logo_url`) are injected as the Tera
+  `brand` object, so email and pages re-brand from one place. Design:
+  `docs/customization.md`.
 
 The lifecycle for all of it is the same: **edit janux.toml, restart janux.**
 A tenant created at runtime (`admin/tenant/create`) has no file entry and

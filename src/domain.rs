@@ -20,11 +20,6 @@ pub struct DomainDTO {
     pub acme_email: Option<String>,
     pub cert: Option<String>,
     pub key: Option<String>,
-    /// Filesystem root of the per-domain frontend page overrides (scaffold
-    /// dumped by `janux dump-frontend`). NOT seeded: janux reads it from this
-    /// config file at boot and serves overrides straight from disk — the
-    /// directory is never stored in the database (see `crate::pages`).
-    pub pages_dir: Option<String>,
     /// Tenant-scoped redirect target for an UNAUTHENTICATED forward-auth
     /// probe (the `JanuxConfig::forward_auth_redirect` 303). An absolute
     /// origin, e.g. `https://auth.example.com`; janux appends `/login`.
@@ -49,10 +44,12 @@ impl DomainDTO {
     /// `update` overwrites them from the config), and a missing domain is
     /// created in both modes.
     ///
-    /// `pages_dir`, `redirect_url` and `cookie_scope` are NOT seeded: they
-    /// are file-based configuration, read from janux.toml at boot into the
-    /// `ServerState` maps and never stored — there is nothing here to
-    /// conflict with, and `on_conflict` does not apply to them.
+    /// `redirect_url` and `cookie_scope` are NOT seeded: they are file-based
+    /// configuration, read from janux.toml at boot into the `ServerState`
+    /// maps and never stored — there is nothing here to conflict with, and
+    /// `on_conflict` does not apply to them. (`pages_dir` used to sit on
+    /// this DTO; it is TENANT-level now — `crate::pages`,
+    /// docs/customization.md.)
     pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
         if let Ok(existing) = tenant.domain(&self.id).await {
             let drift = self.seed_drift(&existing);

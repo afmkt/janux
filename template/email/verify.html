@@ -27,7 +27,7 @@
     body { margin: 0; padding: 0; width: 100% !important; height: 100% !important; background-color: #f4f4f7; }
   </style>
 </head>
-<body style="margin:0; padding:0; width:100%; height:100%; background-color:#f4f4f7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+<body style="margin:0; padding:0; width:100%; height:100%; background-color:#f4f4f7; font-family: {{ brand.font }};">
   <!-- Preview text (hidden) -->
   <div style="display:none; max-height:0; overflow:hidden; mso-hide:all;" aria-hidden="true">
     Click the link below to sign in. Expires in 15 minutes.
@@ -40,13 +40,20 @@
         <!-- Main card -->
         <table role="presentation" class="container" cellpadding="0" cellspacing="0" width="520" style="max-width:520px; width:100%; background-color:#ffffff; border-radius:12px; overflow:hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08);">
 
-          <!-- Header bar -->
+          <!-- Header bar — brand colors/name from the resolved brand slot -->
           <tr>
-            <td align="center" style="background-color:#4f46e5; padding: 32px 32px 24px;">
+            <td align="center" style="background-color:{{ brand.primary }}; padding: 32px 32px 24px;">
               <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+                {% if brand.logo_url %}
                 <tr>
-                  <td align="left" style="font-size:20px; font-weight:700; color:#ffffff; letter-spacing:-0.02em;">
-                    Janux Auth
+                  <td align="center" style="padding: 0 0 12px 0;">
+                    <img src="{{ brand.logo_url }}" alt="" height="28" style="display:block; border:0; outline:none; text-decoration:none;">
+                  </td>
+                </tr>
+                {% endif %}
+                <tr>
+                  <td align="left" style="font-size:20px; font-weight:700; color:{{ brand.on_primary }}; letter-spacing:-0.02em;">
+                    {{ brand.name }}
                   </td>
                 </tr>
               </table>
@@ -69,13 +76,13 @@
                 <tr>
                   <td align="center">
                     <!--[if mso]>
-                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="{{ link }}" style="height:48px; width:240px;" arcsize="50%" strokecolor="#4f46e5" fillcolor="#4f46e5">
+                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="{{ link }}" style="height:48px; width:240px;" arcsize="50%" strokecolor="{{ brand.primary }}" fillcolor="{{ brand.primary }}">
                       <w:anchorlock/>
-                      <center style="color:#ffffff; font-family:sans-serif; font-size:16px; font-weight:600;">Verify &amp; Sign In</center>
+                      <center style="color:{{ brand.on_primary }}; font-family:sans-serif; font-size:16px; font-weight:600;">Verify &amp; Sign In</center>
                     </v:roundrect>
                     <![endif]>
                     <!--[if !mso]><!-->
-                    <a href="{{ link }}" target="_blank" style="display:inline-block; height:48px; padding: 0 36px; line-height:48px; background-color:#4f46e5; color:#ffffff; font-size:16px; font-weight:600; letter-spacing:-0.01em; text-decoration:none; border-radius:24px;">
+                    <a href="{{ link }}" target="_blank" style="display:inline-block; height:48px; padding: 0 36px; line-height:48px; background-color:{{ brand.primary }}; color:{{ brand.on_primary }}; font-size:16px; font-weight:600; letter-spacing:-0.01em; text-decoration:none; border-radius:24px;">
                       Verify &amp; Sign In
                     </a>
                     <!--<![endif]-->
@@ -95,7 +102,7 @@
           <tr>
             <td align="center" style="background-color:#fafafa; padding: 24px 48px; border-top:1px solid #e5e7eb;">
               <p style="margin:0; font-size:13px; line-height:20px; color:#9ca3af;">
-                Sent by Janux Auth &middot; {{ from }}<br>
+                Sent by {{ brand.name }} &middot; {{ from }}<br>
                 If you didn't request this, you can safely ignore this email.
               </p>
             </td>

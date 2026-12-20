@@ -2,12 +2,12 @@ use salvo::logging::Logger;
 use salvo::prelude::*;
 use salvo::rate_limiter::{BasicQuota, FixedGuard, MokaStore, RateLimiter};
 
-/// The per-domain frontend override root for this request, when the
-/// operator configured one (`pages_dir` in the seed config). Resolution
-/// goes through the same trusted host chain as every other endpoint, so
-/// an unregistered host never reaches a disk dir — it gets the embedded
-/// frontend.
-fn override_dir(req: &Request, depot: &Depot) -> Option<std::path::PathBuf> {
+/// The frontend override dirs for this request (the tenant root + the
+/// domain's subdir), when the operator declared a tenant-level `pages_dir`
+/// in the seed config. Resolution goes through the same trusted host chain
+/// as every other endpoint, so an unregistered host never reaches a disk
+/// dir — it gets the embedded frontend.
+fn override_dir(req: &Request, depot: &Depot) -> Option<crate::pages::DomainPages> {
     let state = depot.get_typed::<crate::server::ServerState>().ok()?;
     let domain = crate::utils::get_domain(req, state)?;
     state
@@ -18,13 +18,34 @@ fn override_dir(req: &Request, depot: &Depot) -> Option<std::path::PathBuf> {
 
 async fn serve_page(req: &Request, depot: &Depot, res: &mut Response, name: &str) {
     let dir = override_dir(req, depot);
-    crate::pages::serve(req, res, name, dir.as_deref()).await;
+    crate::pages::serve(req, res, name, dir.as_ref()).await;
 }
 
 pub fn frontend() -> Router {
     Router::with_path("{*path}")
         .get(static_asset)
         .hoop(Logger::new())
+}
+
+/// The generated locale index (`/i18n/index.json`): the locale tags the
+/// domain's override chain plus the shipped embed actually provide — file
+/// presence IS the availability list (docs/customization.md, #9 resolved).
+/// Unauthenticated and cheap like the discovery documents; `no-cache` because
+/// dropping a locale file changes it immediately. An unregistered host gets
+/// the embedded list (no `pages_dir` in play).
+#[handler]
+async fn i18n_index(req: &Request, depot: &Depot, res: &mut Response) {
+    let pages = override_dir(req, depot);
+    let locales = crate::pages::locale_index(pages.as_ref());
+    res.headers_mut().insert(
+        salvo::http::header::CACHE_CONTROL,
+        salvo::http::HeaderValue::from_static("no-cache"),
+    );
+    res.render(Json(serde_json::json!({ "locales": locales })));
+}
+
+pub fn i18n_routes() -> Router {
+    Router::new().push(Router::with_path("i18n/index.json").get(i18n_index))
 }
 
 #[handler]
@@ -851,6 +872,10 @@ pub fn api_with_doc(disable_rate_limits: bool) -> Router {
         .push(pages())
         .push(public_routes(disable_rate_limits))
         .push(crate::scim::router(disable_rate_limits))
+        // Before frontend(): the generated index must not be shadowed by the
+        // static catch-all (an operator-dropped i18n/index.json file would be
+        // a decoy — the generated one is the source of truth).
+        .push(i18n_routes())
         .push(frontend())
 }
 

@@ -3,12 +3,16 @@ import {
   Alert,
   Button,
   Container,
+  Group,
   List,
   Stack,
   Text,
   Title,
 } from '@mantine/core'
 import '@mantine/core/styles.css'
+import { useTranslation } from 'react-i18next'
+import { BrandMount } from '../shared/Brand'
+import { LanguageSwitcher } from '../shared/LanguageSwitcher'
 import { ThemeProvider } from '../shared/providers'
 import { clearSession } from '../shared/session'
 
@@ -26,9 +30,10 @@ function backToLogin(): void {
 }
 
 function App() {
+  const { t } = useTranslation()
   const [info, setInfo] = useState<ConsentInfo | null>(null)
   const [error, setError] = useState<string | null>(() =>
-    consentState ? null : 'Missing consent state — restart the sign-in from the application.',
+    consentState ? null : t('consent.missingState'),
   )
   const [busy, setBusy] = useState(false)
 
@@ -50,7 +55,7 @@ function App() {
           return
         }
         if (!res.ok || !data.data) {
-          throw new Error(data.detail ?? `Failed to load the consent request (${res.status})`)
+          throw new Error(data.detail ?? t('consent.loadFailed', { status: res.status }))
         }
         setInfo(data.data)
       })
@@ -77,22 +82,26 @@ function App() {
         window.location.href = data.redirect
         return
       }
-      throw new Error(data.detail ?? 'Failed to submit the consent decision')
+      throw new Error(data.detail ?? t('consent.submitFailed'))
     } catch (e) {
       setError((e as Error).message)
       setBusy(false)
     }
-  }, [])
+  }, [t])
 
   return (
     <ThemeProvider>
       <Container size="xs" py="xl">
         <Stack gap="md">
+          <Group justify="space-between" align="center" wrap="nowrap" mb={2}>
+            <BrandMount />
+            <LanguageSwitcher />
+          </Group>
           <div>
-            <Title order={2}>Authorize application</Title>
+            <Title order={2}>{t('consent.title')}</Title>
             {info && (
               <Text c="dimmed" size="sm">
-                {info.client_id} is requesting access to your account.
+                {t('consent.accessRequest', { client: info.client_id })}
               </Text>
             )}
           </div>
@@ -109,11 +118,11 @@ function App() {
                 </List>
               ) : (
                 <Text c="dimmed" size="sm">
-                  No additional permissions are requested.
+                  {t('consent.noPermissions')}
                 </Text>
               )}
               <Button fullWidth onClick={() => decide('accept')} loading={busy}>
-                Allow
+                {t('consent.allow')}
               </Button>
               <Button
                 variant="default"
@@ -121,12 +130,12 @@ function App() {
                 onClick={() => decide('deny')}
                 disabled={busy}
               >
-                Deny
+                {t('consent.deny')}
               </Button>
             </>
           )}
 
-          {!info && !error && <Text c="dimmed">Loading…</Text>}
+          {!info && !error && <Text c="dimmed">{t('common.loading')}</Text>}
         </Stack>
       </Container>
     </ThemeProvider>

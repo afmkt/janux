@@ -18,6 +18,15 @@ use serde::Deserialize;
 pub struct TenantDTO {
     name: String,
     domains: Vec<DomainDTO>,
+    /// TENANT-level frontend override ROOT (docs/customization.md): the
+    /// per-file chain `{root}/{domain-id}/{file}` → `{root}/{file}` →
+    /// embedded is resolved per request. File-based config: read at boot
+    /// into `ServerState::pages_dirs`, never stored, `on_conflict` does not
+    /// apply. Root-level files are inherited by every domain; per-domain
+    /// subdirs must equal domain ids exactly (case-sensitive) — an unmatched
+    /// subdir warns at boot, never fails.
+    #[serde(default)]
+    pages_dir: Option<String>,
     #[serde(default)]
     roles: Vec<String>,
     /// Policy rows to seed (optional — a tenant may gate nothing, or manage
@@ -87,10 +96,15 @@ impl TenantDTO {
         &self.name
     }
     /// The tenant's seeded domains — read by boot-time consumers of
-    /// file-based per-domain config (the `pages_dir` map, the session
+    /// file-based per-domain config (the pages map, the session
     /// settings, and the mail/SMS/preset maps in `ServerState`).
     pub fn domains(&self) -> &[DomainDTO] {
         &self.domains
+    }
+    /// The tenant's frontend override root, if declared (file-based config —
+    /// read at boot by `ServerState`'s pages map, never stored).
+    pub fn pages_dir(&self) -> Option<&str> {
+        self.pages_dir.as_deref()
     }
     /// The tenant's resolved mail-backend config, assembled at boot from
     /// this seed entry — file-based configuration, never stored, so
@@ -1114,8 +1128,8 @@ allowed = true
     }
 
     /// `on_conflict = "warning"` for domains: an existing domain wins —
-    /// `cors` drift is NOT applied. `pages_dir` is file-based: seeding a
-    /// domain never writes it to the store (the boot reads it from the
+    /// `cors` drift is NOT applied. `pages_dir` is TENANT-level file-based
+    /// config: seeding never writes it anywhere (the boot reads it from the
     /// config file instead), so there is nothing here to conflict with.
     #[tokio::test]
     async fn seed_domain_warning_mode_skips_drift() {
@@ -1134,7 +1148,6 @@ allowed = true
             acme_email: None,
             cert: None,
             key: None,
-            pages_dir: Some("/srv/pages-a".into()),
             redirect_url: None,
             cookie_scope: None,
         };
@@ -1178,7 +1191,6 @@ allowed = true
             acme_email: None,
             cert: None,
             key: None,
-            pages_dir: None,
             redirect_url: None,
             cookie_scope: None,
         };

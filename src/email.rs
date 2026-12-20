@@ -7,6 +7,7 @@ use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page};
 
 use crate::mailer::{MailCommon, Mailer, TenantMailConfig, build_mailer};
+use crate::pages::{Assets, DomainPages};
 use crate::tenant::TenantRecord;
 use crate::utils::extract;
 use anyhow::Result;
@@ -15,6 +16,8 @@ use rust_embed::RustEmbed;
 use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map as JsonMap, Value as JsonValue};
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::LazyLock;
 use tera::Tera;
@@ -265,6 +268,11 @@ struct ReqRequest {
     state: Option<String>,
     #[serde(default)]
     redirect_uri: Option<String>,
+    /// The SPA's active locale (#6): request-time only, validated against
+    /// the locale index (file presence), never persisted. Absent =
+    /// `Accept-Language` fallback, then `en`.
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 #[derive(Deserialize, Debug, ToSchema)]
@@ -304,30 +312,290 @@ struct EmailResponse {
     jwt: Option<String>,
 }
 
+/// The embedded email templates (`template/email/`). A SECOND embed, separate
+/// from the frontend `Assets` in [`crate::pages`] — `dump_frontend` pulls from
+/// both, so the operator scaffold includes the reference `verify.html` next
+/// to the frontend files.
 #[derive(RustEmbed)]
 #[folder = "./template/email/"]
-struct Template;
+pub struct Template;
 
-fn get_template(path: &str) -> String {
-    if let Ok(content) = fs::read_to_string(path) {
-        return content;
-    }
-    let file =
-        Template::get("verify.html").expect("Template not found in disk OR embedded storage");
-    String::from_utf8(file.data.into_owned()).expect("Embedded template is not valid UTF-8")
+/// The brand context for one send: `--janux-*` literal tokens scanned from
+/// the domain-resolved `brand.css` (the generic scan that keeps pages and
+/// email on ONE knob — docs/customization.md, Brand model) plus identity
+/// from the resolved `brand.json`. Seeded with the neutral defaults so the
+/// shipped template renders standalone with no brand files at all; scanned
+/// tokens override the seeds.
+#[derive(Debug, Clone, Default)]
+pub struct BrandContext {
+    tokens: BTreeMap<String, String>,
+    name: Option<String>,
+    logo: Option<String>,
 }
 
-fn render_email(cfg: &MailCommon, to: &str, subject: &str, link: &str) -> anyhow::Result<String> {
+impl BrandContext {
+    /// Neutral defaults — the values the shipped template hardcodes, seeded
+    /// server-side so templates carry bare `{{ brand.* }}` references. (Tera
+    /// `default(value="…")` literals would collide with the double quotes of
+    /// an HTML style attribute; the seed keeps the fallback in one place.)
+    fn seeded() -> Self {
+        let mut tokens = BTreeMap::new();
+        tokens.insert("primary".into(), "#be4bdb".into());
+        tokens.insert("on_primary".into(), "#ffffff".into());
+        tokens.insert(
+            "font".into(),
+            "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+                .into(),
+        );
+        BrandContext {
+            tokens,
+            name: Some("Janux".into()),
+            logo: None,
+        }
+    }
+}
+
+/// Scan a stylesheet for `--janux-*` declarations. Literal-only contract:
+/// values containing parentheses (`var()`, `color-mix()`, …) are computed,
+/// not literal, and no email client consumes them — skipped. Kebab-case
+/// names become snake_case Tera keys (`--janux-on-primary` → `on_primary`).
+fn scan_janux_tokens(css: &str, into: &mut BTreeMap<String, String>) {
+    for line in css.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("--janux-") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let value = value.trim().trim_end_matches(';').trim();
+        if value.is_empty() || value.contains('(') {
+            continue;
+        }
+        let key = name.trim().replace('-', "_");
+        if !key.is_empty() {
+            into.insert(key, value.to_string());
+        }
+    }
+}
+
+/// Bundled-default fallbacks for a chain read: the frontend embed serves the
+/// shipped slot defaults (`brand.css`, `brand.json`).
+fn embedded_slots(rel: &str) -> Vec<Vec<u8>> {
+    Assets::get(rel)
+        .map(|f| vec![f.data.into_owned()])
+        .unwrap_or_default()
+}
+
+/// Resolve the brand for one domain: `brand.css` (token scan) and `brand.json`
+/// (name/logo) through the override chain — domain subdir, tenant root, then
+/// the shipped defaults.
+fn resolve_brand(pages: Option<&DomainPages>) -> BrandContext {
+    let mut ctx = BrandContext::seeded();
+    if let Some(css) = crate::pages::read_chain(pages, "brand.css", &embedded_slots("brand.css")) {
+        scan_janux_tokens(&String::from_utf8_lossy(&css), &mut ctx.tokens);
+    }
+    if let Some(json) = crate::pages::read_chain(pages, "brand.json", &embedded_slots("brand.json"))
+        && let Ok(JsonValue::Object(map)) = serde_json::from_slice::<JsonValue>(&json)
+    {
+        if let Some(JsonValue::String(name)) = map.get("name") {
+            ctx.name = Some(name.clone());
+        }
+        if let Some(JsonValue::String(logo)) = map.get("logo") {
+            ctx.logo = Some(logo.clone());
+        }
+    }
+    ctx
+}
+
+/// Embedded fallbacks for one template name.
+fn embedded_template_slots(rel: &str) -> Vec<Vec<u8>> {
+    Template::get(rel)
+        .map(|f| vec![f.data.into_owned()])
+        .unwrap_or_default()
+}
+
+/// Resolve the email template for `lang`: the legacy disk-first read
+/// (cwd-relative or absolute `template` path), then — per name, through the
+/// override chain (domain subdir, tenant root) and the embedded template —
+/// the language VARIANT (`verify.de.html` from a `verify.html` base), the
+/// base name, and finally the embedded `verify.html` as the last-resort
+/// default. Language variants are whole-template forks: email copy is
+/// markup-bound ("…expire in `<strong>15 minutes</strong>`…"), so unlike UI
+/// strings it is not extracted into flat locale keys (docs/customization.md,
+/// #6). (The old code jumped from a disk miss straight to a hardcoded
+/// `verify.html`, silently ignoring a template that existed only in the
+/// chain or under its configured name.)
+fn read_template_lang(
+    base: &str,
+    lang: &str,
+    pages: Option<&DomainPages>,
+) -> Option<String> {
+    if let Ok(content) = fs::read_to_string(base) {
+        return Some(content);
+    }
+    let stem = base.strip_suffix(".html").unwrap_or(base);
+    let mut names: Vec<String> = Vec::new();
+    if lang != "en" {
+        names.push(format!("{stem}.{lang}.html"));
+    }
+    names.push(base.to_string());
+    if !names.iter().any(|n| n == "verify.html") {
+        names.push("verify.html".to_string());
+    }
+    for name in &names {
+        if let Some(data) = crate::pages::read_chain(pages, name, &embedded_template_slots(name))
+            && let Ok(content) = String::from_utf8(data)
+        {
+            return Some(content);
+        }
+    }
+    None
+}
+
+/// Boot-time validation (#7): parse whatever `base` resolves to with Tera —
+/// a SYNTAX error fails the boot fail-closed, exactly like `cookie_scope`.
+/// An unresolvable name is not an error (the chain's last-resort embedded
+/// `verify.html` always resolves); the missing-`{{ link }}` check is
+/// send-time and WARNS instead — a heuristic must not brick a boot.
+pub fn validate_template(base: &str, pages: Option<&DomainPages>) -> Result<()> {
+    let Some(html) = read_template_lang(base, "en", pages) else {
+        return Ok(());
+    };
     let mut tera = Tera::new();
-    let template = get_template(&cfg.template);
-    tera.add_raw_template("email", &template)?;
+    tera.add_raw_template("email", &html)?;
+    Ok(())
+}
+
+/// The first tag of an `Accept-Language` header — quality-suffix-free and
+/// lowercased: the fallback signal when the request carries no `lang`.
+fn first_accept_language_tag(header: Option<&str>) -> Option<String> {
+    let tag = header?.split(',').next()?.split(';').next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_lowercase())
+    }
+}
+
+/// The effective email language (#6, derived from the settled UI side): the
+/// request's explicit `lang` (the SPA sends its active locale) first, the
+/// browser's `Accept-Language` first tag as fallback — each matched against
+/// the SAME availability source as the UI dropdown (`pages::locale_index`:
+/// file presence), with language-subtag granularity; the CANONICAL file tag
+/// is returned (template variants name after the file: `de`, not `de-DE`).
+/// Unknown tags fall through to the next candidate, then to `en`. Nothing is
+/// persisted: the signal lives only in this request.
+fn resolve_lang(
+    explicit: Option<&str>,
+    accept_language: Option<&str>,
+    pages: Option<&DomainPages>,
+) -> String {
+    let available = crate::pages::locale_index(pages);
+    let candidates = [
+        explicit.map(str::to_lowercase),
+        first_accept_language_tag(accept_language),
+    ];
+    for tag in candidates.into_iter().flatten().filter(|t| !t.is_empty()) {
+        let lang = tag.split('-').next().unwrap_or("");
+        if let Some(hit) = available.iter().find(|a| {
+            a.as_str() == tag.as_str() || a.split('-').next().unwrap_or("") == lang
+        }) {
+            return hit.clone();
+        }
+    }
+    "en".to_string()
+}
+
+/// Subjects are FLAT strings — they live in the locale files
+/// (`email.subjectLogin` / `email.subjectConfirm`), resolved through the
+/// same chain as the UI copy and seeded from the shipped `en.json`; the
+/// hardcoded defaults are the last resort. (Markup-bound body copy travels
+/// with the template variant instead — see [`read_template_lang`].)
+fn email_subject(lang: &str, pages: Option<&DomainPages>, confirm: bool) -> String {
+    let key = if confirm {
+        "email.subjectConfirm"
+    } else {
+        "email.subjectLogin"
+    };
+    let fallback = if confirm {
+        "Confirm your email"
+    } else {
+        "Janux login"
+    };
+    for lng in [lang, "en"] {
+        let rel = format!("i18n/{lng}.json");
+        if let Some(json) = crate::pages::read_chain(pages, &rel, &embedded_slots(&rel))
+            && let Ok(JsonValue::Object(map)) = serde_json::from_slice::<JsonValue>(&json)
+            && let Some(JsonValue::String(s)) = map.get(key)
+        {
+            return s.clone();
+        }
+    }
+    fallback.to_string()
+}
+
+fn render_email(
+    cfg: &MailCommon,
+    to: &str,
+    subject: &str,
+    link: &str,
+    template: &str,
+    brand: &BrandContext,
+) -> anyhow::Result<String> {
+    let mut tera = Tera::new();
+    tera.add_raw_template("email", template)?;
 
     let mut context = tera::Context::new();
     context.insert("link", link);
     context.insert("subject", subject);
     context.insert("from", &cfg.from);
     context.insert("to", to);
-    tera.render("email", &context).map_err(Into::into)
+
+    // Brand object: scanned --janux-* tokens + identity. The logo becomes an
+    // ABSOLUTE url (email clients never resolve relative paths), derived from
+    // the ceremony link's authority.
+    let mut brand_obj = JsonMap::new();
+    for (key, value) in &brand.tokens {
+        brand_obj.insert(key.clone(), JsonValue::String(value.clone()));
+    }
+    if let Some(name) = &brand.name {
+        brand_obj.insert("name".into(), JsonValue::String(name.clone()));
+    }
+    if let Some(logo) = &brand.logo
+        && let Ok(url) = Url::parse(link)
+        && let Some(host) = url.host_str()
+    {
+        let scheme = url.scheme();
+        let authority = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        };
+        let path = if logo.starts_with('/') {
+            logo.clone()
+        } else {
+            format!("/{logo}")
+        };
+        brand_obj.insert(
+            "logo_url".into(),
+            JsonValue::String(format!("{scheme}://{authority}{path}")),
+        );
+    }
+    context.insert("brand", &JsonValue::Object(brand_obj));
+
+    let html = tera.render("email", &context)?;
+    // #7: a magic-link email WITHOUT the link is useless — the template
+    // dropped the link variable (or renders it inside a branch the ceremony
+    // context didn't take). Send anyway (refusing would change behavior on
+    // a heuristic), but make it loud instead of silent.
+    if !html.contains(link) {
+        tracing::warn!(
+            "rendered email template does not contain the magic link — \
+             recipients would get a link-less email; check the template \
+             references the link variable"
+        );
+    }
+    Ok(html)
 }
 
 /// Return context the magic link carries through the email hop.
@@ -417,6 +685,8 @@ async fn prepare_magic_link<'a>(
     signup: bool,
     ctx: MagicLinkContext<'_>,
     mail: Option<&TenantMailConfig>,
+    lang: &str,
+    pages: Option<&DomainPages>,
 ) -> Result<(String, String, Box<dyn Mailer>, String, String), String> {
     let token = tenant
         .jwt_authenticate(
@@ -431,7 +701,7 @@ async fn prepare_magic_link<'a>(
         )
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
-    let subject = "Janux login".to_string();
+    let subject = email_subject(lang, pages, false);
     let mailer = mail
         .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
@@ -444,8 +714,13 @@ async fn prepare_magic_link<'a>(
         ctx,
     )
     .map_err(|e| format!("Invalid verify_url in email config: {e}"))?;
-    let content = render_email(mailer.common(), &email, &subject, link.as_str())
-        .map_err(|e| format!("Failed to render email: {e}"))?;
+    let brand = resolve_brand(pages);
+    let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
+        "No email template resolvable — check the `template` config and the embedded verify.html",
+    )?;
+    let content =
+        render_email(mailer.common(), &email, &subject, link.as_str(), &template, &brand)
+            .map_err(|e| format!("Failed to render email: {e}"))?;
     Ok((token, user_name, mailer, subject, content))
 }
 
@@ -497,6 +772,9 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+    // Override dirs for the resolved domain: the email slots (template,
+    // brand.css, brand.json) resolve through the same chain as the pages.
+    let pages = state.pages_dirs.get(domain.as_str()).map(|r| r.value().clone());
     if let Some(req_request) = extract::<ReqRequest>(req, None).await {
         if !crate::utils::send_throttle_allows(
             &format!("{domain}|email:{}", req_request.email.to_lowercase()),
@@ -517,6 +795,13 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // File-based mail config, resolved before the tenant guard is
             // taken (an owned clone — no borrow crosses the guard).
             let mail_cfg = state.mail_config(domain.as_str());
+            // #6: request-time language signal — the SPA's active locale,
+            // Accept-Language fallback, validated against the locale index.
+            let lang = resolve_lang(
+                req_request.lang.as_deref(),
+                req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+                pages.as_ref(),
+            );
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // carry the login page's parked return context through
                 // the email hop (both existing-user and signup branches).
@@ -540,6 +825,8 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         false,
                         ctx,
                         mail_cfg.as_ref(),
+                        &lang,
+                        pages.as_ref(),
                     )
                     .await
                 } else {
@@ -555,6 +842,8 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         true,
                         ctx,
                         mail_cfg.as_ref(),
+                        &lang,
+                        pages.as_ref(),
                     )
                     .await
                 };
@@ -1089,6 +1378,9 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct EmailAddRequest {
     pub email: String,
+    /// Active locale, as in [`ReqRequest::lang`] (#6).
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
@@ -1126,6 +1418,8 @@ async fn prepare_add_email_ceremony(
     user_name: &str,
     email: &str,
     mail: Option<&TenantMailConfig>,
+    lang: &str,
+    pages: Option<&DomainPages>,
 ) -> Result<PreparedAddMail, String> {
     let token = tenant
         .jwt_authenticate(
@@ -1139,7 +1433,7 @@ async fn prepare_add_email_ceremony(
         )
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
-    let subject = "Confirm your email";
+    let subject = email_subject(lang, pages, true);
     let mailer = mail
         .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
@@ -1155,8 +1449,13 @@ async fn prepare_add_email_ceremony(
         },
     )
     .map_err(|e| format!("Invalid verify_url in email config: {e}"))?;
+    let brand = resolve_brand(pages);
+    let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
+        "No email template resolvable — check the `template` config and the embedded verify.html",
+    )?;
     let content =
-        render_email(mailer.common(), email, subject, link.as_str()).map_err(|e| e.to_string())?;
+        render_email(mailer.common(), email, &subject, link.as_str(), &template, &brand)
+            .map_err(|e| e.to_string())?;
     Ok(PreparedAddMail {
         token,
         mailer,
@@ -1237,6 +1536,8 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
+    // Override dirs for the resolved domain (email slots, as in `request`).
+    let pages = state.pages_dirs.get(domain.as_str()).map(|r| r.value().clone());
     if let Some(req_request) = extract::<EmailAddRequest>(req, None).await {
         // G-105: the data layer canonicalizes (see `email_create_inner`).
         let email = req_request.email.trim().to_string();
@@ -1262,6 +1563,12 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // File-based mail config, resolved before the tenant guard is
             // taken (an owned clone — no borrow crosses the guard).
             let mail_cfg = state.mail_config(domain.as_str());
+            // #6: request-time language signal, as in `request`.
+            let lang = resolve_lang(
+                req_request.lang.as_deref(),
+                req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+                pages.as_ref(),
+            );
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // An owned address is refused outright — ownership disputes
                 // are never settled by whoever asks (class).
@@ -1275,6 +1582,8 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         &user,
                         &email,
                         mail_cfg.as_ref(),
+                        &lang,
+                        pages.as_ref(),
                     )
                     .await
                     {
@@ -2747,11 +3056,207 @@ base_url = "{base_url}"
                 &cfg,
                 "alice@example.com",
                 "Janux login",
-                "http://localhost/l"
+                "http://localhost/l",
+                "{{ nope }}",
+                &BrandContext::default(),
             )
             .is_err(),
             "a template referencing a missing variable must error, not panic"
         );
+    }
+
+    /// The `--janux-*` scan keeps literal values (kebab → snake_case) and
+    /// skips computed ones — `var()` / `color-mix()` are not consumable by
+    /// an email client — and never touches `--mantine-*`.
+    #[test]
+    fn janux_token_scan_is_literal_only_and_snake_case() {
+        let mut tokens = BTreeMap::new();
+        scan_janux_tokens(
+            ":root {\n  --janux-primary: #be4bdb;\n  --janux-on-primary: #fff;\n  --janux-derived: color-mix(in srgb, red, blue);\n  --janux-ref: var(--janux-primary);\n  --mantine-primary-color-filled: var(--janux-primary);\n}",
+            &mut tokens,
+        );
+        assert_eq!(tokens.get("primary").map(String::as_str), Some("#be4bdb"));
+        assert_eq!(tokens.get("on_primary").map(String::as_str), Some("#fff"));
+        assert!(!tokens.contains_key("derived"), "computed values are skipped");
+        assert!(!tokens.contains_key("ref"), "var() references are skipped");
+        assert!(!tokens.contains_key("mantine_primary_color_filled"));
+    }
+
+    /// Chain resolution order: domain subdir > tenant root > embedded
+    /// fallbacks — the same order [`crate::pages::serve`] walks for pages.
+    #[test]
+    fn read_chain_prefers_domain_then_root_then_embeds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pages = crate::pages::DomainPages {
+            root: dir.path().to_path_buf(),
+            domain: dir.path().join("app.test"),
+        };
+        std::fs::create_dir_all(&pages.domain).expect("mkdir");
+        std::fs::write(pages.root.join("brand.css"), b"root").expect("write");
+        std::fs::write(pages.domain.join("brand.css"), b"domain").expect("write");
+        let embed: Vec<Vec<u8>> = vec![b"embed".to_vec()];
+        assert_eq!(
+            crate::pages::read_chain(Some(&pages), "brand.css", &embed),
+            Some(b"domain".to_vec())
+        );
+        assert_eq!(
+            crate::pages::read_chain(Some(&pages), "missing.css", &embed),
+            Some(b"embed".to_vec())
+        );
+        assert_eq!(
+            crate::pages::read_chain(None, "brand.css", &embed),
+            Some(b"embed".to_vec())
+        );
+    }
+
+    /// The shipped template is tokenized: rendered with the seeded brand
+    /// context it carries the canonical grape colors and the neutral name —
+    /// no unresolved placeholders, no leftover hardcoded indigo.
+    #[test]
+    fn shipped_template_renders_with_seeded_brand() {
+        let cfg = MailCommon {
+            from: "noreply@example.com".into(),
+            template: "verify.html".into(),
+            verify_url: "http://localhost/email/verify".into(),
+        };
+        let html = render_email(
+            &cfg,
+            "alice@example.com",
+            "Janux login",
+            "http://localhost/l?token=t",
+            &read_template_lang("verify.html", "en", None).expect("embedded template"),
+            &BrandContext::seeded(),
+        )
+        .expect("render");
+        assert!(html.contains("#be4bdb"), "primary token rendered");
+        assert!(html.contains("Janux"), "name rendered");
+        assert!(!html.contains("{{"), "no unresolved placeholders left");
+        assert!(!html.contains("#4f46e5"), "hardcoded indigo is gone");
+    }
+
+    /// #6: language variants resolve through the chain BEFORE the base
+    /// name; a base fork beats the embedded base; with nothing on disk the
+    /// embedded last resort renders.
+    #[test]
+    fn read_template_lang_prefers_variant_then_base_then_last_resort() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // base fork at the root tier
+        std::fs::write(root.join("verify.html"), b"BASE-FORK").expect("write");
+        let pages = crate::pages::DomainPages {
+            root: root.to_path_buf(),
+            domain: root.join("nope"),
+        };
+        assert_eq!(
+            read_template_lang("verify.html", "de", Some(&pages)).as_deref(),
+            Some("BASE-FORK"),
+            "no variant anywhere: the base fork wins"
+        );
+        // domain-tier variant beats the base fork
+        std::fs::create_dir_all(root.join("app.test")).expect("mkdir");
+        std::fs::write(root.join("app.test/verify.de.html"), b"VARIANT").expect("write");
+        let pages = crate::pages::DomainPages {
+            root: root.to_path_buf(),
+            domain: root.join("app.test"),
+        };
+        assert_eq!(
+            read_template_lang("verify.html", "de", Some(&pages)).as_deref(),
+            Some("VARIANT")
+        );
+        // en never takes the variant
+        assert_eq!(
+            read_template_lang("verify.html", "en", Some(&pages)).as_deref(),
+            Some("BASE-FORK")
+        );
+        // nothing on disk: the embedded template is the last resort
+        let html = read_template_lang("verify.html", "de", None).expect("embedded");
+        assert!(html.contains("Verify &amp; Sign In"), "embedded template");
+    }
+
+    /// #6: resolve_lang validates against the locale index (file presence):
+    /// explicit beats Accept-Language, subtags match the canonical file tag,
+    /// unknown tags fall through, nothing available means `en`.
+    #[test]
+    fn resolve_lang_validates_against_availability() {
+        // embedded-only tree: en.json is the only locale
+        assert_eq!(resolve_lang(Some("de"), None, None), "en");
+        assert_eq!(resolve_lang(None, Some("de-DE,de;q=0.9"), None), "en");
+        assert_eq!(resolve_lang(Some("EN"), None, None), "en");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("i18n")).expect("mkdir");
+        std::fs::write(dir.path().join("i18n/de.json"), b"{}").expect("write");
+        let pages = crate::pages::DomainPages {
+            root: dir.path().to_path_buf(),
+            domain: dir.path().join("nope"),
+        };
+        // de-DE matches the de FILE tag canonically
+        assert_eq!(resolve_lang(Some("de-DE"), None, Some(&pages)), "de");
+        assert_eq!(
+            resolve_lang(None, Some("de-DE,de;q=0.9"), Some(&pages)),
+            "de"
+        );
+        // unknown explicit falls through to the next candidate
+        assert_eq!(resolve_lang(Some("fr"), Some("de"), Some(&pages)), "de");
+        assert_eq!(resolve_lang(Some("fr"), None, Some(&pages)), "en");
+    }
+
+    /// #6: subjects are flat strings from the locale files — the lang file
+    /// wins, untranslated keys fall back to en.json's seed.
+    #[test]
+    fn email_subject_reads_locale_files() {
+        assert_eq!(email_subject("en", None, false), "Janux login");
+        assert_eq!(email_subject("en", None, true), "Confirm your email");
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("i18n")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("i18n/de.json"),
+            br#"{"email.subjectLogin": "Janux-Anmeldung"}"#,
+        )
+        .expect("write");
+        let pages = crate::pages::DomainPages {
+            root: dir.path().to_path_buf(),
+            domain: dir.path().join("nope"),
+        };
+        assert_eq!(email_subject("de", Some(&pages), false), "Janux-Anmeldung");
+        // key absent from de.json → en.json seed
+        assert_eq!(email_subject("de", Some(&pages), true), "Confirm your email");
+    }
+
+    /// #7: a Tera SYNTAX error fails validation (boot, fail-closed); the
+    /// shipped template parses clean. (`{{ nope }}` is a valid expression
+    /// that only fails at RENDER — a missing variable stays a send-time
+    /// error, which is the existing render path's job.)
+    #[test]
+    fn validate_template_fails_on_syntax_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let broken = dir.path().join("broken.html");
+        std::fs::write(&broken, b"{% endif %}").expect("write");
+        assert!(validate_template(&broken.to_string_lossy(), None).is_err());
+        assert!(validate_template("verify.html", None).is_ok());
+    }
+
+    /// The shipped brand files seed the context even with no `pages_dir`:
+    /// tokens scanned from the embedded `brand.css` (the font seed is
+    /// overridden to the Inter stack), name from the embedded `brand.json`.
+    #[test]
+    fn resolve_brand_seeds_and_overrides_from_shipped_defaults() {
+        let brand = resolve_brand(None);
+        assert_eq!(
+            brand.tokens.get("primary").map(String::as_str),
+            Some("#be4bdb")
+        );
+        assert_eq!(
+            brand.tokens.get("on_primary").map(String::as_str),
+            Some("#ffffff")
+        );
+        assert!(
+            brand.tokens.get("font").is_some_and(|f| f.starts_with("'Inter'")),
+            "shipped brand.css overrides the font seed: {:?}",
+            brand.tokens.get("font")
+        );
+        assert_eq!(brand.name.as_deref(), Some("Janux"));
+        assert!(brand.logo.is_none(), "the default manifest declares no logo");
     }
     // ── M3: email verification provenance ──────────────────────────────────
 

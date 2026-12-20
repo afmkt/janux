@@ -14,6 +14,7 @@ import {
 } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import '@mantine/core/styles.css'
+import { BrandName } from '../shared/Brand'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession, hasSession, markSession } from '../shared/session'
 import { fetchDiscovery } from '../login/api'
@@ -391,9 +392,7 @@ function Console() {
             </Button>
           )}
           <Avatar src="/favicon.svg" size={30} radius="md" />
-          <Text fw={700} size="lg" lh={1}>
-            Janux
-          </Text>
+          <BrandName />
           <Badge variant="subtle" color="gray">
             console
           </Badge>
