@@ -59,11 +59,12 @@ pub fn version() -> &'static str {
 }
 
 /// Dump every embedded asset into `dir` (created if missing) and stamp it
-/// with [`VERSION_MARKER`]. Returns the number of assets written. BOTH embeds
-/// are pulled: the frontend (`frontend/dist` — HTML entries, hashed bundles,
-/// the shipped `brand.css`/`brand.json` defaults) AND the email templates
-/// (`template/email/`) — the dump is the operator's starting point for every
-/// override slot, templates included.
+/// with [`VERSION_MARKER`]. Returns the number of assets written. ONE embed
+/// carries everything the dump starts from: the frontend dist (`frontend/dist`
+/// — HTML entries, hashed bundles, the shipped `brand.css`/`brand.json`
+/// defaults) AND the email template (`verify.html`, copied verbatim from
+/// `frontend/public/` at build time) — the dump is the operator's starting
+/// point for every override slot, templates included.
 ///
 /// Existing files are overwritten — the dump is a scaffold refresh, and
 /// operator edits live in version control or a copied dir, not in place.
@@ -75,11 +76,6 @@ pub fn dump_frontend(dir: &Path) -> Result<usize> {
             continue;
         }
         if let Some(file) = Assets::get(name.as_ref()) {
-            count += write_embedded(dir, name.as_ref(), &file.data)?;
-        }
-    }
-    for name in crate::email::Template::iter() {
-        if let Some(file) = crate::email::Template::get(name.as_ref()) {
             count += write_embedded(dir, name.as_ref(), &file.data)?;
         }
     }
@@ -229,10 +225,10 @@ async fn serve_disk(req: &Request, res: &mut Response, rel: &str, root: &Path) -
 
 /// Read `rel` through the override chain: domain subdir, tenant root, then
 /// the caller-supplied embedded fallbacks in order (each already resolved —
-/// [`Assets::get`] / `email::Template::get` return `Option`). Disk reads are
-/// per-request, the same hot-reload semantics as [`serve`]. Used by the email
-/// slots (template, brand files), whose embedded fallbacks live in a
-/// different embed than the frontend.
+/// [`Assets::get`] returns `Option`). Disk reads are per-request, the same
+/// hot-reload semantics as [`serve`]. Used by the email slots (template,
+/// brand files) alongside the pages: everything resolves through the ONE
+/// frontend embed.
 pub fn read_chain(pages: Option<&DomainPages>, rel: &str, embeds: &[Vec<u8>]) -> Option<Vec<u8>> {
     if let Some(p) = pages {
         for root in [&p.domain, &p.root] {
@@ -533,8 +529,9 @@ mod tests {
         // brand.css/brand.json are the operator's starting point for theming.
         assert!(target.join("brand.css").is_file());
         assert!(target.join("brand.json").is_file());
-        // Both embeds ride the dump: the email template lands beside the
-        // frontend files (the operator's starting point for the email slot).
+        // The email template rides the SAME embed (it ships in the frontend
+        // dist via frontend/public/): it lands beside the frontend files as
+        // the operator's starting point for the email slot.
         assert!(target.join("verify.html").is_file());
         // Re-dump over an existing scaffold is a refresh, not an error.
         dump_frontend(&target).expect("re-dump");

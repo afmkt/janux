@@ -226,7 +226,7 @@ jobs:
           [seed.resend]
           from = "noreply@localhost"
           resend_key = "smoke-key"
-          template = "./template/email/verify.html"
+          template = "verify.html"
           verify_url = "http://localhost/login"
           base_url = "http://127.0.0.1:1"
 

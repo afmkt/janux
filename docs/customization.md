@@ -12,7 +12,9 @@ for the settled scope — phases 1–7 landed (overnight + morning session):
    link hook in all five HTML entries moved LAST in `<head>` by the
    `brand-css-last` Vite plugin (functionally required: the Mantine core
    bundle defines conflicting blue defaults, last-wins is what makes the
-   mapping hold); `dump-frontend` pulls both embeds.
+   mapping hold); `dump-frontend` pulls the embedded dist — email templates
+   merged into it (`frontend/public/verify.html` rides the build like
+   `brand.css`), so ONE embed feeds the whole scaffold.
 3. Shell chrome — `BrandMount`/`BrandName` (collapse-when-empty, manifest-
    driven) across all five SPAs; the admin "Janux" hardcode is gone.
 4. Token consolidation — the `--mantine-primary-color-*` mappings are now
@@ -264,7 +266,7 @@ server machinery changes):
 | Default theme slot | `dist/brand.css` | the **complete real default theme** (grape): `--janux-*` tokens with literal defaults + the `--mantine-*` mappings, with documentation comments — the operator-facing contract document. Emitted unminified (verbatim `public/` copy or a comment-preserving build step), replacing today's `providers.tsx` import. There is no separate `theme.css` artifact |
 | Default brand manifest | `dist/brand.json` | neutral identity: `{ "name": "Janux" }` (no `logo` key) — the shell always renders from an always-resolving manifest; operator forks add `logo` |
 | Default locale + key list | `dist/i18n/en.json` | every extracted key — the embedded English default is a file, not in-code strings; discoverable, overridable, diffable. The dropdown lists exactly the locale files that exist (Open issue #9 resolved) |
-| Tokenized email template | `template/email/verify.html` (second embed) | becomes the dumpable reference implementation |
+| Tokenized email template | `dist/verify.html` (verbatim `frontend/public/verify.html` copy) | rides the frontend build — ONE embed serves pages and the email template; becomes the dumpable reference implementation |
 
 HTML head cascade order (explicit, in the source entries):
 
@@ -297,10 +299,12 @@ copy:
    is primary because it is version-matched: *docs drift; dumps don't.*
 
 The operator's `brand.css` starts as a complete fork of the shipped default
-theme — they edit inside it, mappings and all. Two gaps to close at
-implementation: the dump must pull from **both embeds** (frontend `dist` and
-`template/email` — today `dump_frontend` covers only the former), and the
-dumped files must keep their documentation comments (the emission is
+theme — they edit inside it, mappings and all. The "pull from both embeds" gap
+is resolved by MERGER (rev 8): the email template moved into the frontend
+(`frontend/public/verify.html`, copied verbatim into `dist/` like `brand.css`),
+so the ONE `Assets` embed carries every slot and `dump_frontend` covers all of
+them in one pass — pages and email share one loading path. The remaining gap:
+the dumped files must keep their documentation comments (the emission is
 unminified by design).
 
 **Sync — one file, replacement semantics, fork + diff (rev 5).** Slot files are
@@ -707,9 +711,11 @@ Numbered for reference; each lists what must be decided and any dependencies.
    path's job.
 8. ~~**`dump-frontend` evolution.**~~ **Resolved in discussion — see
    [Bootstrap and sync](#bootstrap-and-sync) and [Build contract](#build-contract).**
-   The dump bootstraps the operator scaffold from the bundled stable defaults
-   and must pull from **both embeds** (frontend `dist` + `template/email`;
-   today `dump_frontend` covers only the former, `src/pages.rs:63-84`).
+   The dump bootstraps the operator scaffold from the bundled stable defaults;
+   the "pull from both embeds" requirement is resolved by MERGER (rev 8): the
+   email template merged into the frontend build (`frontend/public/verify.html`
+   → `dist/verify.html`), the second `template/email` embed is gone, and ONE
+   embed feeds both the pages and the template slot.
    Residual minor decision: command shape — extend `dump-frontend` (stable
    contract files now flow through it naturally; the operator prunes) vs a
    sibling `dump-slots` emitting only the contract files. **[leaning]**:

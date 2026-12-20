@@ -12,13 +12,11 @@ use crate::tenant::TenantRecord;
 use crate::utils::extract;
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
-use rust_embed::RustEmbed;
 use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::LazyLock;
 use tera::Tera;
 use toasty::*;
@@ -312,14 +310,6 @@ struct EmailResponse {
     jwt: Option<String>,
 }
 
-/// The embedded email templates (`template/email/`). A SECOND embed, separate
-/// from the frontend `Assets` in [`crate::pages`] — `dump_frontend` pulls from
-/// both, so the operator scaffold includes the reference `verify.html` next
-/// to the frontend files.
-#[derive(RustEmbed)]
-#[folder = "./template/email/"]
-pub struct Template;
-
 /// The brand context for one send: `--janux-*` literal tokens scanned from
 /// the domain-resolved `brand.css` (the generic scan that keeps pages and
 /// email on ONE knob — docs/customization.md, Brand model) plus identity
@@ -380,7 +370,9 @@ fn scan_janux_tokens(css: &str, into: &mut BTreeMap<String, String>) {
 }
 
 /// Bundled-default fallbacks for a chain read: the frontend embed serves the
-/// shipped slot defaults (`brand.css`, `brand.json`).
+/// shipped slot defaults (`brand.css`, `brand.json`, `i18n/*.json`) AND the
+/// shipped email template (`verify.html`) — one embed for every slot, the
+/// frontend dist copied verbatim from `frontend/public/` at build time.
 fn embedded_slots(rel: &str) -> Vec<Vec<u8>> {
     Assets::get(rel)
         .map(|f| vec![f.data.into_owned()])
@@ -408,32 +400,23 @@ fn resolve_brand(pages: Option<&DomainPages>) -> BrandContext {
     ctx
 }
 
-/// Embedded fallbacks for one template name.
-fn embedded_template_slots(rel: &str) -> Vec<Vec<u8>> {
-    Template::get(rel)
-        .map(|f| vec![f.data.into_owned()])
-        .unwrap_or_default()
-}
-
-/// Resolve the email template for `lang`: the legacy disk-first read
-/// (cwd-relative or absolute `template` path), then — per name, through the
-/// override chain (domain subdir, tenant root) and the embedded template —
-/// the language VARIANT (`verify.de.html` from a `verify.html` base), the
-/// base name, and finally the embedded `verify.html` as the last-resort
-/// default. Language variants are whole-template forks: email copy is
-/// markup-bound ("…expire in `<strong>15 minutes</strong>`…"), so unlike UI
-/// strings it is not extracted into flat locale keys (docs/customization.md,
-/// #6). (The old code jumped from a disk miss straight to a hardcoded
-/// `verify.html`, silently ignoring a template that existed only in the
-/// chain or under its configured name.)
+/// Resolve the email template for `lang`: the configured `template` name
+/// goes through the SAME chain as every other slot — domain subdir, tenant
+/// root, embedded — per candidate name: the language VARIANT
+/// (`verify.de.html` from a `verify.html` base), the base name, and finally
+/// the embedded `verify.html` as the last-resort default. Language variants
+/// are whole-template forks: email copy is markup-bound
+/// ("…expire in `<strong>15 minutes</strong>`…"), so unlike UI strings it is
+/// not extracted into flat locale keys (docs/customization.md, #6). The old
+/// disk-first read (cwd-relative or absolute path, ahead of the chain) is
+/// gone: one loading path for pages and templates, and a configured name is
+/// now either an override-tree file or the embedded default — never an
+/// arbitrary disk location.
 fn read_template_lang(
     base: &str,
     lang: &str,
     pages: Option<&DomainPages>,
 ) -> Option<String> {
-    if let Ok(content) = fs::read_to_string(base) {
-        return Some(content);
-    }
     let stem = base.strip_suffix(".html").unwrap_or(base);
     let mut names: Vec<String> = Vec::new();
     if lang != "en" {
@@ -444,7 +427,7 @@ fn read_template_lang(
         names.push("verify.html".to_string());
     }
     for name in &names {
-        if let Some(data) = crate::pages::read_chain(pages, name, &embedded_template_slots(name))
+        if let Some(data) = crate::pages::read_chain(pages, name, &embedded_slots(name))
             && let Ok(content) = String::from_utf8(data)
         {
             return Some(content);
@@ -3226,13 +3209,20 @@ base_url = "{base_url}"
     /// #7: a Tera SYNTAX error fails validation (boot, fail-closed); the
     /// shipped template parses clean. (`{{ nope }}` is a valid expression
     /// that only fails at RENDER — a missing variable stays a send-time
-    /// error, which is the existing render path's job.)
+    /// error, which is the existing render path's job.) The broken template
+    /// arrives through the override chain — the one loading path templates
+    /// have (the old cwd/absolute disk-first read is gone, and an
+    /// unresolvable name falls through to the embedded last resort rather
+    /// than erroring).
     #[test]
     fn validate_template_fails_on_syntax_error() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let broken = dir.path().join("broken.html");
-        std::fs::write(&broken, b"{% endif %}").expect("write");
-        assert!(validate_template(&broken.to_string_lossy(), None).is_err());
+        std::fs::write(dir.path().join("verify.html"), b"{% endif %}").expect("write");
+        let pages = crate::pages::DomainPages {
+            root: dir.path().to_path_buf(),
+            domain: dir.path().join("nope"),
+        };
+        assert!(validate_template("verify.html", Some(&pages)).is_err());
         assert!(validate_template("verify.html", None).is_ok());
     }
 

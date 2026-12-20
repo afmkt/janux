@@ -22,7 +22,7 @@
 
 # ── 1. Dependency-only build (shared layer cache) ──────────────────
 # Dummy targets + empty rust-embed folders: rust-embed (v8) checks folder
-# existence at compile time, so frontend/dist and template/email must exist.
+# existence at compile time, so frontend/dist must exist.
 FROM rust:bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS deps
 WORKDIR /build
 
@@ -36,7 +36,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src/bin frontend/dist template/email \
+RUN mkdir -p src/bin frontend/dist \
     && echo 'fn main() {}' > src/main.rs \
     && echo 'fn main() {}' > src/bin/openapi.rs \
     && touch src/lib.rs \
@@ -48,7 +48,6 @@ RUN mkdir -p src/bin frontend/dist template/email \
 FROM deps AS spec
 COPY build.rs ./
 COPY src/ ./src/
-COPY template/ ./template/
 RUN cargo run --release --bin openapi > frontend/openapi.json
 
 # ── 3. Frontend: fresh spec + generated client -> dist ─────────────
@@ -67,7 +66,6 @@ RUN npm run openapi \
 FROM deps AS builder
 COPY build.rs ./
 COPY src/ ./src/
-COPY template/ ./template/
 COPY --from=frontend /build/frontend/dist ./frontend/dist
 # `touch` forces main.rs (and thus the rust-embed of dist) to recompile against
 # the real dist copied above.

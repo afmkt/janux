@@ -44,7 +44,7 @@ users = [
 [seed.resend]
 from = "noreply@{domain}"
 resend_key = "conformance-test-key"
-template = "./template/email/verify.html"
+template = "verify.html"
 verify_url = "http://{domain}/api/v1/auth/email/verify"
 base_url = "http://127.0.0.1:{resend_port}"
 
