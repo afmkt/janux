@@ -1394,6 +1394,7 @@ struct PreparedAddMail {
     content: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_add_email_ceremony(
     tenant: &mut RefMut<'_, String, Tenant>,
     issuer: &str,
