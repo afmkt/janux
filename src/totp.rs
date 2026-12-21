@@ -113,6 +113,8 @@ impl Tenant {
     /// primary key so pages are stable and disjoint. The `limit + 1` probe
     /// row (see [`crate::utils::Page`]) is fetched and folded into
     /// `next_offset` internally.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totps_page(
         &mut self,
         user: Option<&str>,
@@ -120,7 +122,7 @@ impl Tenant {
         limit: usize,
         offset: usize,
     ) -> Result<Page<Totp>> {
-        // Legacy name-based entry: resolve, then page by id. Session-scoped
+        // Test fixture: resolve by external join key, then page by id. Session-scoped
         // handlers hold the session's UUID and call the `_for_user` core.
         match user {
             Some(name) => {
@@ -179,8 +181,10 @@ impl Tenant {
         Ok(Page::from_rows(rows, limit, offset))
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totp_of(&mut self, user: &str, domain: &str, name: Option<&str>) -> Result<Totp> {
-        // Legacy name-based entry: resolve, then look up by id. Credential-first
+        // Test fixture: resolve by external join key, then look up by id. Credential-first
         // callers (the verify ceremony resolves the claimed subject through the
         // chain, D8) hold the user already and call the `_for_user` core.
         let user_id = self.user(user).await?.id;
@@ -251,12 +255,7 @@ impl Tenant {
         // a second tenant's pass would then double-encrypt the already-rekeyed
         // rows (decrypting the new ciphertext with the old key fails, so it
         // would be mistaken for legacy plaintext and encrypted again).
-        let domain_ids: Vec<String> = self
-            .all_domains()
-            .await
-            .into_iter()
-            .map(|d| d.id)
-            .collect();
+        let domain_ids: Vec<String> = self.all_domains().await.into_iter().map(|d| d.id).collect();
         let mut rows: Vec<Totp> = Vec::new();
         if !domain_ids.is_empty() {
             rows = Totp::filter(toasty::stmt::Expr::in_list(
@@ -311,6 +310,8 @@ impl Tenant {
             totp.secret = encrypted;
         }
     }
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn new_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<Totp> {
         let secret = Secret::generate_secret().to_string();
         self.add_totp(user, name, domain, secret.as_str()).await
@@ -328,6 +329,8 @@ impl Tenant {
             .await
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn add_totp(
         &mut self,
         user: &str,
@@ -335,7 +338,7 @@ impl Tenant {
         domain: &str,
         secret: &str,
     ) -> Result<Totp> {
-        // Legacy name-based entry: resolve, then attach by id.
+        // Test fixture: resolve by external join key, then attach by id.
         let user = self.user(user).await?;
         self.add_totp_for_user(user.id, name, domain, secret).await
     }
@@ -366,6 +369,8 @@ impl Tenant {
 
     /// record the accepted time step. From then on, codes from this
     /// step or an earlier one are refused — TOTP codes are one-shot.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totp_mark_used(
         &mut self,
         user: &str,
@@ -373,7 +378,7 @@ impl Tenant {
         domain: &str,
         step: jiff::Timestamp,
     ) -> Result<()> {
-        // Legacy name-based entry: resolve, then update by id.
+        // Test fixture: resolve by external join key, then update by id.
         let user = self.user(user).await?;
         self.totp_mark_used_for_user(user.id, name, domain, step)
             .await
@@ -400,8 +405,10 @@ impl Tenant {
         .map_err(Into::into)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn delete_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<()> {
-        // Legacy name-based entry: resolve, then delete by id.
+        // Test fixture: resolve by external join key, then delete by id.
         let user = self.user(user).await?;
         self.delete_totp_for_user(user.id, name, domain).await
     }
@@ -426,8 +433,10 @@ impl Tenant {
         .map_err(Into::into)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn active_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<Totp> {
-        // Legacy name-based entry: resolve, then activate by id.
+        // Test fixture: resolve by external join key, then activate by id.
         let user = self.user(user).await?;
         self.active_totp_for_user(user.id, name, domain).await
     }
@@ -689,7 +698,11 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         crate::audit::record_target_detail(
             res,
             "auth",
-            if label.is_empty() { "totp-onboard" } else { &label },
+            if label.is_empty() {
+                "totp-onboard"
+            } else {
+                &label
+            },
             "factor=totp",
         );
         if let Some(_tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
@@ -963,11 +976,7 @@ async fn verify_totp(
                     && (totp.active
                         || (verify_reqest.token.is_some()
                             && tenant
-                                .active_totp_for_user(
-                                    resolved.id,
-                                    &totp.name,
-                                    &totp.domain_id
-                                )
+                                .active_totp_for_user(resolved.id, &totp.name, &totp.domain_id)
                                 .await
                                 .is_ok()))
                 {
@@ -999,7 +1008,10 @@ async fn verify_totp(
                             &issuer,
                             domain,
                             resolved.id,
-                            crate::utils::clamped_token_lifetime_minutes(verify_reqest.lifetime, 15),
+                            crate::utils::clamped_token_lifetime_minutes(
+                                verify_reqest.lifetime,
+                                15,
+                            ),
                         )
                         .await
                     {
@@ -1133,7 +1145,9 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
                 Ok(id) => tenant.user_by_id(id).await.ok(),
                 Err(_) => None,
             },
-            (_, Some(n)) => tenant.user(n).await.ok(),
+            // Credential-first: an explicit target is an IDENTIFIER
+            // (`resolve_admin`) — UUID, email, mobile, or external id.
+            (_, Some(n)) => tenant.resolve_admin(n).await.ok(),
             _ => None,
         };
         if let Some(target) = target {
@@ -1172,7 +1186,9 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct RemoveTotpRequest {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub name: String,
+    /// The TOTP ENTRY name to remove.
     pub totp: String,
 }
 
@@ -1214,14 +1230,23 @@ pub async fn remove_totp(req: &mut Request, depot: &mut Depot, res: &mut Respons
             &format!("totp:{}", req_request.totp),
             &format!("user={},flow=remove", req_request.name),
         );
-        if let Ok(target) = tenant.user(&req_request.name).await
-            && let Err(e) = tenant.require_above_user(&caller, target.id).await
-        {
+        // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
+        // external id — `resolve_admin`); removal acts BY ID.
+        let target = match tenant.resolve_admin(&req_request.name).await {
+            Ok(t) => t,
+            Err(_) => {
+                let err = ApiProblem::validation_error("Failure");
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(err));
+                return;
+            }
+        };
+        if let Err(e) = tenant.require_above_user(&caller, target.id).await {
             crate::utils::render_admin_error(res, e);
             return;
         }
         if tenant
-            .delete_totp(&req_request.name, &req_request.totp, &domain)
+            .delete_totp_for_user(target.id, &req_request.totp, &domain)
             .await
             .is_ok()
         {
@@ -1406,11 +1431,20 @@ mod tests {
             // The verify-failure gate is process-wide and keyed by the
             // RESOLVED account id (D8) — clear alice's key so each env starts
             // independent of the wrong-code tests that record against it.
-            crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, &alice.id.to_string())).await;
+            crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(
+                DOMAIN,
+                &alice.id.to_string(),
+            ))
+            .await;
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -1432,7 +1466,9 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = alice_subject(state).await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -1492,7 +1528,9 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = alice_subject(state).await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -1730,7 +1768,8 @@ mod tests {
 
         // START: mint the TOTP secret, cached one-shot. The account does
         // not exist yet — nothing is provisioned or refused here.
-        let (status, body) = post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
+        let (status, body) =
+            post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
         assert_eq!(status, StatusCode::OK);
         let token = body["data"]["token"].as_str().expect("token").to_string();
 
@@ -1771,14 +1810,13 @@ mod tests {
                 .expect("payload b64"),
         )
         .expect("claims json");
-        let sub = uuid::Uuid::parse_str(claims["sub"].as_str().expect("sub"))
-            .expect("sub uuid");
+        let sub = uuid::Uuid::parse_str(claims["sub"].as_str().expect("sub")).expect("sub uuid");
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         let user = tenant.user_by_id(sub).await.expect("user");
         assert!(
-            user.name.is_none(),
-            "the onboarded account is nameless — the wire name was decorative"
+            user.external_id.is_none(),
+            "the onboarded account carries no external id — the wire name was decorative"
         );
         assert!(
             tenant
@@ -1807,8 +1845,7 @@ mod tests {
         // Activate a TOTP through the normal enroll ceremony (enroll alone
         // leaves the record inactive until a code proves possession).
         let service = totp_service(state.clone());
-        let (status, body) =
-            post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
+        let (status, body) = post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
         assert_eq!(status, StatusCode::OK);
         let token = body["data"]["token"].as_str().expect("token").to_string();
         let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
@@ -1824,10 +1861,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "the enroll ceremony activates");
 
-        for subject in [
-            "alice@example.com".to_string(),
-            alice_subject(&state).await,
-        ] {
+        for subject in ["alice@example.com".to_string(), alice_subject(&state).await] {
             // Rewind last_used so the current code is fresh again (the
             // consumed-step guard is per time step; each sign-in consumes it).
             {
@@ -2158,8 +2192,7 @@ mod tests {
             post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
         let token = body["data"]["token"].as_str().expect("token").to_string();
         let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
-        let body =
-            serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token });
+        let body = serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token });
 
         let (status, _) = post_verify(&service, &body).await;
         assert_eq!(status, StatusCode::OK);

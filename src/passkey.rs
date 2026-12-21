@@ -67,6 +67,8 @@ impl Tenant {
     /// Legacy name-based entry: resolve, then attach by id. Credential-first
     /// callers hold the user already (a fresh nameless signup or a session's
     /// own user) and call [`passkey_create_for_user`] directly.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn passkey_create(
         &mut self,
         user: &str,
@@ -74,6 +76,7 @@ impl Tenant {
         credential: Vec<u8>,
         public_key_str: String,
     ) -> Result<Passkey> {
+        // Test fixture: resolve by external join key, then create by id.
         let user = self.user(user).await?;
         self.passkey_create_for_user(user.id, domain, credential, public_key_str)
             .await
@@ -102,6 +105,8 @@ impl Tenant {
         .await
         .map_err(Into::into)
     }
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn active_passkey(
         &mut self,
         user: Option<&str>,
@@ -112,7 +117,11 @@ impl Tenant {
             Err(e) => Err(e),
         }
     }
-    /// Get all passkeys for a user (optionally scoped to realm).
+    /// Test fixture: list passkeys by external join key (optionally scoped
+    /// to realm). Production callers hold the user and use the id-keyed
+    /// cores — credential-first (D1).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn passkey(
         &mut self,
         user: Option<&str>,
@@ -162,9 +171,11 @@ impl Tenant {
             .map_err(Into::into)
     }
 
-    /// Deactivate all passkeys for a user in a realm.
+    /// Test fixture: deactivate by external join key. Production callers
+    /// hold the user and call [`deactivate_passkeys_for_user_id`](Self::deactivate_passkeys_for_user_id).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn deactivate_passkeys(&mut self, user: &str, domain: &str) -> Result<()> {
-        // Legacy name-based entry: resolve, then act by id.
         let user = self.user(user).await?;
         self.deactivate_passkeys_for_user_id(user.id, domain).await
     }
@@ -378,8 +389,10 @@ async fn finish_passkey_login(
         token,
     };
 
-    if let Some(PasskeyCacheRequestValue { state, uid: challenge_uid }) =
-        LOGIN_CACHE.get_one_shot(&key).await
+    if let Some(PasskeyCacheRequestValue {
+        state,
+        uid: challenge_uid,
+    }) = LOGIN_CACHE.get_one_shot(&key).await
     {
         if challenge_uid != uid {
             return Err(anyhow::anyhow!(
@@ -442,13 +455,7 @@ async fn render_passkey_auth_success(
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct PasskeyRequest(String);
 
-async fn login(
-    domain: &str,
-    origin: &str,
-    uid: &str,
-    creds: &[pk::Passkey],
-    res: &mut Response,
-) {
+async fn login(domain: &str, origin: &str, uid: &str, creds: &[pk::Passkey], res: &mut Response) {
     match start_passkey_login(creds, domain, origin, uid).await {
         Ok((challenge_opts, token)) => {
             res.status_code(StatusCode::OK);
@@ -524,49 +531,46 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // Collect the stored credentials and the target user's id,
             // and release the tenant borrow before touching the depot again
             // (session validation below).
-            let (user_id, active_creds, all_creds) =
-                match state.storage.tenant_by_domain(&domain) {
-                    Some(mut tenant) => {
-                        // The subject is an IDENTIFIER (D8-consistent): any
-                        // credential the account holds — email, mobile, or
-                        // the UUID — resolves through the chain. (Phase 9
-                        // removes the subject entirely: discoverable
-                        // ceremonies need no identifier at all.)
-                        let user_id = tenant
-                            .resolve(&passkey_req.0)
+            let (user_id, active_creds, all_creds) = match state.storage.tenant_by_domain(&domain) {
+                Some(mut tenant) => {
+                    // The subject is an IDENTIFIER (D8-consistent): any
+                    // credential the account holds — email, mobile, or
+                    // the UUID — resolves through the chain. (Phase 9
+                    // removes the subject entirely: discoverable
+                    // ceremonies need no identifier at all.)
+                    let user_id = tenant.resolve(&passkey_req.0).await.ok().map(|u| u.id);
+                    // The realm's stored rows: the ACTIVE ones scope the
+                    // login challenge, ALL of them exclude re-registration
+                    // (deactivated credentials still live in
+                    // authenticators, so they must not be re-registered).
+                    let realm_rows: Vec<Passkey> = match user_id {
+                        Some(uid) => tenant
+                            .passkeys_for_user_id(uid)
                             .await
-                            .ok()
-                            .map(|u| u.id);
-                        // The realm's stored rows: the ACTIVE ones scope the
-                        // login challenge, ALL of them exclude re-registration
-                        // (deactivated credentials still live in
-                        // authenticators, so they must not be re-registered).
-                        let realm_rows: Vec<Passkey> = match user_id {
-                            Some(uid) => tenant
-                                .passkeys_for_user_id(uid)
-                                .await
-                                .unwrap_or_default()
-                                .into_iter()
-                                .filter(|p| p.domain_id == domain)
-                                .collect(),
-                            None => Vec::new(),
-                        };
-                        let active_creds: Vec<pk::Passkey> = realm_rows
-                            .iter()
-                            .filter(|p| p.active)
-                            .filter_map(|s| s.get_passkey().ok())
-                            .collect();
-                        let all_creds: Vec<pk::Passkey> = realm_rows
-                            .iter()
-                            .filter_map(|s| s.get_passkey().ok())
-                            .collect();
-                        (user_id, active_creds, all_creds)
-                    }
-                    None => (None, Vec::new(), Vec::new()),
-                };
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|p| p.domain_id == domain)
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    let active_creds: Vec<pk::Passkey> = realm_rows
+                        .iter()
+                        .filter(|p| p.active)
+                        .filter_map(|s| s.get_passkey().ok())
+                        .collect();
+                    let all_creds: Vec<pk::Passkey> = realm_rows
+                        .iter()
+                        .filter_map(|s| s.get_passkey().ok())
+                        .collect();
+                    (user_id, active_creds, all_creds)
+                }
+                None => (None, Vec::new(), Vec::new()),
+            };
 
             if !active_creds.is_empty() {
-                let uid = user_id.expect("active credentials imply a user").to_string();
+                let uid = user_id
+                    .expect("active credentials imply a user")
+                    .to_string();
                 return login(&domain, &origin, &uid, &active_creds, res).await;
             }
             if user_id.is_none() {
@@ -847,6 +851,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemovePasskeyRequest {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub name: String,
 }
 
@@ -887,7 +892,9 @@ pub async fn deactivate(req: &mut Request, depot: &mut Depot, res: &mut Response
             "passkey",
             &format!("user={},flow=admin-remove-all", body.name),
         );
-        let target = match tenant.user(&body.name).await {
+        // Credential-first: `name` is an IDENTIFIER (`resolve_admin`);
+        // deactivation acts BY ID.
+        let target = match tenant.resolve_admin(&body.name).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -899,7 +906,10 @@ pub async fn deactivate(req: &mut Request, depot: &mut Depot, res: &mut Response
             crate::utils::render_admin_error(res, e);
             return;
         }
-        match tenant.deactivate_passkeys(&body.name, &domain).await {
+        match tenant
+            .deactivate_passkeys_for_user_id(target.id, &domain)
+            .await
+        {
             Ok(_) => {
                 res.status_code(StatusCode::OK);
                 res.render(Json(ApiResponse::ok(())));
@@ -967,7 +977,10 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         &format!("user={uid},flow=remove-all"),
     );
     if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && tenant.deactivate_passkeys_for_user_id(user, &domain).await.is_ok()
+        && tenant
+            .deactivate_passkeys_for_user_id(user, &domain)
+            .await
+            .is_ok()
     {
         res.status_code(StatusCode::OK);
         res.render(Json(ApiResponse::ok(String::new())));
@@ -1053,9 +1066,14 @@ mod tests {
                 .await
                 .expect("bob email");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -1144,8 +1162,12 @@ mod tests {
         // Positive control: a freshly authenticated session gets the
         // registration challenge.
         let fresh = alice_token(&state).await;
-        let (status, _body) =
-            post_request(&service, &serde_json::json!("alice@example.com"), Some(&fresh)).await;
+        let (status, _body) = post_request(
+            &service,
+            &serde_json::json!("alice@example.com"),
+            Some(&fresh),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "a fresh session may register");
     }
 
@@ -1339,7 +1361,8 @@ mod tests {
         // "alice" is the fixture user — registering for her without a session
         // is refused (attaching a credential to an existing user is
         // session-gated).
-        let (status, _body) = post_request(&service, &serde_json::json!("alice@example.com"), None).await;
+        let (status, _body) =
+            post_request(&service, &serde_json::json!("alice@example.com"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         // A brand-new user gets the WebAuthn sign-up challenge with no
         // session — the same `request` an existing user calls, decided by
@@ -1394,8 +1417,7 @@ mod tests {
 
         // The account exists, is NAMELESS, and holds exactly the credential.
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        let user = tenant.user_by_id(sub).await.expect("user");
-        assert!(user.name.is_none(), "the signup account is nameless");
+        tenant.user_by_id(sub).await.expect("user");
         let creds = tenant.passkeys_for_user_id(sub).await.expect("passkeys");
         assert_eq!(creds.len(), 1);
         // The derived label for a credential-less (nameless, no email/mobile)
@@ -1411,7 +1433,8 @@ mod tests {
         let (state, _tmp) = passkey_test_env().await;
         let service = passkey_service(state.clone());
 
-        let (status, _body) = post_request(&service, &serde_json::json!("alice@example.com"), None).await;
+        let (status, _body) =
+            post_request(&service, &serde_json::json!("alice@example.com"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1422,7 +1445,12 @@ mod tests {
         let token = alice_token(&state).await;
 
         // Alice's session cannot start a registration for bob.
-        let (status, _body) = post_request(&service, &serde_json::json!("bob@example.com"), Some(&token)).await;
+        let (status, _body) = post_request(
+            &service,
+            &serde_json::json!("bob@example.com"),
+            Some(&token),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1432,8 +1460,12 @@ mod tests {
         let service = passkey_service(state.clone());
         let token = alice_token(&state).await;
 
-        let (status, body) =
-            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
+        let (status, body) = post_request(
+            &service,
+            &serde_json::json!("alice@example.com"),
+            Some(&token),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body["publicKey"].is_object());
         assert!(
@@ -1452,10 +1484,18 @@ mod tests {
 
         // The old scheme keyed the challenge cache by uuid_v5(username) and
         // rejected duplicates, so a second flow within the 600 s TTL failed.
-        let (status1, body1) =
-            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
-        let (status2, body2) =
-            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
+        let (status1, body1) = post_request(
+            &service,
+            &serde_json::json!("alice@example.com"),
+            Some(&token),
+        )
+        .await;
+        let (status2, body2) = post_request(
+            &service,
+            &serde_json::json!("alice@example.com"),
+            Some(&token),
+        )
+        .await;
         assert_eq!(status1, StatusCode::OK);
         assert_eq!(status2, StatusCode::OK, "a second flow must not be blocked");
         assert_ne!(

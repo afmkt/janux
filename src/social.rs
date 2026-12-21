@@ -624,9 +624,11 @@ impl Tenant {
             .map_err(Into::into)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_oauth2(&mut self, username: Option<&str>) -> Result<Vec<OAuth2>> {
         if let Some(user_name) = username {
-            // Legacy name-based entry: resolve, then list by id.
+            // Test fixture: resolve by external join key, then list by id.
             let user = self.user(user_name).await?;
             self.all_oauth2_for_user(user.id).await
         } else {
@@ -683,13 +685,15 @@ impl Tenant {
             .ok_or_else(|| anyhow::anyhow!("no OAuth2 binding for subject"))
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_create(
         &mut self,
         user_name: &str,
         provider_id: &uuid::Uuid,
         provider_user_id: String,
     ) -> Result<OAuth2> {
-        // Legacy name-based entry: resolve, then bind by id. Credential-first
+        // Test fixture: resolve by external join key, then bind by id. Credential-first
         // callers (the social ceremony, the session-gated link) hold the user
         // already and call [`oauth2_binding_create`] directly.
         let user = self.user(user_name).await?;
@@ -716,6 +720,8 @@ impl Tenant {
         .map_err(Into::into)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_delete(
         &mut self,
         user_name: &str,
@@ -723,12 +729,24 @@ impl Tenant {
         provider_user_id: &str,
     ) -> Result<()> {
         let user = self.user(user_name).await?;
+        self.oauth2_delete_for_user(user.id, provider, provider_user_id)
+            .await
+    }
+
+    /// UUID-keyed core (credential-first): removes one binding by id —
+    /// works for nameless accounts, never touches another user's binding.
+    pub async fn oauth2_delete_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        provider: &uuid::Uuid,
+        provider_user_id: &str,
+    ) -> Result<()> {
         OAuth2::filter(
             OAuth2::fields()
                 .provider_id()
                 .eq(provider)
                 .and(OAuth2::fields().provider_user_id().eq(provider_user_id))
-                .and(OAuth2::fields().user_id().eq(user.id)),
+                .and(OAuth2::fields().user_id().eq(user_id)),
         )
         .delete()
         .exec(&mut self.database)
@@ -744,12 +762,14 @@ impl Tenant {
     /// for the session-scoped handler; retained until the name-based flows
     /// are removed wholesale.
     #[allow(dead_code)]
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_delete_by_provider(
         &mut self,
         user_name: &str,
         provider: &uuid::Uuid,
     ) -> Result<()> {
-        // Legacy name-based entry: resolve, then delete by id.
+        // Test fixture: resolve by external join key, then delete by id.
         let user = self.user(user_name).await?;
         self.oauth2_delete_by_provider_for_user(user.id, provider)
             .await
@@ -910,7 +930,11 @@ pub async fn resolve_or_onboard_social(
         // onboarding never merges into an existing account. `email` is only
         // Some when the IdP asserted `email_verified=true`, so the row is
         // recorded verified (M3).
-        if tenant.email_create_for_user(user.id, email, true).await.is_ok() {
+        if tenant
+            .email_create_for_user(user.id, email, true)
+            .await
+            .is_ok()
+        {
             email_attached = true;
         }
     }
@@ -1933,8 +1957,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // post-link landing honors `redirect_uri` (the admin "Connect" screen
     // returns to `/admin`), carrying a marker the SPA surfaces.
     if let Some(link_user) = session.link_user {
-        match link_user_from_social(&mut tenant, link_user, &session.provider, subject, email)
-            .await
+        match link_user_from_social(&mut tenant, link_user, &session.provider, subject, email).await
         {
             Ok(()) => {
                 // The caller keeps its existing session — nothing to redeem.
@@ -2169,15 +2192,24 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         && !req_request.name.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        if let Ok(target) = tenant.user(&req_request.name).await
-            && let Err(e) = tenant.require_above_user(&caller, target.id).await
-        {
+        // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
+        // external id — `resolve_admin`); removal acts BY ID.
+        let target = match tenant.resolve_admin(&req_request.name).await {
+            Ok(t) => t,
+            Err(_) => {
+                let err = ApiProblem::validation_error("Unknown user");
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(err));
+                return;
+            }
+        };
+        if let Err(e) = tenant.require_above_user(&caller, target.id).await {
             crate::utils::render_admin_error(res, e);
             return;
         }
         if tenant
-            .oauth2_delete(
-                &req_request.name,
+            .oauth2_delete_for_user(
+                target.id,
                 &req_request.provider,
                 &req_request.provider_user_id,
             )
@@ -2285,7 +2317,10 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         &format!("social:{provider}"),
         &format!("user={uid},flow=unlink-self"),
     );
-    match tenant.oauth2_delete_by_provider_for_user(user, &provider).await {
+    match tenant
+        .oauth2_delete_by_provider_for_user(user, &provider)
+        .await
+    {
         Ok(()) => {
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(())));
@@ -2353,7 +2388,9 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
                 Ok(id) => tenant.user_by_id(id).await.ok(),
                 Err(_) => None,
             },
-            (_, Some(n)) => tenant.user(n).await.ok(),
+            // Credential-first: an explicit target is an IDENTIFIER
+            // (`resolve_admin`) — UUID, email, mobile, or external id.
+            (_, Some(n)) => tenant.resolve_admin(n).await.ok(),
             _ => None,
         };
         if let Some(target) = target {
@@ -2719,9 +2756,14 @@ mod tests {
                 .await
                 .expect("provider");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -3478,8 +3520,8 @@ mod tests {
             .expect("email must resolve to a user");
         assert_eq!(by_email.id, user.id);
         assert!(
-            user.name.is_none(),
-            "social signup provisions a nameless identity"
+            user.external_id.is_none(),
+            "social signup provisions an unkeyed identity"
         );
 
         let again = resolve_social(&mut tenant, "mockp", "sub-1", Some("alice@example.com"))
@@ -3533,7 +3575,10 @@ mod tests {
         let user = resolve_social(&mut tenant, "mockp", "sub-9", Some("bob@example.com"))
             .await
             .expect("social login");
-        assert_ne!(user.id, bob.id, "must not merge into the email owner's account");
+        assert_ne!(
+            user.id, bob.id,
+            "must not merge into the email owner's account"
+        );
         assert_eq!(
             tenant
                 .user_by_email("bob@example.com")
@@ -3564,7 +3609,10 @@ mod tests {
         let again = resolve_social(&mut tenant, "mockp", "sub-2", None)
             .await
             .expect("second login without email");
-        assert_eq!(again.id, user.id, "subject binding must prevent throwaway users");
+        assert_eq!(
+            again.id, user.id,
+            "subject binding must prevent throwaway users"
+        );
     }
 
     /// Different providers isolating the same subject: the same subject
@@ -3593,7 +3641,10 @@ mod tests {
         let user_b = resolve_social(&mut tenant, "otherp", "sub-1", None)
             .await
             .expect("provider B onboard");
-        assert_ne!(user_a.id, user_b.id, "subjects must not collide across providers");
+        assert_ne!(
+            user_a.id, user_b.id,
+            "subjects must not collide across providers"
+        );
     }
 
     // ── regression tests (credential-first: the binding is the identity) ──
@@ -3614,12 +3665,19 @@ mod tests {
             .await
             .expect("resolve");
         assert_ne!(user.id, lonely.id);
-        assert!(user.name.is_none(), "the provisioned identity is nameless");
+        assert!(
+            user.external_id.is_none(),
+            "the provisioned identity carries no external id"
+        );
         // The existing account is untouched: still there, still holds no
         // binding for the new subject.
         assert!(tenant.user("lonely").await.is_ok());
         assert!(
-            tenant.all_oauth2(Some("lonely")).await.expect("list").is_empty(),
+            tenant
+                .all_oauth2(Some("lonely"))
+                .await
+                .expect("list")
+                .is_empty(),
             "the existing account gains no binding"
         );
     }
@@ -3637,8 +3695,8 @@ mod tests {
             .await
             .expect("onboard");
         assert!(
-            user.name.is_none(),
-            "the account is nameless — names are derived"
+            user.external_id.is_none(),
+            "the account carries no external id — names are derived"
         );
         let mockp = provider_id(&mut tenant, "mockp").await;
         let binding = tenant
@@ -3781,7 +3839,7 @@ mod tests {
     /// target — so a fixed UUID suffices; callback-side tests that need a
     /// real user create one explicitly.
     fn inject_alice_id() -> uuid::Uuid {
-        uuid::Uuid::from_u128(0xa11ce000_0000_0000_0000_0000_0000_0001)
+        uuid::Uuid::from_u128(0xa11c_e000_0000_0000_0000_0000_0000_0001)
     }
 
     #[handler]
@@ -4116,7 +4174,10 @@ mod tests {
         };
         let alice_bindings = || async {
             let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-            tenant.all_oauth2(Some("alice")).await.expect("list bindings")
+            tenant
+                .all_oauth2(Some("alice"))
+                .await
+                .expect("list bindings")
         };
 
         // 1. No cookie → refused with the failure marker; nothing linked.
@@ -4138,7 +4199,10 @@ mod tests {
             loc.contains("social_link_failed") && loc.contains("/admin"),
             "a cookie-less callback must land on the parked target with the failure marker: {loc}"
         );
-        assert!(alice_bindings().await.is_empty(), "no binding without the cookie");
+        assert!(
+            alice_bindings().await.is_empty(),
+            "no binding without the cookie"
+        );
 
         // 2. Wrong cookie → refused the same way.
         park().await;
@@ -4157,7 +4221,10 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         assert!(loc.contains("social_link_failed"), "{loc}");
-        assert!(alice_bindings().await.is_empty(), "no binding with a wrong cookie");
+        assert!(
+            alice_bindings().await.is_empty(),
+            "no binding with a wrong cookie"
+        );
 
         // 3. Correct cookie → past the bind gate; the callback then dies on
         //    the mock issuer's missing token endpoint, proving the gate was
@@ -4180,7 +4247,10 @@ mod tests {
             body.contains("token exchange failed"),
             "the correct cookie must pass the bind gate and reach the (mock-less) token exchange; got: {body}"
         );
-        assert!(alice_bindings().await.is_empty(), "no binding before a successful exchange");
+        assert!(
+            alice_bindings().await.is_empty(),
+            "no binding before a successful exchange"
+        );
     }
 
     // ── OAuth2-only (non-OIDC) provider tests ──────────────────────────

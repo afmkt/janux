@@ -320,7 +320,10 @@ pub struct OAuth2ClientSeedDTO {
     /// domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    #[serde(default = "default_oauth2_grant_types", skip_serializing_if = "is_default_grant_types")]
+    #[serde(
+        default = "default_oauth2_grant_types",
+        skip_serializing_if = "is_default_grant_types"
+    )]
     pub grant_types: Vec<String>,
     #[serde(
         default = "default_oauth2_response_types",
@@ -332,7 +335,10 @@ pub struct OAuth2ClientSeedDTO {
         skip_serializing_if = "is_default_auth_method"
     )]
     pub token_endpoint_auth_method: String,
-    #[serde(default = "default_oauth2_scopes", skip_serializing_if = "is_default_scopes")]
+    #[serde(
+        default = "default_oauth2_scopes",
+        skip_serializing_if = "is_default_scopes"
+    )]
     pub scope: Vec<String>,
     #[serde(
         default = "default_oauth2_aud_is_domain",

@@ -747,16 +747,20 @@ async fn build_user_entry(
     secrets: bool,
 ) -> Result<UserEntry> {
     // Identity and roles are unencrypted; always emit.
+    // Credential-first (D1/D2): factors are collected BY ID and the entry's
+    // `name` is the DERIVED label (email → mobile → UUID) — the dump has no
+    // stored name to emit any more.
     let role_ids = collect_roles(tenant, u.id).await?;
-    let emails = collect_emails(tenant, u.name.as_deref().unwrap_or("")).await?;
-    let mobiles = collect_mobiles(tenant, u.name.as_deref().unwrap_or("")).await?;
-    let totp_factors = collect_totp_factors(tenant, tenant_name, u.name.as_deref().unwrap_or(""), secrets).await?;
+    let label = tenant.get_username(&u).await;
+    let emails = collect_emails(tenant, u.id).await?;
+    let mobiles = collect_mobiles(tenant, u.id).await?;
+    let totp_factors = collect_totp_factors(tenant, tenant_name, u.id, secrets).await?;
     let social_bindings = collect_social_bindings(tenant, u.id).await?;
     let passkey_advisories = collect_passkey_advisories(tenant, u.id).await?;
 
     Ok(UserEntry {
         user_id: u.id,
-        name: u.name.clone().unwrap_or_default(),
+        name: label,
         external_id: u.external_id,
         active: u.active,
         roles: role_ids,
@@ -779,12 +783,14 @@ async fn build_user_entry(
 async fn collect_totp_factors(
     tenant: &mut crate::db::Tenant,
     tenant_name: &str,
-    user_name: &str,
+    user_id: uuid::Uuid,
     secrets: bool,
 ) -> Result<Vec<TotpFactor>> {
     // A generous limit — a single user cannot have more than a
     // handful of TOTP factors.
-    let page = tenant.totps_page(Some(user_name), None, 1024, 0).await?;
+    let page = tenant
+        .totps_page_for_user(Some(user_id), None, 1024, 0)
+        .await?;
     Ok(page
         .items
         .into_iter()
@@ -819,10 +825,9 @@ async fn collect_social_bindings(
     user_id: uuid::Uuid,
 ) -> Result<Vec<SocialBinding>> {
     Ok(tenant
-        .all_oauth2(None)
+        .all_oauth2_for_user(user_id)
         .await?
         .into_iter()
-        .filter(|o| o.user_id == user_id)
         .map(|o| SocialBinding {
             provider_id: o.provider_id.to_string(),
             provider_user_id: o.provider_user_id,
@@ -879,10 +884,10 @@ async fn collect_roles(tenant: &mut crate::db::Tenant, user_id: uuid::Uuid) -> R
 /// so a target can know which addresses to trust.
 async fn collect_emails(
     tenant: &mut crate::db::Tenant,
-    user_name: &str,
+    user_id: uuid::Uuid,
 ) -> Result<Vec<EmailEntry>> {
     Ok(tenant
-        .all_emails(Some(user_name))
+        .all_emails_for_user(user_id)
         .await?
         .into_iter()
         .map(|e| EmailEntry {
@@ -896,10 +901,10 @@ async fn collect_emails(
 /// is on `OTP.id` — that is the only form stored.
 async fn collect_mobiles(
     tenant: &mut crate::db::Tenant,
-    user_name: &str,
+    user_id: uuid::Uuid,
 ) -> Result<Vec<MobileEntry>> {
     Ok(tenant
-        .all_mobiles(Some(user_name))
+        .all_mobiles_for_user(user_id)
         .await?
         .into_iter()
         .map(|m| MobileEntry { mobile: m.id })
@@ -1123,13 +1128,17 @@ mod tests {
 
         // No --secrets: the user entry must carry name/mobile/email
         // even though no decryption happened.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+            .await
+            .expect("dump");
+        // D2: the entry's `name` is the DERIVED label — alice's oldest
+        // credential is the email, so the label IS the address.
         let alice = report
             .user_entries
             .iter()
-            .find(|u| u.name == "alice")
+            .find(|u| u.name == "alice@example.com")
             .expect("alice present");
-        assert_eq!(alice.name, "alice");
+        assert_eq!(alice.name, "alice@example.com");
         assert_eq!(
             alice
                 .mobiles
@@ -1177,10 +1186,14 @@ mod tests {
             .await
             .expect("domain");
         const SECRET: &str = "JBSWY3DPEHPK3PXP";
+        // alice holds ONLY the TOTP factor, so her derived label (D2) is
+        // her UUID — the lookup below keys on the id, never a name.
+        let alice_id;
         {
             let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
             tenant.key_create("localhost", "key1").await.expect("key");
-            tenant.user_create("alice").await.expect("user");
+            let alice = tenant.user_create("alice").await.expect("user");
+            alice_id = alice.id;
             // Active so the liveness check counts it; a 0-step seed
             // keeps the row dormant until first verify.
             tenant
@@ -1190,11 +1203,13 @@ mod tests {
         }
 
         // No --secrets: factor present, secret redacted.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+            .await
+            .expect("dump");
         let alice = report
             .user_entries
             .iter()
-            .find(|u| u.name == "alice")
+            .find(|u| u.user_id == alice_id)
             .expect("alice present");
         assert_eq!(
             alice.totp_factors.len(),
@@ -1216,7 +1231,7 @@ mod tests {
         let alice_s = report_s
             .user_entries
             .iter()
-            .find(|u| u.name == "alice")
+            .find(|u| u.user_id == alice_id)
             .expect("alice present in secrets dump");
         assert_eq!(
             alice_s.totp_factors[0].secret, SECRET,
@@ -1266,7 +1281,9 @@ mod tests {
         // No --secrets: Argon2id hash travels (verifier material,
         // not a decrypted secret). The redirect URIs resolve
         // per-client too.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+            .await
+            .expect("dump");
         let tc = report
             .tenant_configs
             .iter()
@@ -1291,7 +1308,9 @@ mod tests {
         assert_eq!(c.redirect_uris, vec!["https://client.example.com/cb"]);
 
         // With --secrets: same shape, manifest flags secrets_emit.
-        let report_s = dump_data_dir(tmp.path(), true, None, None, &[]).await.expect("dump");
+        let report_s = dump_data_dir(tmp.path(), true, None, None, &[])
+            .await
+            .expect("dump");
         let tc_s = report_s
             .tenant_configs
             .iter()
@@ -1363,7 +1382,9 @@ mod tests {
         }
 
         // The policy must appear on the tenant config.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[]).await.expect("dump");
+        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+            .await
+            .expect("dump");
         let tc = report
             .tenant_configs
             .iter()

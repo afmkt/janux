@@ -537,7 +537,7 @@ pub async fn create_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         );
         return;
     };
-    crate::audit::record_target(res, "scim-user", &name);
+    crate::audit::record_target(res, "scim-user", name);
     let state = depot
         .get_typed_mut::<crate::server::ServerState>()
         .expect("ServerState not found");
@@ -565,7 +565,7 @@ pub async fn create_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
     // need the fresh identity's id even when the attribute pass fails.
     let new_uid = new_user.id;
     if name.contains('@')
-        && let Err(e) = tenant.email_create_for_user(new_uid, &name, true).await
+        && let Err(e) = tenant.email_create_for_user(new_uid, name, true).await
     {
         // The address belongs to another account: roll the fresh identity
         // back and surface the uniqueness conflict.
@@ -1039,9 +1039,14 @@ mod tests {
                 .await
                 .expect("scim role");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -1188,9 +1193,9 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_eq!(
-            user.name.as_deref().unwrap_or(""),
+            user.external_id.as_deref().unwrap_or(""),
             "mixedcase@example.com",
-            "admin-path user_create canonicalizes case like the SCIM path"
+            "fixture user_create folds case like the old canonical-name path"
         );
         for queried in [
             "MixedCase@Example.com",
@@ -1199,7 +1204,7 @@ mod tests {
         ] {
             match tenant.user(queried).await {
                 Ok(found) => assert_eq!(
-                    found.name.as_deref().unwrap_or(""),
+                    found.external_id.as_deref().unwrap_or(""),
                     "mixedcase@example.com",
                     "case-insensitive lookup {queried} resolves the folded user"
                 ),
@@ -1463,8 +1468,7 @@ mod tests {
             .filter_map(|e| e["value"].as_str())
             .collect();
         assert!(
-            emitted.contains(&"jdoe@example.com")
-                && emitted.contains(&"jdoe-work@example.com"),
+            emitted.contains(&"jdoe@example.com") && emitted.contains(&"jdoe-work@example.com"),
             "both the anchor and the listed address are present: {emitted:?}"
         );
 
@@ -1478,7 +1482,6 @@ mod tests {
                 .user_by_id(uuid::Uuid::parse_str(&id).expect("id uuid"))
                 .await
                 .expect("user");
-            assert!(user.name.is_none(), "the account is nameless");
             let emails = tenant.all_emails_for_user(user.id).await.expect("emails");
             let anchor = emails
                 .iter()
@@ -1585,8 +1588,7 @@ mod tests {
         assert_eq!(res.status_code, Some(StatusCode::OK));
         let renamed = scim_json(&mut res).await;
         assert_eq!(
-            renamed["userName"],
-            "jdoe@example.com",
+            renamed["userName"], "jdoe@example.com",
             "userName is derived — a replace cannot rename it"
         );
         assert_eq!(renamed["id"], id);

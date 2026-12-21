@@ -84,7 +84,7 @@
       "openapi.apikey.AdminApiKeyListRequest": {
         "properties": {
           "name": {
-            "description": "The target user's login name. Omitted → the caller's own user.",
+            "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -111,7 +111,7 @@
             ]
           },
           "name": {
-            "description": "The target user's login name. Omitted → the caller's own user.",
+            "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -137,7 +137,7 @@
             "type": "string"
           },
           "name": {
-            "description": "The target user's login name. Omitted → the caller's own user.",
+            "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -453,9 +453,6 @@
               "null"
             ]
           },
-          "name": {
-            "type": "string"
-          },
           "redirect_uri": {
             "type": [
               "string",
@@ -470,7 +467,6 @@
           }
         },
         "required": [
-          "name",
           "email"
         ],
         "type": "object"
@@ -1026,6 +1022,7 @@
       "openapi.passkey.RemovePasskeyRequest": {
         "properties": {
           "name": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
@@ -1532,15 +1529,12 @@
         "type": "object"
       },
       "openapi.totp.OnboardTotpRequest": {
-        "description": "Body for `totp/onboard`: the new user's login name.",
+        "description": "Body for `totp/onboard`: the optional `username` is a DECORATIVE QR\nlabel only (D8) — never stored, never resolved, never required. The\naccount it provisions is UUID-anchored.",
         "properties": {
           "username": {
             "type": "string"
           }
         },
-        "required": [
-          "username"
-        ],
         "type": "object"
       },
       "openapi.totp.RemoveSelfRequest": {
@@ -1557,9 +1551,11 @@
       "openapi.totp.RemoveTotpRequest": {
         "properties": {
           "name": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
           "totp": {
+            "description": "The TOTP ENTRY name to remove.",
             "type": "string"
           }
         },
@@ -1604,6 +1600,7 @@
             ]
           },
           "name": {
+            "description": "Vestigial for sign-in: the ACTIVE entry is the login factor\n(activation deactivates the others, so it is unique). An enroll\ntoken's entry name comes from the token itself.",
             "type": [
               "string",
               "null"
@@ -1616,11 +1613,11 @@
             ]
           },
           "user": {
+            "description": "The claimed subject (D8): ANY credential the account holds — an\nemail, a mobile, or the account's UUID (a TOTP-only account's\nsubject). Resolved through the chain, never a bare name. Required\nfor sign-in/enroll-activation; the onboard ceremony is identified\nby its one-shot token alone.",
             "type": "string"
           }
         },
         "required": [
-          "user",
           "code"
         ],
         "type": "object"
@@ -1642,6 +1639,7 @@
             "type": "boolean"
           },
           "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
@@ -1657,6 +1655,7 @@
             "type": "string"
           },
           "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
@@ -1669,6 +1668,7 @@
       "openapi.user.AddUser": {
         "properties": {
           "name": {
+            "description": "The account's EXTERNAL JOIN KEY (D1): stored as `external_id`, never\nas a login name. Duplicate keys are refused (the join key binds one\naccount).",
             "type": "string"
           }
         },
@@ -1680,6 +1680,7 @@
       "openapi.user.DeleteUser": {
         "properties": {
           "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
@@ -1694,6 +1695,7 @@
             "type": "string"
           },
           "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
@@ -5352,7 +5354,7 @@
         "operationId": "openapi.user.user_roles",
         "parameters": [
           {
-            "description": "User name",
+            "description": "User identifier: UUID, email, mobile, or external id",
             "in": "query",
             "name": "user",
             "required": true,
@@ -5795,24 +5797,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "description": "User name",
-            "in": "query",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "User email",
-            "in": "query",
-            "name": "email",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -6069,15 +6053,6 @@
             "description": "Unique token",
             "in": "query",
             "name": "token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "User name",
-            "in": "query",
-            "name": "name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6426,7 +6401,7 @@
     },
     "/api/v1/auth/social/{id}/request": {
       "get": {
-        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.",
+        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the credential — an `(provider, subject)` binding that already exists signs in as its owner, an unbound subject provisions a nameless account and attaches the binding. There is no name input.",
         "operationId": "openapi.social.request",
         "parameters": [
           {
@@ -6447,7 +6422,7 @@
         "summary": "Start social (OAuth2/OIDC) login or sign-up via redirect to IdP"
       },
       "post": {
-        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.",
+        "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the credential — an `(provider, subject)` binding that already exists signs in as its owner, an unbound subject provisions a nameless account and attaches the binding. There is no name input.",
         "operationId": "openapi.social.request",
         "parameters": [
           {
@@ -6570,7 +6545,7 @@
     },
     "/api/v1/auth/totp/onboard": {
       "post": {
-        "description": "Create-or-refuse: starts a new user's TOTP enrollment. The username must not already exist (an existing user enrolls via the session-gated `totp/enroll` instead). The client scans the returned QR and completes via `totp/verify` with the returned token.",
+        "description": "UUID-anchored onboarding (D8): starts a TOTP enrollment for a NEW nameless account — there is no name to claim and no create-or-refuse (the account is provisioned by `totp/verify`, which confirms the code). An existing user with a secret enrolls via the session-gated `totp/enroll` instead. The client scans the returned QR and completes via `totp/verify` with the returned token.",
         "operationId": "openapi.totp.onboard",
         "requestBody": {
           "content": {
@@ -6602,16 +6577,6 @@
               }
             },
             "description": "Failed"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "User already exists; sign in to enroll a TOTP"
           }
         },
         "summary": "Onboard a new user with TOTP"

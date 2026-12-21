@@ -307,6 +307,8 @@ impl Tenant {
         Ok(all_data.claims.data)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn authenticate_jwt(
         &mut self,
         mfa: &HashSet<String>,
@@ -315,7 +317,7 @@ impl Tenant {
         user_name: &str,
         minutes: i32,
     ) -> Result<String> {
-        // Legacy name-based entry: resolve, then mint by id. Credential-first
+        // Test fixture: resolve by external join key, then mint by id. Credential-first
         // ceremonies resolve the user themselves (by credential or from a
         // just-created signup) and call [`Self::authenticate_jwt_by_id`].
         let user = self.user(user_name).await?;
@@ -604,28 +606,10 @@ impl Tenant {
     /// email counts whether or not its `verified` flag is set: that flag feeds
     /// the `email_verified` claim (M3), never authentication. Passkeys and
     /// TOTP count only while `active`; a deactivated one cannot sign in.
-    pub async fn login_factor_count(&mut self, user: &str, domain: &str) -> Result<usize> {
-        // One page each: an account holds a handful of credentials, so the
-        // server's page cap sits far above any real count.
-        const PAGE: usize = 1000;
-        let emails = self.emails_page(Some(user), PAGE, 0).await?;
-        let mobiles = self.mobiles_page(Some(user), PAGE, 0).await?;
-        let passkeys = self.active_passkey(Some(user), Some(domain)).await?;
-        let totps = self.totps_page(Some(user), Some(domain), PAGE, 0).await?;
-        let social = self.all_oauth2(Some(user)).await?;
-        Ok(emails.items.len()
-            + mobiles.items.len()
-            + passkeys.len()
-            + totps.items.iter().filter(|t| t.active).count()
-            + social.len())
-    }
-
-    /// UUID-keyed variant of [`login_factor_count`] (credential-first):
-    /// counts the login factors of the user with the given id via direct
-    /// `user_id` filters — no name resolution, so a nameless account is
-    /// countable too. Same semantics: emails/mobiles/bindings count every
-    /// row; passkeys/TOTPs count active rows only. Used by the self-service
-    /// last-factor guards.
+    ///
+    /// Keyed by user id (credential-first): direct `user_id` filters, no
+    /// name resolution, so a nameless account is countable too. Used by the
+    /// self-service last-factor guards.
     pub async fn login_factor_count_for_user(
         &mut self,
         user_id: uuid::Uuid,
@@ -2016,15 +2000,19 @@ mod tests {
         // (verified through a fresh handle on the shared Db).
         let mut db = storage.shared_handle();
         assert!(
-            crate::tenant::TenantRecord::get_by_id(&mut db, "prune-me").await.is_err(),
+            crate::tenant::TenantRecord::get_by_id(&mut db, "prune-me")
+                .await
+                .is_err(),
             "the TenantRecord row must be deleted"
         );
         assert!(
-            crate::domain::Domain::filter(crate::domain::Domain::fields().tenant_id().eq("prune-me"))
-                .exec(&mut db)
-                .await
-                .expect("domain query")
-                .is_empty(),
+            crate::domain::Domain::filter(
+                crate::domain::Domain::fields().tenant_id().eq("prune-me")
+            )
+            .exec(&mut db)
+            .await
+            .expect("domain query")
+            .is_empty(),
             "the tenant's domains must cascade"
         );
         assert!(
@@ -2389,38 +2377,6 @@ mod tests {
             .policy_delete(&carol, DOMAIN, "/api/v1/app/d", None, "admin")
             .await
             .expect("root deletes admin policy");
-    }
-
-    #[tokio::test]
-    async fn user_create_gates_the_username_charset() {
-        // G-105: the username is the one identifier never verified
-        // out-of-band; the creation choke point (signup, admin, SCIM and
-        // seed all funnel through `user_create`) keeps it URL-, log- and
-        // claim-safe. Case is preserved, not folded.
-        let (storage, _tmp) = role_gate_env().await;
-        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
-
-        for ok in ["admin@test.local", "user_1", "a-b.c@d", "XyZ"] {
-            tenant.user_create(ok).await.expect(ok);
-        }
-        let long = "u".repeat(255);
-        for bad in [
-            "has space",
-            "amp&name",
-            "slash/name",
-            "q?mark",
-            "hash#tag",
-            "pct%nt",
-            "ctrl\u{1}",
-            "new\nline",
-            "",
-            long.as_str(),
-        ] {
-            assert!(
-                tenant.user_create(bad).await.is_err(),
-                "must refuse {bad:?}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -2896,8 +2852,9 @@ mod tests {
     async fn deactivated_user_cannot_authenticate() {
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
         tenant
-            .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+            .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice.id)
             .await
             .expect("deactivate");
         assert!(
@@ -2917,9 +2874,10 @@ mod tests {
             .authenticate_jwt(&HashSet::new(), TEST_ISSUER, DOMAIN, "alice", 15)
             .await
             .expect("token");
+        let alice = tenant.user("alice").await.expect("alice");
 
         tenant
-            .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+            .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice.id)
             .await
             .expect("deactivate");
         assert!(
@@ -2928,7 +2886,7 @@ mod tests {
         );
 
         tenant
-            .user_activate(&crate::role::Caller::Bootstrap, "alice")
+            .user_activate_by_id(&crate::role::Caller::Bootstrap, alice.id)
             .await
             .expect("activate");
         assert!(
@@ -3100,14 +3058,14 @@ mod tests {
     async fn verification_stays_stateless_for_deactivated_users() {
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
-        let alice = tenant.user("alice").await.expect("alice");
         let token = tenant
             .authenticate_jwt(&HashSet::new(), TEST_ISSUER, DOMAIN, "alice", 15)
             .await
             .expect("token");
 
+        let alice = tenant.user("alice").await.expect("alice");
         tenant
-            .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+            .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice.id)
             .await
             .expect("deactivate");
         let session = crate::utils::validate_token::<JwtData>(
@@ -3392,8 +3350,9 @@ mod tests {
 
         {
             let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
             tenant
-                .user_delete(&bootstrap, "alice")
+                .user_delete_by_id(&bootstrap, alice.id)
                 .await
                 .expect("delete");
         }
@@ -3519,7 +3478,10 @@ mod tests {
             "the fixture binding must exist before the delete"
         );
 
-        tenant.provider_delete(&provider.id).await.expect("provider delete");
+        tenant
+            .provider_delete(&provider.id)
+            .await
+            .expect("provider delete");
 
         assert!(
             tenant.all_oauth2(None).await.expect("bindings").is_empty(),
@@ -3615,19 +3577,35 @@ mod tests {
         // Guard: every descendant must exist before the delete, or the asserts
         // below would pass vacuously.
         assert_eq!(
-            Email::all().exec(&mut tenant.database).await.expect("email query").len(),
+            Email::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("email query")
+                .len(),
             1
         );
         assert_eq!(
-            Passkey::all().exec(&mut tenant.database).await.expect("passkey query").len(),
+            Passkey::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("passkey query")
+                .len(),
             1
         );
         assert_eq!(
-            OAuth2Client::all().exec(&mut tenant.database).await.expect("client query").len(),
+            OAuth2Client::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("client query")
+                .len(),
             1
         );
         assert_eq!(
-            AuthGrant::all().exec(&mut tenant.database).await.expect("grant query").len(),
+            AuthGrant::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("grant query")
+                .len(),
             1
         );
 
@@ -3637,19 +3615,35 @@ mod tests {
 
         // The cascade must lower every descendant row, not orphan it.
         assert!(
-            Email::all().exec(&mut tenant.database).await.expect("email query").is_empty(),
+            Email::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("email query")
+                .is_empty(),
             "emails must cascade with the tenant"
         );
         assert!(
-            Passkey::all().exec(&mut tenant.database).await.expect("passkey query").is_empty(),
+            Passkey::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("passkey query")
+                .is_empty(),
             "passkeys must cascade with the tenant"
         );
         assert!(
-            OAuth2Client::all().exec(&mut tenant.database).await.expect("client query").is_empty(),
+            OAuth2Client::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("client query")
+                .is_empty(),
             "oauth2 clients must cascade with the tenant"
         );
         assert!(
-            AuthGrant::all().exec(&mut tenant.database).await.expect("grant query").is_empty(),
+            AuthGrant::all()
+                .exec(&mut tenant.database)
+                .await
+                .expect("grant query")
+                .is_empty(),
             "auth grants must cascade with their oauth2 client"
         );
     }
@@ -3663,8 +3657,9 @@ mod tests {
             .await
             .expect("token");
 
+        let alice = tenant.user("alice").await.expect("alice");
         tenant
-            .user_delete(&crate::role::Caller::Bootstrap, "alice")
+            .user_delete_by_id(&crate::role::Caller::Bootstrap, alice.id)
             .await
             .expect("delete");
 
@@ -3900,12 +3895,10 @@ mod tests {
         // table (a fresh build never creates it — the `Config` model is
         // gone) holding the OIDC rows the old code seeded there.
         {
-            let db = turso::Builder::new_local(
-                &tmp.path().join("janux.db").display().to_string(),
-            )
-            .build()
-            .await
-            .expect("turso open");
+            let db = turso::Builder::new_local(&tmp.path().join("janux.db").display().to_string())
+                .build()
+                .await
+                .expect("turso open");
             let conn = db.connect().expect("connect");
             conn.execute(
                 "CREATE TABLE configs (tenant_id TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (tenant_id, id))",
@@ -3913,12 +3906,9 @@ mod tests {
             )
             .await
             .expect("create configs");
-            conn.execute(
-                "INSERT INTO configs VALUES ('mig', 'oidc.dcr', 'true')",
-                (),
-            )
-            .await
-            .expect("dcr row");
+            conn.execute("INSERT INTO configs VALUES ('mig', 'oidc.dcr', 'true')", ())
+                .await
+                .expect("dcr row");
             conn.execute(
                 r#"INSERT INTO configs VALUES ('mig', 'oidc.client.my-app', '{"client_name": "My App", "backchannel_logout_uri": "https://rp.example.com/logout", "post_logout_redirect_uris": ["https://rp.example.com/lob"], "dynamic": true}')"#,
                 (),

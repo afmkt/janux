@@ -779,7 +779,10 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
         let otp_cfg = state.otp_config(&domain);
         if let Some(mut tenant) = state.storage.tenant_by_domain(&domain) {
             dcr_enabled = tenant.dcr_enabled().await;
-            if mail_cfg.as_ref().is_some_and(|c| crate::mailer::build_mailer(c).is_some()) {
+            if mail_cfg
+                .as_ref()
+                .is_some_and(|c| crate::mailer::build_mailer(c).is_some())
+            {
                 acr_values.push("email".into());
                 factors.insert(
                     "email".into(),
@@ -4778,9 +4781,14 @@ mod tests {
                     .expect("oauth2 client");
             }
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -5750,8 +5758,9 @@ mod tests {
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
             tenant.user_create("user1").await.expect("user");
+            let user1 = tenant.user("user1").await.expect("user1");
             tenant
-                .user_deactivate(&crate::role::Caller::Bootstrap, "user1")
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, user1.id)
                 .await
                 .expect("deactivate");
         }
@@ -5789,8 +5798,9 @@ mod tests {
         // Delete the user AFTER the refresh token was minted.
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let user1 = tenant.user("user1").await.expect("user1");
             tenant
-                .user_delete(&crate::role::Caller::Bootstrap, "user1")
+                .user_delete_by_id(&crate::role::Caller::Bootstrap, user1.id)
                 .await
                 .expect("delete");
         }
@@ -5819,8 +5829,9 @@ mod tests {
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
             tenant.user_create("user1").await.expect("user");
+            let user1 = tenant.user("user1").await.expect("user1");
             tenant
-                .user_deactivate(&crate::role::Caller::Bootstrap, "user1")
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, user1.id)
                 .await
                 .expect("deactivate");
         }
@@ -5837,8 +5848,9 @@ mod tests {
         // reject did not revoke it.
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let user1 = tenant.user("user1").await.expect("user1");
             tenant
-                .user_activate(&crate::role::Caller::Bootstrap, "user1")
+                .user_activate_by_id(&crate::role::Caller::Bootstrap, user1.id)
                 .await
                 .expect("activate");
         }
@@ -7042,8 +7054,9 @@ mod tests {
         // Deactivate after approval, before the RP redeems the code.
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
             tenant
-                .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice.id)
                 .await
                 .expect("deactivate");
         }
@@ -7118,8 +7131,9 @@ mod tests {
         // refused at issuance.
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let alice_uuid = uuid::Uuid::parse_str(&alice_id).expect("alice uuid");
             tenant
-                .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice_uuid)
                 .await
                 .expect("deactivate");
         }

@@ -906,9 +906,14 @@ mod tests {
             // (these tests never create a tenant).
             shared_db: std::sync::OnceLock::new(),
         };
-        crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state")
+        crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state")
     }
 
     fn public_service(state: crate::server::ServerState) -> Service {

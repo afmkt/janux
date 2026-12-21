@@ -93,7 +93,6 @@ pub struct OAuth2Client {
 
     // ── Extended OIDC metadata (formerly the `oidc.client.<id>` Config-store
     // blob; migrated onto these columns once, at boot) ──────────────────────
-
     /// RFC 7591 §2 `client_name`: the human-readable name of the client.
     #[default(None)]
     pub client_name: Option<String>,
@@ -1044,12 +1043,20 @@ impl crate::db::Tenant {
         if ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        let rows: Vec<crate::user::User> = crate::user::User::filter(
-            toasty::stmt::Expr::in_list(crate::user::User::fields().id(), ids),
-        )
+        let rows: Vec<crate::user::User> = crate::user::User::filter(toasty::stmt::Expr::in_list(
+            crate::user::User::fields().id(),
+            ids,
+        ))
         .exec(&mut self.database)
         .await?;
-        Ok(rows.into_iter().map(|u| (u.id, u.name.unwrap_or_default())).collect())
+        // D2: the owner label is DERIVED from the credential chain
+        // (email → mobile → UUID) — there is no stored name any more.
+        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        for u in rows {
+            let label = self.get_username(&u).await;
+            out.insert(u.id, label);
+        }
+        Ok(out)
     }
 
     /// §7 helper: `true` when `domain_id` is a domain of THIS tenant.
@@ -1150,12 +1157,11 @@ impl crate::db::Tenant {
         // Owner-scoped: `owner_user_id` is a globally-unique surrogate key
         // (UUIDv7), so an equality match on it cannot reach another
         // tenant's rows even though the table is shared.
-        let owned: Vec<OAuth2Client> = OAuth2Client::filter(
-            OAuth2Client::fields().owner_user_id().eq(user_id),
-        )
-        .exec(&mut self.database)
-        .await
-        .map_err(anyhow::Error::from)?;
+        let owned: Vec<OAuth2Client> =
+            OAuth2Client::filter(OAuth2Client::fields().owner_user_id().eq(user_id))
+                .exec(&mut self.database)
+                .await
+                .map_err(anyhow::Error::from)?;
         for c in owned {
             self.oauth2client_hard_delete(&c).await?;
         }
@@ -1178,8 +1184,7 @@ impl crate::db::Tenant {
                 )
             })?;
         for r in self.oauth2client_redirect_uris(&c.id).await? {
-            RedirectURI::delete_by_client_id_and_uri(&mut self.database, &c.id, &r.uri)
-                .await?;
+            RedirectURI::delete_by_client_id_and_uri(&mut self.database, &c.id, &r.uri).await?;
         }
         let grants: Vec<AuthGrant> = AuthGrant::filter(AuthGrant::fields().client_id().eq(&c.id))
             .exec(&mut self.database)
@@ -1196,7 +1201,9 @@ impl crate::db::Tenant {
     /// client row's metadata columns. `None` = no such client; a client
     /// without recorded metadata yields the default (empty) [`ClientMeta`].
     pub async fn client_meta_load(&mut self, client_id: &str) -> Option<ClientMeta> {
-        let c = OAuth2Client::get_by_id(&mut self.database, client_id).await.ok()?;
+        let c = OAuth2Client::get_by_id(&mut self.database, client_id)
+            .await
+            .ok()?;
         Some(ClientMeta {
             client_name: c.client_name,
             backchannel_logout_uri: c.backchannel_logout_uri,
@@ -1253,10 +1260,7 @@ impl crate::db::Tenant {
     }
 
     /// Flip the self-service client registration switch for this tenant.
-    pub async fn self_service_clients_set_enabled(
-        &mut self,
-        enabled: bool,
-    ) -> anyhow::Result<()> {
+    pub async fn self_service_clients_set_enabled(&mut self, enabled: bool) -> anyhow::Result<()> {
         TenantRecord::update_by_id(&self.name)
             .self_service_clients_enabled(enabled)
             .exec(&mut self.database)
@@ -1607,11 +1611,8 @@ pub async fn list_oauth2clients(req: &mut Request, depot: &mut Depot, res: &mut 
                 // its human); the lookup is enrichment only — a failure here
                 // fails the page like the URI fetch above rather than
                 // silently dropping owners.
-                let owner_ids: Vec<uuid::Uuid> = page
-                    .items
-                    .iter()
-                    .map(|c| c.owner_user_id)
-                    .collect();
+                let owner_ids: Vec<uuid::Uuid> =
+                    page.items.iter().map(|c| c.owner_user_id).collect();
                 let owners = match tenant.owner_usernames(owner_ids).await {
                     Ok(m) => m,
                     Err(e) => {
@@ -1957,11 +1958,15 @@ mod oauth2_client_lifecycle {
         assert_eq!(ids, vec!["owned-by-alice"], "one owner, one client");
         // …and the counts match, excluding the other two owners' clients.
         assert_eq!(
-            t.oauth2client_owned_count(domain, alice.id).await.expect("count alice"),
+            t.oauth2client_owned_count(domain, alice.id)
+                .await
+                .expect("count alice"),
             1
         );
         assert_eq!(
-            t.oauth2client_owned_count(domain, bob.id).await.expect("count bob"),
+            t.oauth2client_owned_count(domain, bob.id)
+                .await
+                .expect("count bob"),
             1
         );
 
@@ -1976,14 +1981,20 @@ mod oauth2_client_lifecycle {
             .expect("alice page after delete");
         assert!(page.items.is_empty());
         assert_eq!(
-            t.oauth2client_owned_count(domain, alice.id).await.expect("count"),
+            t.oauth2client_owned_count(domain, alice.id)
+                .await
+                .expect("count"),
             0
         );
 
-        // Owner-name resolution (DTO enrichment): the key maps to the login,
+        // Owner-label resolution (DTO enrichment): the key maps to the
+        // DERIVED label (D2) — bob holds no credential, so it is his UUID —
         // and an empty id list is a cheap no-op.
         let names = t.owner_usernames(vec![bob.id]).await.expect("names");
-        assert_eq!(names.get(&bob.id).map(String::as_str), Some("bob"));
+        assert_eq!(
+            names.get(&bob.id).map(String::as_str),
+            Some(bob.id.to_string().as_str())
+        );
         assert!(
             t.owner_usernames(Vec::new())
                 .await
@@ -2017,7 +2028,8 @@ mod oauth2_client_lifecycle {
             )
             .await
             .expect("alice's client");
-            t.user_delete(&crate::role::Caller::Bootstrap, "alice")
+            let alice_user = t.user("alice").await.expect("alice");
+            t.user_delete_by_id(&crate::role::Caller::Bootstrap, alice_user.id)
                 .await
                 .expect("delete alice");
         }

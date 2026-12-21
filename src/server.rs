@@ -847,10 +847,7 @@ presets = [{ name = "Google", issuer_url = "https://accounts.google.com" }]
         let mail = state.mail_config("app.boot.test").expect("mail config");
         assert_eq!(mail.smtp.as_ref().expect("smtp").host, "mail.boot.test");
         // The SMS config resolves.
-        assert_eq!(
-            state.otp_config("app.boot.test").expect("otp").api_key,
-            "k"
-        );
+        assert_eq!(state.otp_config("app.boot.test").expect("otp").api_key, "k");
         // The picker presets resolve.
         let presets = state.presets_for("app.boot.test");
         assert_eq!(presets.len(), 1);
@@ -873,10 +870,12 @@ presets = [{ name = "Google", issuer_url = "https://accounts.google.com" }]
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        let dto: crate::seed::TenantDTO = toml::from_str(r#"
+        let dto: crate::seed::TenantDTO = toml::from_str(
+            r#"
 name = "bad"
 domains = [{ id = "bad.test", cors = [], cookie_scope = "-bad.scope" }]
-"#)
+"#,
+        )
         .expect("dto parses");
         let config = JanuxConfig {
             seed: Some(vec![dto]),

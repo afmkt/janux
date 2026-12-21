@@ -244,6 +244,7 @@ static INVALID_JWT: tokio::sync::OnceCell<InvalidJwt> = tokio::sync::OnceCell::c
 static TEST_STORE_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
 #[cfg(test)]
+#[allow(dead_code)] // fixture: not exercised by every target's tests
 fn test_store_runtime() -> &'static tokio::runtime::Runtime {
     TEST_STORE_RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()

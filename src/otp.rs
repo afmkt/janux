@@ -53,45 +53,6 @@ static OTP_FLOW_CACHE: LazyLock<EphemCache<String, String>> =
     LazyLock::new(|| EphemCache::new("otp_flows", Some(300)));
 
 impl Tenant {
-    /// Strict signup: create the user within this ceremony and
-    /// attach the mobile to it. Fails when the username pre-exists, so the
-    /// credential is never attached to a user this ceremony did not create.
-    /// All-or-nothing: if the attach fails (e.g. the mobile was claimed by
-    /// another user between `request` and `verify`), the just-created user
-    /// is rolled back so the username is not burned by an orphan row.
-    ///
-    /// Transitional: superseded by [`signup_user_mobile_nameless`] for the
-    /// credential-first ceremony; retained (and still exercised by tests)
-    /// until the name-based flows are removed wholesale.
-    #[allow(dead_code)]
-    pub async fn signup_user_mobile(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        // G-99: signup provisioning grants the builtin `guest` floor.
-        self.signup_provision(user_name).await?;
-        if let Err(e) = self.mobile_create(user_name, mobile).await {
-            // System-initiated rollback — 's gate does not apply.
-            self.user_delete(&crate::role::Caller::Bootstrap, user_name)
-                .await
-                .ok();
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// Strict signin: the mobile must already belong to `user_name`.
-    /// Nothing is attached.
-    ///
-    /// Transitional: superseded by [`signin_user_mobile_nameless`] for the
-    /// credential-first ceremony; retained until the name-based flows are
-    /// removed wholesale.
-    #[allow(dead_code)]
-    pub async fn signin_user_mobile(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        let user = self.user_by_mobile(mobile).await?;
-        if user.name.as_deref() != Some(user_name) {
-            return Err(anyhow::anyhow!("Mobile does not belong to this user"));
-        }
-        Ok(())
-    }
-
     /// Credential-first nameless signup (G-99 + D1): provisions a nameless
     /// identity within this ceremony, then attaches the mobile the completed
     /// OTP ceremony just proved. All-or-nothing: if the attach fails (e.g. the
@@ -120,6 +81,12 @@ impl Tenant {
         let user = self.user_by_mobile(mobile).await?;
         Ok(user)
     }
+    /// Test fixture: list by external join key (or every number in the
+    /// tenant with `None`). Production callers hold the user and call
+    /// [`all_mobiles_for_user`](Self::all_mobiles_for_user) — credential-first
+    /// (D1): there is no name-keyed listing in the product.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_mobiles(&mut self, username: Option<&str>) -> Result<Vec<OTP>> {
         if let Some(user_name) = username {
             let user = self.user(user_name).await?;
@@ -137,17 +104,18 @@ impl Tenant {
         }
     }
 
-    /// Paginated mobile (OTP) list for a user (or every user when `username` is
-    /// `None`) — the list-API sibling of [`all_mobiles`], mirroring
-    /// [`Tenant::totps_page`] minus the domain filter.
+    /// Test fixture: paginated mobile list by external join key (or every
+    /// user with `None`) — the list-API sibling of [`all_mobiles`].
+    /// Production callers hold the user and call
+    /// [`mobiles_page_for_user`](Self::mobiles_page_for_user).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobiles_page(
         &mut self,
         user: Option<&str>,
         limit: usize,
         offset: usize,
     ) -> Result<Page<OTP>> {
-        // Legacy name-based entry: resolve, then page by id. Session-scoped
-        // handlers hold the session's UUID and call the `_for_user` core.
         match user {
             Some(name) => {
                 let uid = self.user(name).await?.id;
@@ -187,10 +155,21 @@ impl Tenant {
         Ok(Page::from_rows(rows, limit, offset))
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobile_create(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        // Legacy name-based entry: resolve, then attach by id.
+        // Test fixture: resolve by external join key, then attach by id.
         let user = self.user(user_name).await?;
         self.mobile_create_for_user(user.id, mobile).await
+    }
+
+    /// UUID-keyed core (credential-first): lists one user's numbers by id —
+    /// no name resolution, so a nameless account lists too.
+    pub async fn all_mobiles_for_user(&mut self, user_id: uuid::Uuid) -> Result<Vec<OTP>> {
+        OTP::filter(OTP::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err(Into::into)
     }
 
     /// UUID-keyed core (credential-first): attaches a mobile to the user with
@@ -225,8 +204,10 @@ impl Tenant {
             .map_err(Into::into),
         }
     }
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobile_delete(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        // Legacy name-based entry: resolve, then delete by id.
+        // Test fixture: resolve by external join key, then delete by id.
         let user = self.user(user_name).await?;
         self.mobile_delete_for_user(user.id, mobile).await
     }
@@ -604,7 +585,11 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 let data_wrap = match OTP_FLOW_CACHE.get_one_shot(&flow_key).await {
                     Some(ceremony) => {
                         tenant
-                            .jwt_verify::<OtpData>(issuer.as_str(), &verify_reqest.mobile, &ceremony)
+                            .jwt_verify::<OtpData>(
+                                issuer.as_str(),
+                                &verify_reqest.mobile,
+                                &ceremony,
+                            )
                             .await
                     }
                     None => Err(anyhow::anyhow!("unknown OTP flow handle")),
@@ -737,14 +722,27 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             &format!("mobile:{}", req_request.mobile),
             &format!("user={},flow=remove", req_request.name),
         );
-        if let Ok(target) = tenant.user(&req_request.name).await
-            && let Err(e) = tenant.require_above_user(&caller, target.id).await
-        {
+        // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
+        // external id — `resolve_admin`); removal acts BY ID.
+        let target = match tenant.resolve_admin(&req_request.name).await {
+            Ok(t) => t,
+            Err(_) => {
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(MobileResponse {
+                    ok: false,
+                    code: StatusCode::BAD_REQUEST.as_u16(),
+                    msg: "Failure".to_string(),
+                    jwt: None,
+                }));
+                return;
+            }
+        };
+        if let Err(e) = tenant.require_above_user(&caller, target.id).await {
             crate::utils::render_admin_error(res, e);
             return;
         }
         if tenant
-            .mobile_delete(&req_request.name, &req_request.mobile)
+            .mobile_delete_for_user(target.id, &req_request.mobile)
             .await
             .is_ok()
         {
@@ -931,7 +929,9 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 Ok(id) => tenant.user_by_id(id).await.ok(),
                 Err(_) => None,
             },
-            (_, Some(n)) => tenant.user(n).await.ok(),
+            // Credential-first: an explicit target is an IDENTIFIER
+            // (`resolve_admin`) — UUID, email, mobile, or external id.
+            (_, Some(n)) => tenant.resolve_admin(n).await.ok(),
             _ => None,
         };
         if let Some(target) = target {
@@ -949,10 +949,7 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 crate::utils::render_admin_error(res, e);
                 return;
             }
-            if let Ok(page) = tenant
-                .mobiles_page_for_user(target.id, limit, offset)
-                .await
-            {
+            if let Ok(page) = tenant.mobiles_page_for_user(target.id, limit, offset).await {
                 // D2: the entry's owner label is DERIVED (email → mobile →
                 // UUID), never the going-away stored name.
                 let owner = tenant.get_username(&target).await;
@@ -1405,7 +1402,9 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }
     };
     // H3: the caller must outrank the target before we spend an SMS.
-    let target = match tenant.user(&req_request.name).await {
+    // Credential-first: `name` is an IDENTIFIER (`resolve_admin`); the proof
+    // token is bound to the RESOLVED account id (never the typed string).
+    let target = match tenant.resolve_admin(&req_request.name).await {
         Ok(t) => t,
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1481,12 +1480,14 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }
     };
     // Bind the proof token to the TARGET user (not the caller) so
-    // `attach_verify` can only attach to the vouched target.
+    // `attach_verify` can only attach to the vouched target — by the
+    // account's UUID, resolved once above.
+    let target_sub = target.id.to_string();
     if let Ok(token) = tenant
         .jwt_authenticate(
             issuer.as_str(),
             domain.as_str(),
-            &req_request.name,
+            &target_sub,
             &OtpAddData {
                 mobile: mobile.clone(),
             },
@@ -1584,7 +1585,9 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    let target = match tenant.user(&verify_request.name).await {
+    // Credential-first: `name` is an IDENTIFIER (`resolve_admin`); the token
+    // was bound to the resolved account id at `attach` time.
+    let target = match tenant.resolve_admin(&verify_request.name).await {
         Ok(t) => t,
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1608,12 +1611,12 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         .await;
     if let Some(stored_code) = stored
         && let Ok(data) = tenant
-            .jwt_verify::<OtpAddData>(&issuer, &verify_request.name, &verify_request.token)
+            .jwt_verify::<OtpAddData>(&issuer, &target.id.to_string(), &verify_request.token)
             .await
         && stored_code == verify_request.code
     {
         if tenant
-            .mobile_create(&verify_request.name, &data.mobile)
+            .mobile_create_for_user(target.id, &data.mobile)
             .await
             .is_ok()
         {
@@ -1715,9 +1718,14 @@ mod tests {
             // fixture user must already own her credential.
             tenant.mobile_create("alice", MOBILE).await.expect("mobile");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -2036,7 +2044,10 @@ mod tests {
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         // alice still owns MOBILE, and it still resolves to alice.
-        let owner = tenant.user_by_mobile(MOBILE).await.expect("mobile still owned");
+        let owner = tenant
+            .user_by_mobile(MOBILE)
+            .await
+            .expect("mobile still owned");
         let alice = tenant.user("alice").await.expect("alice");
         assert_eq!(owner.id, alice.id, "no new identity claimed the mobile");
         let mobiles = tenant.all_mobiles(Some("alice")).await.expect("mobiles");
@@ -2072,7 +2083,10 @@ mod tests {
             .user_by_mobile("13777777777")
             .await
             .expect("mobile owner");
-        assert_eq!(owner.name, None, "credential-first signup is nameless");
+        assert!(
+            owner.external_id.is_none(),
+            "credential-first signup carries no external id"
+        );
     }
 
     /// Signup is all-or-nothing: when the mobile already belongs to
@@ -2083,8 +2097,15 @@ mod tests {
         let (state, _tmp) = otp_test_env().await;
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
 
-        assert!(tenant.signup_user_mobile("dave", MOBILE).await.is_err());
-        assert!(tenant.user("dave").await.is_err());
+        // The claimed number refuses the ceremony, and the rollback left
+        // no orphan identity behind.
+        let before = tenant.users_count().await.expect("count");
+        assert!(tenant.signup_user_mobile_nameless(MOBILE).await.is_err());
+        let after = tenant.users_count().await.expect("count");
+        assert_eq!(
+            before, after,
+            "the failed ceremony rolled its identity back"
+        );
     }
 
     /// A signin ceremony must never attach: an unknown mobile is rejected
@@ -2240,7 +2261,7 @@ mod tests {
         for queried in ["13911112222", "139 1111 2222", "139-1111-2222"] {
             let owner = tenant.user_by_mobile(queried).await.expect("lookup folds");
             assert_eq!(
-                owner.name.as_deref().unwrap_or(""),
+                owner.external_id.as_deref().unwrap_or(""),
                 "mobileuser",
                 "query {queried:?}"
             );
@@ -2290,7 +2311,9 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -2563,7 +2586,9 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -2589,7 +2614,9 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "bob").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -2618,7 +2645,9 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -2738,7 +2767,9 @@ endpoint = "127.0.0.1:9"
                 .user_by_mobile("13777777777")
                 .await
                 .expect("attached mobile")
-                .name.as_deref().unwrap_or(""),
+                .external_id
+                .as_deref()
+                .unwrap_or(""),
             "alice"
         );
     }

@@ -995,9 +995,10 @@ pub async fn backchannel_pass(storage: &crate::db::Storage) {
         // success) — a full scan beats a timestamp-filter dependency.
         // Shared-DB scoping: only THIS tenant's tasks (an unscoped
         // `BackchannelTask::all()` would deliver every tenant's logout).
-        let Ok(tasks) = BackchannelTask::filter(BackchannelTask::fields().tenant_id().eq(&tenant.name))
-            .exec(&mut tenant.database)
-            .await
+        let Ok(tasks) =
+            BackchannelTask::filter(BackchannelTask::fields().tenant_id().eq(&tenant.name))
+                .exec(&mut tenant.database)
+                .await
         else {
             continue;
         };
@@ -1440,7 +1441,10 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
         return;
     }
     // Per-user quota, checked before any write.
-    match tenant.oauth2client_owned_count(domain.as_str(), owner).await {
+    match tenant
+        .oauth2client_owned_count(domain.as_str(), owner)
+        .await
+    {
         Ok(count) if count >= MAX_SELF_SERVICE_CLIENTS => {
             res.status_code(StatusCode::FORBIDDEN);
             res.render(Json(ApiProblem::forbidden_reason(&format!(
@@ -1520,7 +1524,9 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
     if let Err(e) = tenant.client_meta_save(&client_id, &meta).await {
         // Roll back rather than leave a half-registered client behind (as in
         // the DCR create path).
-        let _ = tenant.oauth2client_delete(domain.as_str(), &client_id).await;
+        let _ = tenant
+            .oauth2client_delete(domain.as_str(), &client_id)
+            .await;
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(&e.to_string())));
         return;
@@ -1711,7 +1717,10 @@ pub async fn self_delete_client(req: &mut Request, depot: &mut Depot, res: &mut 
     }
     // The shared soft-delete path: active=false + machine-token poison
     // (G-123), so any tokens the client ever minted stop validating.
-    if let Err(e) = tenant.oauth2client_delete(domain.as_str(), &body.client_id).await {
+    if let Err(e) = tenant
+        .oauth2client_delete(domain.as_str(), &body.client_id)
+        .await
+    {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(&e.to_string())));
         return;
@@ -2366,7 +2375,12 @@ mod tests {
                 .get_typed_mut::<crate::server::ServerState>()
                 .expect("ServerState");
             let mut tenant = state.storage.tenant_by_domain(HTTP_DOMAIN).expect("tenant");
-            tenant.user(DCR_TEST_USER).await.expect("test user").id.to_string()
+            tenant
+                .user(DCR_TEST_USER)
+                .await
+                .expect("test user")
+                .id
+                .to_string()
         };
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -2430,9 +2444,14 @@ mod tests {
             tenant.key_create(HTTP_DOMAIN, "key1").await.expect("key");
             tenant.user_create(DCR_TEST_USER).await.expect("dcr-tester");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -2702,8 +2721,8 @@ mod tests {
         let issuer = format!("http://{HTTP_DOMAIN}");
         let session_jwt = {
             let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
-            tenant
-                .signup_user_email("dave", "dave@example.com")
+            let dave = tenant
+                .signup_user_email_nameless("dave@example.com")
                 .await
                 .expect("user");
             tenant
@@ -2734,11 +2753,11 @@ mod tests {
                 .await
                 .expect("meta");
             tenant
-                .authenticate_jwt(
+                .authenticate_jwt_by_id(
                     &std::collections::HashSet::new(),
                     &issuer,
                     HTTP_DOMAIN,
-                    "dave",
+                    dave.id,
                     15,
                 )
                 .await
@@ -2841,7 +2860,10 @@ mod tests {
             let state = depot
                 .get_typed_mut::<crate::server::ServerState>()
                 .expect("ServerState");
-            let mut tenant = state.storage.tenant_by_domain(ACCOUNT_DOMAIN).expect("tenant");
+            let mut tenant = state
+                .storage
+                .tenant_by_domain(ACCOUNT_DOMAIN)
+                .expect("tenant");
             tenant.user(user).await.expect("test user").id.to_string()
         };
         depot.insert_typed(JwtVerify {
@@ -2888,7 +2910,11 @@ mod tests {
             .expect("enable self-service");
     }
 
-    async fn register_as(service: &salvo::Service, user: &str, body: serde_json::Value) -> StatusCode {
+    async fn register_as(
+        service: &salvo::Service,
+        user: &str,
+        body: serde_json::Value,
+    ) -> StatusCode {
         salvo::test::TestClient::post("http://account.local/account/oauth2client/register")
             .add_header("Host", ACCOUNT_DOMAIN, true)
             .add_header("x-test-user", user, true)
@@ -2905,26 +2931,25 @@ mod tests {
         user: &str,
         body: serde_json::Value,
     ) -> StatusCode {
-        salvo::test::TestClient::post(format!(
-            "http://account.local/account/oauth2client/{path}"
-        ))
-        .add_header("Host", ACCOUNT_DOMAIN, true)
-        .add_header("x-test-user", user, true)
-        .json(&body)
-        .send(service)
-        .await
-        .status_code
-        .expect("status")
+        salvo::test::TestClient::post(format!("http://account.local/account/oauth2client/{path}"))
+            .add_header("Host", ACCOUNT_DOMAIN, true)
+            .add_header("x-test-user", user, true)
+            .json(&body)
+            .send(service)
+            .await
+            .status_code
+            .expect("status")
     }
 
     /// GET the caller's own list; asserts 200 and returns the parsed body.
     async fn list_as(service: &salvo::Service, user: &str) -> serde_json::Value {
         use salvo::test::ResponseExt;
-        let mut res = salvo::test::TestClient::get("http://account.local/account/oauth2client/list")
-            .add_header("Host", ACCOUNT_DOMAIN, true)
-            .add_header("x-test-user", user, true)
-            .send(service)
-            .await;
+        let mut res =
+            salvo::test::TestClient::get("http://account.local/account/oauth2client/list")
+                .add_header("Host", ACCOUNT_DOMAIN, true)
+                .add_header("x-test-user", user, true)
+                .send(service)
+                .await;
         assert_eq!(res.status_code.expect("status"), StatusCode::OK);
         serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json")
     }

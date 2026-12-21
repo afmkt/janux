@@ -58,49 +58,6 @@ pub static MLINK_CACHE: LazyLock<EphemCache<String, String>> =
     LazyLock::new(|| EphemCache::new("magic_link_tokens", Some(900)));
 
 impl Tenant {
-    /// Strict signup: create the user within this ceremony and
-    /// attach the email to it. Fails when the username pre-exists, so the
-    /// credential is never attached to a user this ceremony did not create.
-    /// All-or-nothing: if the attach fails (e.g. the email was claimed by
-    /// another user between `request` and `verify`), the just-created user
-    /// is rolled back so the username is not burned by an orphan row.
-    ///
-    /// Transitional: superseded by [`signup_user_email_nameless`] for the
-    /// credential-first ceremony; retained (and still exercised by tests)
-    /// until the name-based flows are removed wholesale.
-    #[allow(dead_code)]
-    pub async fn signup_user_email(&mut self, user_name: &str, email: &str) -> Result<()> {
-        // G-99: signup provisioning grants the builtin `guest` floor.
-        self.signup_provision(user_name).await?;
-        // The completed magic-link ceremony proved ownership of the address.
-        if let Err(e) = self.email_create_verified(user_name, email).await {
-            // System-initiated rollback — 's gate does not apply.
-            self.user_delete(&crate::role::Caller::Bootstrap, user_name)
-                .await
-                .ok();
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// Strict signin: the email must already belong to `user_name`.
-    /// Nothing is attached. The completed magic-link ceremony is a fresh
-    /// proof of ownership, so an unverified row (SCIM-provisioned or a
-    /// pre-M3 legacy row) converges to verified here.
-    ///
-    /// Transitional: superseded by [`signin_user_email_nameless`] for the
-    /// credential-first ceremony; retained until the name-based flows are
-    /// removed wholesale.
-    #[allow(dead_code)]
-    pub async fn signin_user_email(&mut self, user_name: &str, email: &str) -> Result<()> {
-        let user = self.user_by_email(email).await?;
-        if user.name.as_deref() != Some(user_name) {
-            return Err(anyhow::anyhow!("Email does not belong to this user"));
-        }
-        self.email_mark_verified(email).await?;
-        Ok(())
-    }
-
     /// Credential-first nameless signup (G-99 + D1): provisions a nameless
     /// identity within this ceremony, then attaches the address the completed
     /// magic-link ceremony just proved. All-or-nothing: if the attach fails
@@ -131,9 +88,14 @@ impl Tenant {
         Ok(user)
     }
 
+    /// Test fixture: list one user's addresses by external join key (or every
+    /// address in the tenant with `None`). Production paths hold the user
+    /// already and call [`all_emails_for_user`](Self::all_emails_for_user) —
+    /// credential-first (D1): there is no name-keyed listing in the product.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_emails(&mut self, username: Option<&str>) -> Result<Vec<Email>> {
         if let Some(user_name) = username {
-            // Legacy name-based entry: resolve, then list by id.
             let user = self.user(user_name).await?;
             self.all_emails_for_user(user.id).await
         } else {
@@ -155,17 +117,17 @@ impl Tenant {
             .map_err(Into::into)
     }
 
-    /// Paginated email list for a user (or every user when `username` is
-    /// `None`) — the list-API sibling of [`all_emails`], mirroring
-    /// [`Tenant::totps_page`] minus the domain filter (email carries no domain).
+    /// Test fixture: paginated email list by external join key (or every
+    /// user with `None`) — the list-API sibling of [`all_emails`]. Production
+    /// callers hold the user and call [`emails_page_for_user`](Self::emails_page_for_user).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn emails_page(
         &mut self,
         user: Option<&str>,
         limit: usize,
         offset: usize,
     ) -> Result<Page<Email>> {
-        // Legacy name-based entry: resolve, then page by id. Session-scoped
-        // handlers hold the session's UUID and call the `_for_user` core.
         match user {
             Some(name) => {
                 let uid = self.user(name).await?.id;
@@ -210,6 +172,8 @@ impl Tenant {
     /// `email_verified: false` for it (M3). Re-attaching an address the same
     /// user already owns is an idempotent no-op — it never downgrades a
     /// verified row.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_create(&mut self, user_name: &str, email: &str) -> Result<()> {
         self.email_create_inner(user_name, email, false).await
     }
@@ -219,17 +183,21 @@ impl Tenant {
     /// during social provisioning. Re-attaching an address the same user
     /// already owns UPGRADES it to verified: the self-service convergence
     /// path for SCIM-provisioned and pre-M3 legacy rows.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_create_verified(&mut self, user_name: &str, email: &str) -> Result<()> {
         self.email_create_inner(user_name, email, true).await
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     async fn email_create_inner(
         &mut self,
         user_name: &str,
         email: &str,
         verified: bool,
     ) -> Result<()> {
-        // Legacy name-based entry: resolve, then attach by id.
+        // Test fixture: resolve by external join key, then attach by id.
         let user = self.user(user_name).await?;
         self.email_create_for_user(user.id, email, verified).await
     }
@@ -237,9 +205,9 @@ impl Tenant {
     /// UUID-keyed core (credential-first): attaches an email to the user with
     /// the given id. G-105 canonicalization lives here — the single choke
     /// point where every attach path (signup, add flow, admin vouch, social
-    /// provisioning, SCIM) agrees on ONE spelling per mailbox. ASCII case-fold
-    /// + trim; the ceremony already proved deliverability, so there is no
-    /// syntax policing here. Nameless signup passes a freshly-provisioned
+    /// provisioning, SCIM) agrees on ONE spelling per mailbox: ASCII
+    /// case-fold and trim — the ceremony already proved deliverability, so
+    /// there is no syntax policing here. Nameless signup passes a freshly-provisioned
     /// identity's id directly, with no name to resolve.
     pub async fn email_create_for_user(
         &mut self,
@@ -315,6 +283,8 @@ impl Tenant {
             _ => Ok(()),
         }
     }
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_delete(&mut self, user_name: &str, email: &str) -> Result<()> {
         let email = email.trim().to_lowercase(); // G-105
         let user = self.user(user_name).await?;
@@ -508,11 +478,7 @@ fn resolve_brand(pages: Option<&DomainPages>) -> BrandContext {
 /// gone: one loading path for pages and templates, and a configured name is
 /// now either an override-tree file or the embedded default — never an
 /// arbitrary disk location.
-fn read_template_lang(
-    base: &str,
-    lang: &str,
-    pages: Option<&DomainPages>,
-) -> Option<String> {
+fn read_template_lang(base: &str, lang: &str, pages: Option<&DomainPages>) -> Option<String> {
     let stem = base.strip_suffix(".html").unwrap_or(base);
     let mut names: Vec<String> = Vec::new();
     if lang != "en" {
@@ -577,9 +543,10 @@ fn resolve_lang(
     ];
     for tag in candidates.into_iter().flatten().filter(|t| !t.is_empty()) {
         let lang = tag.split('-').next().unwrap_or("");
-        if let Some(hit) = available.iter().find(|a| {
-            a.as_str() == tag.as_str() || a.split('-').next().unwrap_or("") == lang
-        }) {
+        if let Some(hit) = available
+            .iter()
+            .find(|a| a.as_str() == tag.as_str() || a.split('-').next().unwrap_or("") == lang)
+        {
             return hit.clone();
         }
     }
@@ -717,13 +684,7 @@ fn build_magic_link(
         let origin = Url::parse(issuer)?;
         let host = origin.host_str().ok_or(url::ParseError::EmptyHost)?;
         let port = origin.port().map(|p| format!(":{p}")).unwrap_or_default();
-        let mut url = format!(
-            "{}://{}{}{}",
-            origin.scheme(),
-            host,
-            port,
-            template.path()
-        );
+        let mut url = format!("{}://{}{}{}", origin.scheme(), host, port, template.path());
         if let Some(query) = template.query() {
             url.push('?');
             url.push_str(query);
@@ -804,9 +765,15 @@ async fn prepare_magic_link<'a>(
     let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
         "No email template resolvable — check the `template` config and the embedded verify.html",
     )?;
-    let content =
-        render_email(mailer.common(), &email, &subject, link.as_str(), &template, &brand)
-            .map_err(|e| format!("Failed to render email: {e}"))?;
+    let content = render_email(
+        mailer.common(),
+        &email,
+        &subject,
+        link.as_str(),
+        &template,
+        &brand,
+    )
+    .map_err(|e| format!("Failed to render email: {e}"))?;
     Ok((token, mailer, subject, content))
 }
 
@@ -860,7 +827,10 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
     // Override dirs for the resolved domain: the email slots (template,
     // brand.css, brand.json) resolve through the same chain as the pages.
-    let pages = state.pages_dirs.get(domain.as_str()).map(|r| r.value().clone());
+    let pages = state
+        .pages_dirs
+        .get(domain.as_str())
+        .map(|r| r.value().clone());
     if let Some(req_request) = extract::<ReqRequest>(req, None).await {
         if !crate::utils::send_throttle_allows(
             &format!("{domain}|email:{}", req_request.email.to_lowercase()),
@@ -884,7 +854,9 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         // Accept-Language fallback, validated against the locale index.
         let lang = resolve_lang(
             req_request.lang.as_deref(),
-            req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+            req.headers()
+                .get("accept-language")
+                .and_then(|v| v.to_str().ok()),
             pages.as_ref(),
         );
         if req_request.email.trim().is_empty() {
@@ -1048,10 +1020,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         issuer.as_str(),
                         domain.as_ref(),
                         user_id,
-                        crate::utils::clamped_token_lifetime_minutes(
-                            verify_reqest.lifetime,
-                            15,
-                        ),
+                        crate::utils::clamped_token_lifetime_minutes(verify_reqest.lifetime, 15),
                     )
                     .await
                 {
@@ -1137,14 +1106,27 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             &format!("email:{}", req_request.email),
             &format!("user={},flow=remove", req_request.name),
         );
-        if let Ok(target) = tenant.user(&req_request.name).await
-            && let Err(e) = tenant.require_above_user(&caller, target.id).await
-        {
+        // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
+        // external id — `resolve_admin`); removal acts BY ID.
+        let target = match tenant.resolve_admin(&req_request.name).await {
+            Ok(t) => t,
+            Err(_) => {
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(EmailResponse {
+                    ok: false,
+                    code: StatusCode::BAD_REQUEST.as_u16(),
+                    msg: "Failure".to_string(),
+                    jwt: None,
+                }));
+                return;
+            }
+        };
+        if let Err(e) = tenant.require_above_user(&caller, target.id).await {
             crate::utils::render_admin_error(res, e);
             return;
         }
         if tenant
-            .email_delete(&req_request.name, &req_request.email)
+            .email_delete_for_user(target.id, &req_request.email)
             .await
             .is_ok()
         {
@@ -1316,7 +1298,9 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             &format!("email:{email}"),
             &format!("user={},flow=attach,verified", req_request.name),
         );
-        let target = match tenant.user(&req_request.name).await {
+        // Credential-first: `name` is an IDENTIFIER (`resolve_admin`);
+        // the vouch acts BY ID.
+        let target = match tenant.resolve_admin(&req_request.name).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -1335,10 +1319,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             crate::utils::render_admin_error(res, e);
             return;
         }
-        match tenant
-            .email_create_verified(&req_request.name, &email)
-            .await
-        {
+        match tenant.email_create_for_user(target.id, &email, true).await {
             Ok(()) => {
                 res.status_code(StatusCode::OK);
                 res.render(Json(EmailResponse {
@@ -1432,7 +1413,9 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 Ok(id) => tenant.user_by_id(id).await.ok(),
                 Err(_) => None,
             },
-            (_, Some(n)) => tenant.user(n).await.ok(),
+            // Credential-first: an explicit target is an IDENTIFIER
+            // (`resolve_admin`) — UUID, email, mobile, or external id.
+            (_, Some(n)) => tenant.resolve_admin(n).await.ok(),
             _ => None,
         };
         if let Some(target) = target {
@@ -1450,10 +1433,7 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 crate::utils::render_admin_error(res, e);
                 return;
             }
-            if let Ok(page) = tenant
-                .emails_page_for_user(target.id, limit, offset)
-                .await
-            {
+            if let Ok(page) = tenant.emails_page_for_user(target.id, limit, offset).await {
                 // D2: the entry's owner label is DERIVED (email → mobile →
                 // UUID), never the going-away stored name.
                 let owner = tenant.get_username(&target).await;
@@ -1518,7 +1498,6 @@ struct PreparedAddMail {
     content: String,
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Prepare the email-add ceremony: issue the add JWT and render the mail.
 /// Credential-first: `user_sub` is the session user's UUID — the JWT `sub`
 /// that `add_verify` checks against the completing session, never a name.
@@ -1564,9 +1543,15 @@ async fn prepare_add_email_ceremony(
     let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
         "No email template resolvable — check the `template` config and the embedded verify.html",
     )?;
-    let content =
-        render_email(mailer.common(), email, &subject, link.as_str(), &template, &brand)
-            .map_err(|e| e.to_string())?;
+    let content = render_email(
+        mailer.common(),
+        email,
+        &subject,
+        link.as_str(),
+        &template,
+        &brand,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(PreparedAddMail {
         token,
         mailer,
@@ -1666,7 +1651,10 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
     // Override dirs for the resolved domain (email slots, as in `request`).
-    let pages = state.pages_dirs.get(domain.as_str()).map(|r| r.value().clone());
+    let pages = state
+        .pages_dirs
+        .get(domain.as_str())
+        .map(|r| r.value().clone());
     if let Some(req_request) = extract::<EmailAddRequest>(req, None).await {
         // G-105: the data layer canonicalizes (see `email_create_inner`).
         let email = req_request.email.trim().to_string();
@@ -1695,7 +1683,9 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // #6: request-time language signal, as in `request`.
             let lang = resolve_lang(
                 req_request.lang.as_deref(),
-                req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+                req.headers()
+                    .get("accept-language")
+                    .and_then(|v| v.to_str().ok()),
                 pages.as_ref(),
             );
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
@@ -2067,9 +2057,14 @@ mod tests {
                 .await
                 .expect("email");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -2184,11 +2179,10 @@ mod tests {
                 .await
                 .expect("builtin role");
         }
-        tenant
-            .signup_user_email("newcomer", "newcomer@example.com")
+        let user = tenant
+            .signup_user_email_nameless("newcomer@example.com")
             .await
             .expect("signup");
-        let user = tenant.user("newcomer").await.expect("provisioned");
         let roles = tenant.user_roles(user.id).await.expect("roles");
         let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(names, vec!["guest"], "signup lands on the guest floor");
@@ -2214,7 +2208,10 @@ mod tests {
             .signup_user_email_nameless("newcomer@example.com")
             .await
             .expect("nameless signup");
-        assert_eq!(user.name, None, "the identity is nameless");
+        assert!(
+            user.external_id.is_none(),
+            "the identity carries no external id"
+        );
         let emails = tenant.user_email(user.id).await.expect("emails");
         let row = emails
             .iter()
@@ -2244,10 +2241,12 @@ mod tests {
 
         // A claimed address fails (all-or-nothing guard; the temp user is rolled
         // back, so the address still resolves to the original owner).
-        assert!(tenant
-            .signup_user_email_nameless("newcomer@example.com")
-            .await
-            .is_err());
+        assert!(
+            tenant
+                .signup_user_email_nameless("newcomer@example.com")
+                .await
+                .is_err()
+        );
         assert_eq!(
             tenant
                 .user_by_email("newcomer@example.com")
@@ -2270,8 +2269,7 @@ mod tests {
         // a takeover attempt.
         let token = issue_ceremony_for(&state, "alice", ALICE_EMAIL, true).await;
 
-        let (status, body) =
-            post_verify(&service, &serde_json::json!({ "token": token })).await;
+        let (status, body) = post_verify(&service, &serde_json::json!({ "token": token })).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_ne!(body["ok"], true);
 
@@ -2298,8 +2296,7 @@ mod tests {
         let service = email_service(state.clone());
         let token = issue_ceremony_for(&state, "carol", "carol@example.com", true).await;
 
-        let (status, body) =
-            post_verify(&service, &serde_json::json!({ "token": token })).await;
+        let (status, body) = post_verify(&service, &serde_json::json!({ "token": token })).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["ok"], true);
 
@@ -2308,10 +2305,15 @@ mod tests {
             .user_by_email("carol@example.com")
             .await
             .expect("email owner");
-        assert_eq!(owner.name, None, "credential-first signup is nameless");
+        assert!(
+            owner.external_id.is_none(),
+            "credential-first signup carries no external id"
+        );
         let emails = tenant.user_email(owner.id).await.expect("emails");
         assert!(
-            emails.iter().any(|e| e.id == "carol@example.com" && e.verified),
+            emails
+                .iter()
+                .any(|e| e.id == "carol@example.com" && e.verified),
             "address attached verified"
         );
     }
@@ -2324,8 +2326,20 @@ mod tests {
         let (state, _tmp) = email_test_env().await;
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
 
-        assert!(tenant.signup_user_email("dave", ALICE_EMAIL).await.is_err());
-        assert!(tenant.user("dave").await.is_err());
+        // The claimed address refuses the ceremony, and the rollback left
+        // no orphan identity behind.
+        let before = tenant.users_count().await.expect("count");
+        assert!(
+            tenant
+                .signup_user_email_nameless(ALICE_EMAIL)
+                .await
+                .is_err()
+        );
+        let after = tenant.users_count().await.expect("count");
+        assert_eq!(
+            before, after,
+            "the failed ceremony rolled its identity back"
+        );
     }
 
     /// Legit signin: the email's owner gets a session; nothing is attached.
@@ -2550,7 +2564,7 @@ mod tests {
                 .await
                 .expect("folded lookup resolves");
             assert_eq!(
-                owner.name.as_deref().unwrap_or(""),
+                owner.external_id.as_deref().unwrap_or(""),
                 "folder",
                 "query {queried:?}"
             );
@@ -2732,7 +2746,7 @@ mod tests {
                 .user_by_email("newbie@example.com")
                 .await
                 .expect("attached lowercase");
-            assert_eq!(owner.name.as_deref().unwrap_or(""), "newbie");
+            assert_eq!(owner.external_id.as_deref().unwrap_or(""), "newbie");
             let emails = tenant.all_emails(Some("newbie")).await.expect("emails");
             assert!(
                 emails.iter().any(|e| e.verified),
@@ -3057,7 +3071,9 @@ base_url = "{base_url}"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -3083,7 +3099,9 @@ base_url = "{base_url}"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "bob").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -3234,7 +3252,9 @@ base_url = "{base_url}"
                 .user_by_email("alice2@example.com")
                 .await
                 .expect("attached email")
-                .name.as_deref().unwrap_or(""),
+                .external_id
+                .as_deref()
+                .unwrap_or(""),
             "alice"
         );
     }
@@ -3326,7 +3346,10 @@ base_url = "{base_url}"
         );
         assert_eq!(tokens.get("primary").map(String::as_str), Some("#be4bdb"));
         assert_eq!(tokens.get("on_primary").map(String::as_str), Some("#fff"));
-        assert!(!tokens.contains_key("derived"), "computed values are skipped");
+        assert!(
+            !tokens.contains_key("derived"),
+            "computed values are skipped"
+        );
         assert!(!tokens.contains_key("ref"), "var() references are skipped");
         assert!(!tokens.contains_key("mantine_primary_color_filled"));
     }
@@ -3469,7 +3492,10 @@ base_url = "{base_url}"
         };
         assert_eq!(email_subject("de", Some(&pages), false), "Janux-Anmeldung");
         // key absent from de.json → en.json seed
-        assert_eq!(email_subject("de", Some(&pages), true), "Confirm your email");
+        assert_eq!(
+            email_subject("de", Some(&pages), true),
+            "Confirm your email"
+        );
     }
 
     /// #7: a Tera SYNTAX error fails validation (boot, fail-closed); the
@@ -3507,12 +3533,18 @@ base_url = "{base_url}"
             Some("#ffffff")
         );
         assert!(
-            brand.tokens.get("font").is_some_and(|f| f.starts_with("'Inter'")),
+            brand
+                .tokens
+                .get("font")
+                .is_some_and(|f| f.starts_with("'Inter'")),
             "shipped brand.css overrides the font seed: {:?}",
             brand.tokens.get("font")
         );
         assert_eq!(brand.name.as_deref(), Some("Janux"));
-        assert!(brand.logo.is_none(), "the default manifest declares no logo");
+        assert!(
+            brand.logo.is_none(),
+            "the default manifest declares no logo"
+        );
     }
     // ── M3: email verification provenance ──────────────────────────────────
 
@@ -3632,7 +3664,9 @@ base_url = "{base_url}"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
@@ -3660,7 +3694,9 @@ base_url = "{base_url}"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("state");
         let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,

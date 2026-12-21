@@ -1,5 +1,5 @@
-use crate::config::OnConflict;
 use crate::apikey::ApiKey;
+use crate::config::OnConflict;
 use crate::db::Tenant;
 use crate::email::Email;
 use crate::idp::OAuth2Client;
@@ -54,11 +54,15 @@ impl UserDTO {
     /// `on_conflict = "update"` (or at first boot); under the `warning`
     /// default the drift warning names it instead.
     pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
-        let existing = tenant.user(&self.name).await.ok();
+        // Credential-first (D1): the seed entry's `name` is the account's
+        // EXTERNAL JOIN KEY (`User.external_id`), never a stored login name.
+        // Idempotency across restarts keys on it — the same role the SCIM
+        // `externalId` plays for provisioning systems.
+        let existing = tenant.user_by_external_id(&self.name).await.ok();
         let existed = existing.is_some();
         let user = match existing {
             Some(u) => Ok(u),
-            None => tenant.user_create(&self.name).await,
+            None => tenant.user_create_external(Some(&self.name)).await,
         };
         if let Ok(user) = user {
             // Seeding must be idempotent across restarts: query the roles
@@ -76,7 +80,7 @@ impl UserDTO {
                 // A brand-new row is an INSERT — converge it freely, email
                 // included.
                 self.converge(tenant, &user, &current_roles).await?;
-                self.attach_email(tenant).await?;
+                self.attach_email(tenant, &user).await?;
             } else {
                 let drift = self.seed_drift(&user, &current_roles, tenant).await?;
                 if !drift.is_empty() {
@@ -84,9 +88,9 @@ impl UserDTO {
                         OnConflict::Warning => warn_user_seed_drift(&user, &drift),
                         OnConflict::Update => {
                             self.converge(tenant, &user, &current_roles).await?;
-                            self.attach_email(tenant).await?;
+                            self.attach_email(tenant, &user).await?;
                             tracing::info!(
-                                user = %user.name.as_deref().unwrap_or(""),
+                                user = %user.id,
                                 tenant = %user.tenant_id,
                                 drifted = %drift.join("; "),
                                 "user seed: on_conflict = \"update\" — applied \
@@ -112,11 +116,11 @@ impl UserDTO {
         if user.active != self.active {
             if self.active {
                 tenant
-                    .user_activate(&crate::role::Caller::Bootstrap, &self.name)
+                    .user_activate_by_id(&crate::role::Caller::Bootstrap, user.id)
                     .await?;
             } else {
                 tenant
-                    .user_deactivate(&crate::role::Caller::Bootstrap, &self.name)
+                    .user_deactivate_by_id(&crate::role::Caller::Bootstrap, user.id)
                     .await?;
             }
         }
@@ -125,14 +129,14 @@ impl UserDTO {
             for role in &self.roles {
                 if !current_roles.contains(role) {
                     tenant
-                        .user_add_role(&crate::role::Caller::Bootstrap, &self.name, role)
+                        .user_add_role_by_id(&crate::role::Caller::Bootstrap, user.id, role)
                         .await?;
                 }
             }
             for role in current_roles {
                 if !self.roles.contains(role) {
                     tenant
-                        .user_del_role(&crate::role::Caller::Bootstrap, &self.name, role)
+                        .user_del_role_by_id(&crate::role::Caller::Bootstrap, user.id, role)
                         .await?;
                 }
             }
@@ -145,11 +149,12 @@ impl UserDTO {
     /// address owned by ANOTHER user fails the boot loudly instead of
     /// silently stealing it. Runs only where the flag allows a write: a
     /// fresh user, or an existing one under `on_conflict = "update"`.
-    async fn attach_email(&self, tenant: &mut Tenant) -> Result<()> {
+    async fn attach_email(&self, tenant: &mut Tenant, user: &User) -> Result<()> {
         if let Some(email) = &self.email {
-            tenant
-                .email_create_verified(&self.name, &email.to_lowercase())
-                .await?;
+            // Credential-first (D1): the vouched address is attached BY ID —
+            // the seed row is nameless, anchored by its external id and this
+            // verified credential (G-131).
+            tenant.email_create_for_user(user.id, email, true).await?;
         }
         Ok(())
     }
@@ -181,10 +186,7 @@ impl UserDTO {
         if let Some(email) = &self.email
             && tenant.user_by_email(email).await.is_err()
         {
-            drift.push(format!(
-                "email {} missing (config)",
-                email.to_lowercase()
-            ));
+            drift.push(format!("email {} missing (config)", email.to_lowercase()));
         }
         Ok(drift)
     }
@@ -207,7 +209,7 @@ fn warn_user_seed_drift(user: &User, drift: &[String]) {
         return;
     }
     tracing::warn!(
-        user = %user.name.as_deref().unwrap_or(""),
+        user = %user.id,
         tenant = %user.tenant_id,
         drifted = %drift.join("; "),
         "user seed entry matches an existing user but the config has drifted \
@@ -218,28 +220,24 @@ fn warn_user_seed_drift(user: &User, drift: &[String]) {
 }
 
 #[derive(Debug, toasty::Model, Clone)]
-#[unique(tenant_id, name)]
 pub struct User {
     /// Opaque surrogate key (UUIDv7, auto-assigned). SCIM `id`, JWT `sub`,
-    /// and every FK reference this — never the mutable `name`.
+    /// and every FK reference this — the account has no login name any
+    /// more (credential-first D1): display names are DERIVED from the
+    /// credential chain (`get_username`).
     #[key]
     #[auto]
     pub id: uuid::Uuid,
 
     #[index]
     pub tenant_id: String,
-    /// Legacy login name (SCIM `userName`), TRANSITIONAL — being removed in
-    /// favor of names derived from credentials (credential-first-identity
-    /// D1). `NULL` for nameless accounts; unique-when-present while it
-    /// survives. Never an authentication input: resolution runs through the
-    /// credential chain (`resolve`) or the UUID, and display uses
-    /// `get_username`.
-    pub name: Option<String>,
 
     /// IdP-side join key (SCIM `externalId`): the identifier the
     /// provisioning system uses for this account. Unique so a sync source
     /// cannot bind two accounts to the same external identity; NULL for
-    /// accounts not provisioned externally.
+    /// accounts not provisioned externally. Admin/lifecycle surfaces may
+    /// target an account by it (`resolve_admin`) — it is a join key, never
+    /// a login credential (ceremonies resolve through the chain only).
     #[default(None)]
     pub external_id: Option<String>,
 
@@ -296,25 +294,6 @@ impl User {
     }
 }
 
-/// Username charset gate (G-105). The username is the one identifier
-/// never verified out-of-band, and it travels through magic-link query
-/// params, JWT claims, SCIM location paths and the `actor` field of every
-/// audit line — a conservative allowlist keeps it URL-, log- and
-/// claim-safe. `@` is allowed because SCIM userNames and seeded admins
-/// are email-shaped. This is a CHARSET gate only — it does not fold case.
-/// The authoritative case-fold (G-145, RFC 7644 s7.8) lives at the choke
-/// points: `user_create` and `user_rename` canonicalize the stored `name`
-/// to ASCII-lowercase and the lookup `user()` folds its input — the same
-/// model the email path uses (`email_create_inner`, G-105). Every surface
-/// (admin, SCIM, seed, signup) thus agrees on one canonical spelling.
-pub fn valid_username(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().count() <= 254
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'))
-}
-
 /// Partially mask an email for low-trust display surfaces (D4): keep the
 /// first local-part character and the full domain — `alice@corp.com` becomes
 /// `a***@corp.com`. Tenant-admin surfaces show the full address; masking is
@@ -348,38 +327,6 @@ pub fn mask_mobile(mobile: &str) -> String {
 
 impl Tenant {
     // user CRUD
-    /// Provision a SELF-SIGNUP user (G-99, owner decision 2026-09-08):
-    /// open signup is the model — a completed ceremony (verified email,
-    /// SMS code, or IdP-asserted identity) is sufficient proof-of-person-
-    /// hood for an IDENTITY. The identity is created holding the builtin
-    /// `guest` role (level 20): the standard policy set binds nothing to
-    /// guest, so default-deny RBAC still leaves the new user with zero
-    /// reachable governed surfaces, but they get an explicit floor in the
-    /// role hierarchy, a positive `roles: ["guest"]` claim for RPs to
-    /// gate on (instead of an empty array), and a hook a tenant can
-    /// deliberately widen. Admin/SCIM/seed creation paths keep using
-    /// `user_create` directly — their roles are explicit.
-    pub async fn signup_provision(&mut self, user_name: &str) -> Result<()> {
-        self.user_create(user_name).await?;
-        // Builtins are immutable (`role_delete` refuses them), so `guest`
-        // exists on every bootstrapped tenant; should it somehow be
-        // missing, the signup stands as a roleless identity (the
-        // pre-decision posture) rather than failing.
-        if self.role("guest").await.is_ok()
-            && let Err(e) = self
-                .user_add_role(&crate::role::Caller::Bootstrap, user_name, "guest")
-                .await
-        {
-            // All-or-nothing like the factor signup helpers: don't leave a
-            // half-provisioned user behind.
-            self.user_delete(&crate::role::Caller::Bootstrap, user_name)
-                .await
-                .ok();
-            return Err(e);
-        }
-        Ok(())
-    }
-
     /// Provision a NAMELESS self-signup user (G-99 + credential-first D1):
     /// creates the identity with `name = NULL`, grants the builtin `guest`
     /// floor by id, and returns the created user so the caller can mint a
@@ -392,7 +339,6 @@ impl Tenant {
     /// provisioning, never by a stored name.
     pub async fn signup_provision_nameless(&mut self) -> Result<User> {
         let user = toasty::create!(User {
-            name: None,
             tenant_id: self.name.clone(),
             active: true
         })
@@ -416,22 +362,22 @@ impl Tenant {
         Ok(user)
     }
 
-    pub async fn user_create(&mut self, name: &str) -> Result<User> {
-        // G-105 / G-145: the username is the one identifier never verified
-        // out-of-band, so it is canonicalized here at the single
-        // creation choke point (signup, admin, SCIM and seed all funnel
-        // through): gate the charset, THEN ASCII case-fold — mirroring
-        // `email_create_inner`. Folding here makes `userName` case-
-        // insensitive for EVERY surface (RFC 7644 s7.8); the SCIM
-        // boundary no longer folds on its own.
-        if !valid_username(name) {
-            return Err(anyhow::anyhow!(
-                "invalid username: ASCII letters, digits and . _ @ - only, 1-254 chars"
-            ));
+    /// Provision a NAMELESS account, optionally carrying the external join
+    /// key (seed entries and the admin `user/add` surface key idempotency
+    /// and binding on it — D1: there is no stored login name). A present
+    /// `external_id` must be unclaimed: the duplicate is refused so a sync
+    /// source or a repeated admin call cannot bind two accounts to one
+    /// external identity. Roles are NOT granted here — callers that need
+    /// the guest floor use [`signup_provision_nameless`](Self::signup_provision_nameless).
+    pub async fn user_create_external(&mut self, external_id: Option<&str>) -> Result<User> {
+        if let Some(eid) = external_id
+            && self.user_by_external_id(eid).await.is_ok()
+        {
+            return Err(anyhow::anyhow!("external id '{eid}' already exists"));
         }
         toasty::create!(User {
-            name: Some(name.to_lowercase()),
             tenant_id: self.name.clone(),
+            external_id: external_id.map(|s| s.to_string()),
             active: true
         })
         .exec(&mut self.database)
@@ -439,18 +385,34 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    /// Wire-boundary lookup: login name (SCIM `userName`) -> user.
-    /// Case-insensitive: the stored form is canonical (lowercase, via
-    /// `user_create`/`user_rename`, G-145), so the query folds —
-    /// one canonical spelling resolves for every surface that names a user.
-    pub async fn user(&mut self, name: &str) -> Result<User> {
-        let key = name.to_lowercase();
-        let mut rows: Vec<User> = User::filter(User::fields().name().eq(&key))
+    /// Join-key lookup (seed idempotency, SCIM `externalId`, admin target
+    /// resolution via [`resolve_admin`](Self::resolve_admin)).
+    pub async fn user_by_external_id(&mut self, external_id: &str) -> Result<User> {
+        let mut rows: Vec<User> = User::filter(User::fields().external_id().eq(external_id))
             .exec(&mut self.database)
             .await
             .map_err(anyhow::Error::from)?;
         rows.pop()
-            .ok_or_else(|| anyhow::anyhow!("user '{name}' not found"))
+            .ok_or_else(|| anyhow::anyhow!("user with external id '{external_id}' not found"))
+    }
+
+    /// Test fixture: provision an account carrying `name` as its external
+    /// join key (case-folded, mirroring the old canonical-name contract so
+    /// fixture lookups stay case-insensitive). Production code provisions
+    /// through [`user_create_external`](Self::user_create_external) /
+    /// [`signup_provision_nameless`](Self::signup_provision_nameless) —
+    /// there is no login name to pass any more.
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
+    pub async fn user_create(&mut self, name: &str) -> Result<User> {
+        self.user_create_external(Some(&name.to_lowercase())).await
+    }
+
+    /// Test fixture: lookup by external join key (see [`user_create`]).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
+    pub async fn user(&mut self, name: &str) -> Result<User> {
+        self.user_by_external_id(&name.to_lowercase()).await
     }
 
     /// Surrogate-key lookup (JWT `sub` / SCIM `id` / FK traversal).
@@ -474,12 +436,6 @@ impl Tenant {
     /// contract (DESIGN §6, G-87) means the guard is the only writer.
     /// Actor-level audit of who flipped whom now exists at the HTTP layer
     /// (G-89: `target=user:<name>`, `detail=active=<bool>`, `actor=<who>`).
-    pub async fn user_activate(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
-        // Legacy name-based entry: resolve, then act by id.
-        let user = self.user(name).await?;
-        self.user_activate_by_id(caller, user.id).await
-    }
-
     /// UUID-keyed core (credential-first): activates by id with the same
     /// H3 gate — works for nameless accounts (SCIM-provisioned identities).
     pub async fn user_activate_by_id(
@@ -494,17 +450,6 @@ impl Tenant {
             .await
             .map(|_| ())
             .map_err(Into::into)
-    }
-
-    /// gate: same as `user_activate`.
-    pub async fn user_deactivate(
-        &mut self,
-        caller: &crate::role::Caller,
-        name: &str,
-    ) -> Result<()> {
-        // Legacy name-based entry: resolve, then act by id.
-        let user = self.user(name).await?;
-        self.user_deactivate_by_id(caller, user.id).await
     }
 
     /// UUID-keyed core (credential-first): deactivates by id. The API-key
@@ -522,12 +467,6 @@ impl Tenant {
             .await
             .map(|_| ())
             .map_err(Into::into)
-    }
-
-    /// gate: same as `user_activate`.
-    pub async fn user_delete(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
-        let user = self.user(name).await?;
-        self.user_delete_by_id(caller, user.id).await
     }
 
     /// UUID-keyed core (credential-first): deletes the user by id with all
@@ -556,46 +495,6 @@ impl Tenant {
             .map_err(Into::into)
     }
 
-    /// Rename a user (SCIM `userName` update). gate: the caller must
-    /// outrank the target. The surrogate `id` and every FK are untouched,
-    /// so tokens, grants and credentials survive the rename.
-    ///
-    /// Transitional: SCIM `userName` is now a DERIVED view (D5) — the
-    /// rename path has no production caller left; retained (and still
-    /// exercised by tests) until the name column is dropped in Phase 7.
-    #[allow(dead_code)]
-    pub async fn user_rename(
-        &mut self,
-        caller: &crate::role::Caller,
-        name: &str,
-        new_name: &str,
-    ) -> Result<User> {
-        // G-105: renames pass the same charset gate as creation;
-        // G-145: the new name is folded below so a PUT/PATCH cannot
-        // reintroduce a case-split identity — the store is
-        // authoritative, not the caller's spelling.
-        if !valid_username(new_name) {
-            return Err(anyhow::anyhow!(
-                "invalid username: ASCII letters, digits and . _ @ - only, 1-254 chars"
-            ));
-        }
-        let user = self.user(name).await?;
-        self.require_above_user(caller, user.id).await?;
-        let new_name = new_name.to_lowercase();
-        if new_name != user.name.clone().unwrap_or_default() {
-            anyhow::ensure!(!new_name.is_empty(), "user name must not be empty");
-            if self.user(&new_name).await.is_ok() {
-                return Err(anyhow::anyhow!("user name '{new_name}' already exists"));
-            }
-            User::update_by_id(user.id)
-                .name(Some(new_name))
-                .exec(&mut self.database)
-                .await
-                .map_err(anyhow::Error::from)?;
-        }
-        self.user_by_id(user.id).await
-    }
-
     /// Self-service lifecycle: the session identity IS the
     /// authorization — a caller may act on exactly themselves, no level
     /// comparison (the strict gate would always refuse self-targeting).
@@ -606,19 +505,6 @@ impl Tenant {
         }
     }
 
-    /// Transitional: superseded by [`user_activate_self_by_id`] for the
-    /// session-scoped handlers; retained until the name-based flows are
-    /// removed wholesale.
-    #[allow(dead_code)]
-    pub async fn user_activate_self(
-        &mut self,
-        caller: &crate::role::Caller,
-        name: &str,
-    ) -> Result<()> {
-        // Legacy name-based entry: resolve, then act by id.
-        let user = self.user(name).await?;
-        self.user_activate_self_by_id(caller, user.id).await
-    }
     /// UUID-keyed core (credential-first): self-activation by id, so a
     /// nameless account can manage its own state. Identity is checked BY ID
     /// (`require_self`), never by name.
@@ -637,19 +523,6 @@ impl Tenant {
             .map_err(Into::into)
     }
 
-    /// Transitional: superseded by [`user_deactivate_self_by_id`] for the
-    /// session-scoped handlers; retained until the name-based flows are
-    /// removed wholesale.
-    #[allow(dead_code)]
-    pub async fn user_deactivate_self(
-        &mut self,
-        caller: &crate::role::Caller,
-        name: &str,
-    ) -> Result<()> {
-        let user = self.user(name).await?;
-        self.user_deactivate_self_by_id(caller, user.id).await
-    }
-
     /// UUID-keyed core (credential-first): self-deactivation by id. The
     /// API-key cascade is unchanged (a key must never outlive its owner).
     pub async fn user_deactivate_self_by_id(
@@ -666,19 +539,6 @@ impl Tenant {
             .await
             .map(|_| ())
             .map_err(Into::into)
-    }
-
-    /// Transitional: superseded by [`user_delete_self_by_id`] for the
-    /// session-scoped handlers; retained until the name-based flows are
-    /// removed wholesale.
-    #[allow(dead_code)]
-    pub async fn user_delete_self(
-        &mut self,
-        caller: &crate::role::Caller,
-        name: &str,
-    ) -> Result<()> {
-        let user = self.user(name).await?;
-        self.user_delete_self_by_id(caller, user.id).await
     }
 
     /// UUID-keyed core (credential-first): self-deletion by id. Same owned-
@@ -822,6 +682,27 @@ impl Tenant {
         self.user_by_mobile(id).await
     }
 
+    /// Admin/lifecycle target resolution: the credential chain first
+    /// (UUID → email → mobile), then the EXTERNAL JOIN KEY as a fallback.
+    ///
+    /// Distinct from [`resolve`](Self::resolve) on purpose: auth ceremonies
+    /// must NEVER accept an IdP join key as a login identifier (it is not
+    /// a secret the user proves), while admin/lifecycle surfaces — seeded
+    /// admins, provisioning systems, the apikey admin trio, integration
+    /// tests — legitimately target accounts by their external id. The
+    /// derived-name invariant (D3) is untouched: `external_id` is stored
+    /// join-key data, never a derived display label.
+    pub async fn resolve_admin(&mut self, identifier: &str) -> Result<User> {
+        let id = identifier.trim();
+        match self.resolve(id).await {
+            Ok(user) => Ok(user),
+            Err(chain_err) => match self.user_by_external_id(id).await {
+                Ok(user) => Ok(user),
+                Err(_) => Err(chain_err),
+            },
+        }
+    }
+
     /// Derive a human-readable display label from a user's credentials (D2):
     /// oldest email, else oldest mobile, else the UUID. Read-only decoration
     /// for admin/audit/OIDC/SCIM surfaces — it must never feed resolution or
@@ -857,6 +738,9 @@ impl Tenant {
     /// gate (rule R1): API callers may only assign roles strictly below
     /// their own effective level — self-escalation is impossible because the
     /// level test applies to the caller as well.
+    /// Test fixture: grant by external join key (see [`user_create`]).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_add_role(
         &mut self,
         caller: &crate::role::Caller,
@@ -890,10 +774,31 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    /// Remove a role from a user.
-    ///
-    /// gate (rule R2): symmetric to grant — a caller may only revoke
+    /// UUID-keyed core (credential-first): revokes a role from the user by
+    /// id. gate (rule R2): symmetric to grant — a caller may only revoke
     /// roles it could have granted, so peers cannot strip each other's roles.
+    pub async fn user_del_role_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+        role_name: &str,
+    ) -> Result<()> {
+        let role = self.role(role_name).await?;
+        self.require_below(caller, &role).await?;
+        UserRole::delete_by_tenant_id_and_user_id_and_role_id(
+            &mut self.database,
+            &self.name,
+            user_id,
+            role.id,
+        )
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// Test fixture: revoke by external join key (see [`user_create`]).
+    #[cfg(test)]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_del_role(
         &mut self,
         caller: &crate::role::Caller,
@@ -901,17 +806,7 @@ impl Tenant {
         role_name: &str,
     ) -> Result<()> {
         let user = self.user(user_name).await?;
-        let role = self.role(role_name).await?;
-        self.require_below(caller, &role).await?;
-        UserRole::delete_by_tenant_id_and_user_id_and_role_id(
-            &mut self.database,
-            &self.name,
-            user.id,
-            role.id,
-        )
-        .await
-        .map(|_| ())
-        .map_err(Into::into)
+        self.user_del_role_by_id(caller, user.id, role_name).await
     }
 }
 
@@ -961,6 +856,9 @@ pub async fn all_users(req: &mut Request, depot: &mut Depot, res: &mut Response)
 
 #[derive(Serialize, Deserialize, ToSchema)]
 struct AddUser {
+    /// The account's EXTERNAL JOIN KEY (D1): stored as `external_id`, never
+    /// as a login name. Duplicate keys are refused (the join key binds one
+    /// account).
     name: String,
 }
 
@@ -978,7 +876,7 @@ pub async fn add_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
-            && tenant.user_create(&body.name).await.is_ok()
+            && tenant.user_create_external(Some(&body.name)).await.is_ok()
         {
             let resp = ApiResponse::ok(());
             res.status_code(StatusCode::OK);
@@ -993,6 +891,7 @@ pub async fn add_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 
 #[derive(Deserialize, ToSchema)]
 pub struct DeleteUser {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub user: String,
 }
 
@@ -1010,7 +909,7 @@ pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
     if let Some(body) = extract::<DeleteUser>(req, None).await {
         crate::audit::record_target(res, "user", &body.user);
         // fail closed without a session, then enforce the level gate
-        // against the target user inside `user_delete`.
+        // against the target user inside `user_delete_by_id`.
         let caller = match crate::utils::caller_from_depot(depot) {
             Some(c) => c,
             None => {
@@ -1022,7 +921,14 @@ pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-            match tenant.user_delete(&caller, &body.user).await {
+            // Credential-first: `user` is an IDENTIFIER (UUID, email,
+            // mobile, or external id — `resolve_admin`), resolved here and
+            // the lifecycle acted on BY ID.
+            let outcome = match tenant.resolve_admin(&body.user).await {
+                Ok(target) => tenant.user_delete_by_id(&caller, target.id).await,
+                Err(e) => Err(e),
+            };
+            match outcome {
                 Ok(_) => {
                     let resp = ApiResponse::ok(());
                     res.status_code(StatusCode::OK);
@@ -1100,6 +1006,7 @@ pub async fn delete_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[derive(Deserialize, ToSchema)]
 pub struct ActivateUser {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub user: String,
     pub active: bool,
 }
@@ -1117,7 +1024,7 @@ pub struct ActivateUser {
 pub async fn activate_user(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(body) = extract::<ActivateUser>(req, None).await {
         // fail closed without a session, then enforce the level gate
-        // against the target user inside `user_activate`/`user_deactivate`.
+        // against the target user inside `user_activate_by_id`/`user_deactivate_by_id`.
         let caller = match crate::utils::caller_from_depot(depot) {
             Some(c) => c,
             None => {
@@ -1129,15 +1036,13 @@ pub async fn activate_user(req: &mut Request, depot: &mut Depot, res: &mut Respo
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
+            // Credential-first: the target is an IDENTIFIER (`resolve_admin`)
+            // — resolved ONCE, for the audit diff and the by-id lifecycle.
             // G-166: read the prior active flag so the trail captures the
             // full active=true->false (or reverse) transition, not just the
             // requested value; an absent target user records no diff.
-            let before = tenant
-                .user(&body.user)
-                .await
-                .ok()
-                .map(|u| u.active)
-                .unwrap_or(body.active);
+            let target = tenant.resolve_admin(&body.user).await.ok();
+            let before = target.as_ref().map(|u| u.active).unwrap_or(body.active);
             crate::audit::record_target_full(
                 res,
                 "user",
@@ -1146,10 +1051,15 @@ pub async fn activate_user(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 &format!("active={before}"),
                 &format!("active={}", body.active),
             );
-            let outcome = if body.active {
-                tenant.user_activate(&caller, &body.user).await
-            } else {
-                tenant.user_deactivate(&caller, &body.user).await
+            let outcome = match target {
+                Some(t) => {
+                    if body.active {
+                        tenant.user_activate_by_id(&caller, t.id).await
+                    } else {
+                        tenant.user_deactivate_by_id(&caller, t.id).await
+                    }
+                }
+                None => Err(anyhow::anyhow!("user '{}' not found", body.user)),
             };
             match outcome {
                 Ok(_) => {
@@ -1272,6 +1182,7 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddRole {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub user: String,
     pub role: String,
 }
@@ -1304,7 +1215,16 @@ pub async fn add_role(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-            match tenant.user_add_role(&caller, &body.user, &body.role).await {
+            // Credential-first: identifier target (`resolve_admin`), granted BY ID.
+            let outcome = match tenant.resolve_admin(&body.user).await {
+                Ok(target) => {
+                    tenant
+                        .user_add_role_by_id(&caller, target.id, &body.role)
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            match outcome {
                 Ok(_) => {
                     let resp = ApiResponse::ok(());
                     res.status_code(StatusCode::OK);
@@ -1322,6 +1242,7 @@ pub async fn add_role(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 
 #[derive(Deserialize, ToSchema)]
 pub struct RemoveRole {
+    /// Target identifier: UUID, email, mobile, or external id.
     pub user: String,
     pub role: String,
 }
@@ -1354,7 +1275,16 @@ pub async fn remove_role(req: &mut Request, depot: &mut Depot, res: &mut Respons
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-            match tenant.user_del_role(&caller, &body.user, &body.role).await {
+            // Credential-first: identifier target (`resolve_admin`), revoked BY ID.
+            let outcome = match tenant.resolve_admin(&body.user).await {
+                Ok(target) => {
+                    tenant
+                        .user_del_role_by_id(&caller, target.id, &body.role)
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            match outcome {
                 Ok(_) => {
                     let resp = ApiResponse::ok(());
                     res.status_code(StatusCode::OK);
@@ -1382,7 +1312,7 @@ pub struct UserRoleRequest {
     // in browsers (fetch forbids GET bodies). `extract` merges the query,
     // so the handler is unchanged.
     parameters(
-        ("user" = String, Query, description = "User name"),
+        ("user" = String, Query, description = "User identifier: UUID, email, mobile, or external id"),
     ),
     responses(
         (status_code = 200, description = "Success", body = ApiResponse<Vec<String>>),
@@ -1394,7 +1324,7 @@ pub async fn user_roles(req: &mut Request, depot: &mut Depot, res: &mut Response
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
-            && let Ok(user) = tenant.user(&body.user).await
+            && let Ok(user) = tenant.resolve_admin(&body.user).await
             && let Ok(data) = tenant.user_roles(user.id).await
         {
             let resp = ApiResponse::ok(data.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
@@ -1463,9 +1393,14 @@ mod tests {
             let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
             tenant.user_create("alice").await.expect("user");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -1542,8 +1477,9 @@ mod tests {
         let (state, _tmp) = user_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let target = tenant.user("alice").await.expect("alice");
             tenant
-                .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, target.id)
                 .await
                 .expect("deactivate");
         }
@@ -1623,9 +1559,14 @@ mod tests {
                 .await
                 .expect("grant");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -2260,60 +2201,6 @@ mod tests {
         assert!(user_exists(&state, "dave").await);
     }
 
-    // ── Rename (SCIM userName update path) ─────────────────────────────────
-
-    /// Rename changes the wire name but keeps the surrogate id stable, so
-    /// tokens, grants and credentials survive; conflicting and unranked
-    /// renames are refused.
-    #[tokio::test]
-    async fn rename_keeps_id_and_rejects_conflicts() {
-        let (state, _tmp) = user_test_env().await;
-        let bootstrap = crate::role::Caller::Bootstrap;
-        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        let id = tenant.user("alice").await.expect("alice").id;
-
-        tenant
-            .user_rename(&bootstrap, "alice", "alicia")
-            .await
-            .expect("rename");
-        assert!(tenant.user("alice").await.is_err());
-        let after = tenant.user("alicia").await.expect("renamed");
-        assert_eq!(after.id, id, "the surrogate id must survive a rename");
-
-        // Same-name rename is a no-op success.
-        tenant
-            .user_rename(&bootstrap, "alicia", "alicia")
-            .await
-            .expect("same name");
-
-        // Conflict: the target name is taken.
-        tenant.user_create("bob").await.expect("bob");
-        assert!(
-            tenant
-                .user_rename(&bootstrap, "alicia", "bob")
-                .await
-                .is_err(),
-            "renaming onto an existing name must be refused"
-        );
-
-        // a caller with no resolvable level may rename no one.
-        let unranked = crate::role::Caller::Jwt(crate::db::JwtData {
-            user: uuid::Uuid::nil().to_string(),
-            username: "mallory".to_string(),
-            domain: DOMAIN.to_string(),
-            mfa: HashSet::new(),
-            roles: HashSet::new(),
-            typ: None,
-        });
-        assert!(
-            tenant
-                .user_rename(&unranked, "alicia", "eve")
-                .await
-                .is_err(),
-            "an unranked caller must be refused (default-deny)"
-        );
-    }
-
     // ── regression H3: credential-removal endpoints join the ladder ────
     //
     // `email/remove`, `otp/remove`, `social/remove` and `totp/remove` took
@@ -2359,9 +2246,14 @@ mod tests {
                 .await
                 .expect("grant");
         }
-        let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
-            .await
-            .expect("server state");
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
         (state, tmp)
     }
 
@@ -2708,10 +2600,9 @@ mod tests {
                 .into_iter()
                 .chain(p2.items)
                 .chain(p3.items)
-                .map(|u| u.name.unwrap_or_default())
+                .map(|u| u.id.to_string())
                 .collect();
-            let mut expected: Vec<String> =
-                all.into_iter().map(|u| u.name.unwrap_or_default()).collect();
+            let mut expected: Vec<String> = all.into_iter().map(|u| u.id.to_string()).collect();
             let mut tiled_sorted = tiled.clone();
             tiled_sorted.sort();
             expected.sort();
@@ -2750,17 +2641,22 @@ mod tests {
 
         let by_email = tenant.resolve("alice@example.com").await.expect("by email");
         let by_mobile = tenant.resolve("+15551234567").await.expect("by mobile");
-        let by_uuid = tenant.resolve(&alice.id.to_string()).await.expect("by uuid");
+        let by_uuid = tenant
+            .resolve(&alice.id.to_string())
+            .await
+            .expect("by uuid");
         assert_eq!(by_email.id, alice.id);
         assert_eq!(by_mobile.id, alice.id);
         assert_eq!(by_uuid.id, alice.id);
 
         // Unknown identifier resolves to nothing (fail-closed).
         assert!(tenant.resolve("nobody@example.com").await.is_err());
-        assert!(tenant
-            .resolve("00000000-0000-0000-0000-000000000000")
-            .await
-            .is_err());
+        assert!(
+            tenant
+                .resolve("00000000-0000-0000-0000-000000000000")
+                .await
+                .is_err()
+        );
         assert!(tenant.resolve("+10000000000").await.is_err());
     }
 
@@ -2870,18 +2766,20 @@ mod tests {
             .signup_provision_nameless()
             .await
             .expect("nameless signup");
-        assert_eq!(user.name, None, "the account must be nameless");
+        assert!(
+            user.external_id.is_none(),
+            "the account carries no external id"
+        );
         let roles = tenant.user_roles(user.id).await.expect("roles");
         let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(names, vec!["guest"], "nameless signup lands on guest");
     }
 
-    /// Pins the toasty NULL behaviour the design doc flagged: under
-    /// `#[unique(tenant_id, name)]`, NULL names are DISTINCT (many nameless
-    /// users coexist) while a PRESENT name stays unique (a duplicate is
-    /// refused). This is what makes nameless signup safe under the constraint.
+    /// Pins the external-join-key contract (D1): many unkeyed accounts
+    /// coexist (there is no name column to collide on), while a PRESENT
+    /// external id is unique — the creation choke point refuses a duplicate.
     #[tokio::test]
-    async fn name_unique_when_present_null_distinct() {
+    async fn external_id_unique_when_present_unkeyed_coexist() {
         let (state, _tmp) = user_test_env().await;
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         let a = tenant
@@ -2892,14 +2790,14 @@ mod tests {
             .signup_provision_nameless()
             .await
             .expect("second nameless");
-        assert_eq!(a.name, None);
-        assert_eq!(b.name, None);
+        assert!(a.external_id.is_none());
+        assert!(b.external_id.is_none());
         assert_ne!(a.id, b.id, "distinct surrogate keys");
-        // A present name is still unique: the duplicate is refused.
-        tenant.user_create("dup").await.expect("first named");
+        // A present external id is still unique: the duplicate is refused.
+        tenant.user_create("dup").await.expect("first keyed");
         assert!(
             tenant.user_create("dup").await.is_err(),
-            "duplicate present name must be refused"
+            "duplicate external id must be refused"
         );
     }
 }

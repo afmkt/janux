@@ -57,7 +57,6 @@ pub struct TenantRecord {
     // tenant directory), so these relations are schema-completeness only —
     // they make the model graph honest and cascade-ready without changing
     // any runtime behavior.
-
     #[has_many]
     pub roles: Deferred<Vec<Role>>,
 

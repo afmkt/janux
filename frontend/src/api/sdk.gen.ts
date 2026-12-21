@@ -893,14 +893,14 @@ export const openapiSocialLink2 = <ThrowOnError extends boolean = false>(options
 /**
  * Start social (OAuth2/OIDC) login or sign-up via redirect to IdP
  *
- * The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.
+ * The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the credential — an `(provider, subject)` binding that already exists signs in as its owner, an unbound subject provisions a nameless account and attaches the binding. There is no name input.
  */
 export const openapiSocialRequest = <ThrowOnError extends boolean = false>(options: Options<OpenapiSocialRequestData, ThrowOnError>): RequestResult<unknown, unknown, ThrowOnError> => (options.client ?? client).get<unknown, unknown, ThrowOnError>({ url: '/api/v1/auth/social/{id}/request', ...options });
 
 /**
  * Start social (OAuth2/OIDC) login or sign-up via redirect to IdP
  *
- * The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the typed `name` — a username that already exists is signed in through a credential it already holds (refused, never provisioned, when it has none), a new one is provisioned and the `(provider, subject)` binding is attached. The two-button sign-in/sign-up split is gone.
+ * The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the credential — an `(provider, subject)` binding that already exists signs in as its owner, an unbound subject provisions a nameless account and attaches the binding. There is no name input.
  */
 export const openapiSocialRequest2 = <ThrowOnError extends boolean = false>(options: Options<OpenapiSocialRequest2Data, ThrowOnError>): RequestResult<unknown, unknown, ThrowOnError> => (options.client ?? client).post<unknown, unknown, ThrowOnError>({ url: '/api/v1/auth/social/{id}/request', ...options });
 
@@ -929,7 +929,7 @@ export const openapiTotpEnroll = <ThrowOnError extends boolean = false>(options:
 /**
  * Onboard a new user with TOTP
  *
- * Create-or-refuse: starts a new user's TOTP enrollment. The username must not already exist (an existing user enrolls via the session-gated `totp/enroll` instead). The client scans the returned QR and completes via `totp/verify` with the returned token.
+ * UUID-anchored onboarding (D8): starts a TOTP enrollment for a NEW nameless account — there is no name to claim and no create-or-refuse (the account is provisioned by `totp/verify`, which confirms the code). An existing user with a secret enrolls via the session-gated `totp/enroll` instead. The client scans the returned QR and completes via `totp/verify` with the returned token.
  */
 export const openapiTotpOnboard = <ThrowOnError extends boolean = false>(options: Options<OpenapiTotpOnboardData, ThrowOnError>): RequestResult<OpenapiTotpOnboardResponses, OpenapiTotpOnboardErrors, ThrowOnError> => (options.client ?? client).post<OpenapiTotpOnboardResponses, OpenapiTotpOnboardErrors, ThrowOnError>({
     url: '/api/v1/auth/totp/onboard',

@@ -285,33 +285,23 @@ async fn provision_sessions(
         .tenant_by_id("test-tenant")
         .ok_or_else(|| anyhow::anyhow!("seeded tenant 'test-tenant' missing"))?;
     tenant.key_create("localhost", "key1").await?;
-    let token = tenant
-        .authenticate_jwt(
-            &std::collections::HashSet::new(),
-            "http://localhost",
-            "localhost",
-            "root@test.local",
-            120,
-        )
-        .await?;
-    let user_token = tenant
-        .authenticate_jwt(
-            &std::collections::HashSet::new(),
-            "http://localhost",
-            "localhost",
-            "user@test.local",
-            120,
-        )
-        .await?;
-    let dcr_token = tenant
-        .authenticate_jwt(
-            &std::collections::HashSet::new(),
-            "http://localhost",
-            "localhost",
-            "dcr@test.local",
-            120,
-        )
-        .await?;
+    // Credential-first: seeded accounts are keyed by their external id
+    // (the seed name), and sessions are minted BY ID.
+    async fn issue(tenant: &mut janux::db::Tenant, name: &str) -> anyhow::Result<String> {
+        let id = tenant.user_by_external_id(name).await?.id;
+        tenant
+            .authenticate_jwt_by_id(
+                &std::collections::HashSet::new(),
+                "http://localhost",
+                "localhost",
+                id,
+                120,
+            )
+            .await
+    }
+    let token = issue(&mut tenant, "root@test.local").await?;
+    let user_token = issue(&mut tenant, "user@test.local").await?;
+    let dcr_token = issue(&mut tenant, "dcr@test.local").await?;
     // `storage`/`tenant` drop here, releasing the shared DB handle so the
     // server process can open it exclusively-clean on boot.
     Ok((token, user_token, dcr_token))

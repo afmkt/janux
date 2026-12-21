@@ -443,7 +443,14 @@ pub async fn reject_if_apikey_clients(
     res: &mut Response,
     ctrl: &mut FlowCtrl,
 ) {
-    reject_if_apikey_reason(req, depot, res, ctrl, "API keys cannot manage OAuth2 clients").await;
+    reject_if_apikey_reason(
+        req,
+        depot,
+        res,
+        ctrl,
+        "API keys cannot manage OAuth2 clients",
+    )
+    .await;
 }
 
 #[endpoint(
@@ -777,12 +784,13 @@ async fn gate_target_user(
         }
     };
     // A named target must be non-blank; absent that, fall back to the
-    // caller's OWN user — resolved BY ID (credential-first; the transitional
-    // username claim is empty for nameless accounts). `Bootstrap` (the seed
-    // path, never an HTTP caller) has no self, so it requires an explicit
-    // name.
+    // caller's OWN user — resolved BY ID (credential-first; the session's
+    // UUID IS the identity). `Bootstrap` (the seed path, never an HTTP
+    // caller) has no self, so it requires an explicit target.
+    // Credential-first: a named target is an IDENTIFIER (UUID, email,
+    // mobile, or external id — `resolve_admin`).
     let target = match (&caller, &body_name) {
-        (_, Some(n)) if !n.trim().is_empty() => tenant.user(n.trim()).await.ok(),
+        (_, Some(n)) if !n.trim().is_empty() => tenant.resolve_admin(n.trim()).await.ok(),
         (Caller::Jwt(d), _) => match uuid::Uuid::parse_str(&d.user) {
             Ok(id) => tenant.user_by_id(id).await.ok(),
             Err(_) => None,
@@ -803,7 +811,8 @@ async fn gate_target_user(
 
 #[derive(Deserialize, Debug, ToSchema)]
 pub struct AdminApiKeyListRequest {
-    /// The target user's login name. Omitted → the caller's own user.
+    /// The target user's identifier (UUID, email, mobile, or external
+    /// id). Omitted → the caller's own user.
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -854,7 +863,9 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
         Some(t) => t,
         None => return,
     };
-    crate::audit::record_target_detail(res, "credential", "list", &format!("user={}", target.name.as_deref().unwrap_or("")));
+    // D2/D11: the audit label is DERIVED (email → mobile → UUID).
+    let label = tenant.get_username(&target).await;
+    crate::audit::record_target_detail(res, "credential", "list", &format!("user={label}"));
     match tenant
         .api_keys_page(target.id, &domain, limit, offset)
         .await
@@ -877,7 +888,8 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
 
 #[derive(Deserialize, Debug, ToSchema)]
 pub struct AdminApiKeyMintRequest {
-    /// The target user's login name. Omitted → the caller's own user.
+    /// The target user's identifier (UUID, email, mobile, or external
+    /// id). Omitted → the caller's own user.
     #[serde(default)]
     pub name: Option<String>,
     /// Requested lifetime in seconds; clamped like the self mint. Omitted →
@@ -964,15 +976,18 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
+    // D2: the `username` claim is the DERIVED label (email → mobile →
+    // UUID), minted from the credential chain — never a stored name.
+    let label = tenant.get_username(&target).await;
     let identity = JwtData {
         user: target.id.to_string(),
-        username: target.name.clone().unwrap_or_default(),
+        username: label.clone(),
         domain: domain.clone(),
         mfa: HashSet::new(),
         roles: roles.clone(),
         typ: None,
     };
-    crate::audit::record_target_detail(res, "credential", "mint", &format!("user={}", target.name.as_deref().unwrap_or("")));
+    crate::audit::record_target_detail(res, "credential", "mint", &format!("user={label}"));
     // 5. Mint + persist (mirrors the self `mint` epilogue): a registry failure
     //    fails the mint, since a token with no durable handle could never be
     //    retired and the key is shown only once.
@@ -1038,7 +1053,8 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
 
 #[derive(Deserialize, Debug, ToSchema)]
 pub struct AdminApiKeyRevokeRequest {
-    /// The target user's login name. Omitted → the caller's own user.
+    /// The target user's identifier (UUID, email, mobile, or external
+    /// id). Omitted → the caller's own user.
     #[serde(default)]
     pub name: Option<String>,
     /// The registry id returned by `list`/`mint` — the token is never the
@@ -1179,12 +1195,15 @@ pub async fn cli_mint(
         )
     })?;
     let storage = crate::db::Storage::init_with_database(data_dir, database_url).await?;
-    let mut tenant = storage.tenant_by_domain(domain).ok_or_else(|| {
-        anyhow::anyhow!("domain '{domain}' does not resolve to a tenant")
-    })?;
-    let user = tenant.user(username).await.map_err(|_| {
-        anyhow::anyhow!("no user '{username}' in the tenant owning '{domain}'")
-    })?;
+    let mut tenant = storage
+        .tenant_by_domain(domain)
+        .ok_or_else(|| anyhow::anyhow!("domain '{domain}' does not resolve to a tenant"))?;
+    // Credential-first: `username` is an IDENTIFIER (UUID, email, mobile,
+    // or external id — `resolve_admin`).
+    let user = tenant
+        .resolve_admin(username)
+        .await
+        .map_err(|_| anyhow::anyhow!("no user '{username}' in the tenant owning '{domain}'"))?;
     if !user.active {
         anyhow::bail!("user '{username}' is deactivated — reactivate before minting a key");
     }
@@ -1211,9 +1230,11 @@ pub async fn cli_mint(
 
     // Synthesize the mint identity: the user row IS the subject. `mfa` is
     // empty (no ceremony); `mint_api_key` stamps the `typ` marker itself.
+    // D2: the reported `username` is the DERIVED label.
+    let cli_label = tenant.get_username(&user).await;
     let identity = JwtData {
         user: user.id.to_string(),
-        username: user.name.clone().unwrap_or_default(),
+        username: cli_label.clone(),
         domain: domain.to_string(),
         mfa: HashSet::new(),
         roles: roles.clone(),
@@ -1241,7 +1262,7 @@ pub async fn cli_mint(
         token,
         issuer,
         expires_in: secs,
-        username: user.name.clone().unwrap_or_default(),
+        username: cli_label.clone(),
         domain: domain.to_string(),
         tenant: tenant.name.clone(),
         label: label.unwrap_or("").to_string(),
@@ -1338,7 +1359,9 @@ mod tests {
         // process-wide key is first-call-wins across test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
         storage.new_tenant("cli-tenant").await.expect("tenant");
         storage
             .add_domain("localhost", "cli-tenant")
@@ -1386,7 +1409,13 @@ mod tests {
             "an omitted lifetime takes the 1-hour minimum"
         );
         assert_eq!(report.label, "ci-bootstrap");
-        assert_eq!(report.username, "alice");
+        // D2: the report's `username` is the DERIVED label — alice holds
+        // no credential in this fixture, so the label IS her UUID.
+        assert!(
+            uuid::Uuid::parse_str(&report.username).is_ok(),
+            "credential-less account: the derived label is the UUID, got {:?}",
+            report.username
+        );
         assert_eq!(report.tenant, "cli-tenant");
 
         // The token verifies like a session at its declared issuer and
@@ -1406,7 +1435,9 @@ mod tests {
         .expect("a CLI-minted key verifies at its declared issuer");
         assert_eq!(decision.claims.data.typ.as_deref(), Some(API_KEY_TYP));
         assert_eq!(decision.claims.data.roles, roles("user", &[]));
-        assert_eq!(decision.claims.data.username, "alice");
+        // The claim carries the derived label too — for a credential-less
+        // account that is the `sub` UUID itself.
+        assert_eq!(decision.claims.data.username, decision.claims.data.user);
         assert!(
             decision.claims.data.mfa.is_empty(),
             "a CLI-minted key proves no factor ceremony"
@@ -1531,7 +1562,9 @@ mod tests {
         init_revocation_store().await;
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
         storage.new_tenant("del-tenant").await.expect("tenant");
         storage
             .add_domain("localhost", "del-tenant")
@@ -1607,7 +1640,7 @@ mod tests {
             let alice = tenant.user("alice").await.expect("alice");
             let alice_id = alice.id;
             tenant
-                .user_delete(&crate::role::Caller::Bootstrap, "alice")
+                .user_delete_by_id(&crate::role::Caller::Bootstrap, alice_id)
                 .await
                 .expect("delete");
             assert!(
@@ -1642,11 +1675,10 @@ mod tests {
         init_revocation_store().await;
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
-        storage
-            .new_tenant("deact-tenant")
+        let storage = crate::db::Storage::init(tmp.path())
             .await
-            .expect("tenant");
+            .expect("storage init");
+        storage.new_tenant("deact-tenant").await.expect("tenant");
         storage
             .add_domain("localhost", "deact-tenant")
             .await
@@ -1701,7 +1733,7 @@ mod tests {
         let alice = tenant.user("alice").await.expect("alice");
         let alice_id = alice.id;
         tenant
-            .user_deactivate(&crate::role::Caller::Bootstrap, "alice")
+            .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice_id)
             .await
             .expect("deactivate");
         assert!(
@@ -1732,7 +1764,7 @@ mod tests {
         }
         // Reactivation does not resurrect the retired key.
         tenant
-            .user_activate(&crate::role::Caller::Bootstrap, "alice")
+            .user_activate_by_id(&crate::role::Caller::Bootstrap, alice_id)
             .await
             .expect("activate");
         assert!(

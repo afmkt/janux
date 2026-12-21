@@ -50,7 +50,8 @@ export type OpenapiAdminNewTenant = {
 
 export type OpenapiApikeyAdminApiKeyListRequest = {
     /**
-     * The target user's login name. Omitted → the caller's own user.
+     * The target user's identifier (UUID, email, mobile, or external
+     * id). Omitted → the caller's own user.
      */
     name?: string | null;
 };
@@ -66,7 +67,8 @@ export type OpenapiApikeyAdminApiKeyMintRequest = {
      */
     lifetime_seconds?: number | null;
     /**
-     * The target user's login name. Omitted → the caller's own user.
+     * The target user's identifier (UUID, email, mobile, or external
+     * id). Omitted → the caller's own user.
      */
     name?: string | null;
     /**
@@ -83,7 +85,8 @@ export type OpenapiApikeyAdminApiKeyRevokeRequest = {
      */
     id: string;
     /**
-     * The target user's login name. Omitted → the caller's own user.
+     * The target user's identifier (UUID, email, mobile, or external
+     * id). Omitted → the caller's own user.
      */
     name?: string | null;
 };
@@ -237,7 +240,6 @@ export type OpenapiEmailReqRequest = {
      * `Accept-Language` fallback, then `en`.
      */
     lang?: string | null;
-    name: string;
     redirect_uri?: string | null;
     state?: string | null;
 };
@@ -471,6 +473,9 @@ export type OpenapiPasskeyPasskeyResponse = {
 };
 
 export type OpenapiPasskeyRemovePasskeyRequest = {
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     name: string;
 };
 
@@ -695,10 +700,12 @@ export type OpenapiTotpEnrollTotpResponse = {
 };
 
 /**
- * Body for `totp/onboard`: the new user's login name.
+ * Body for `totp/onboard`: the optional `username` is a DECORATIVE QR
+ * label only (D8) — never stored, never resolved, never required. The
+ * account it provisions is UUID-anchored.
  */
 export type OpenapiTotpOnboardTotpRequest = {
-    username: string;
+    username?: string;
 };
 
 export type OpenapiTotpRemoveSelfRequest = {
@@ -706,7 +713,13 @@ export type OpenapiTotpRemoveSelfRequest = {
 };
 
 export type OpenapiTotpRemoveTotpRequest = {
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     name: string;
+    /**
+     * The TOTP ENTRY name to remove.
+     */
     totp: string;
 };
 
@@ -724,9 +737,21 @@ export type OpenapiTotpVerifyTotpRequest = {
      * lengthen it. Omitted → 15 minutes.
      */
     lifetime?: number | null;
+    /**
+     * Vestigial for sign-in: the ACTIVE entry is the login factor
+     * (activation deactivates the others, so it is unique). An enroll
+     * token's entry name comes from the token itself.
+     */
     name?: string | null;
     token?: string | null;
-    user: string;
+    /**
+     * The claimed subject (D8): ANY credential the account holds — an
+     * email, a mobile, or the account's UUID (a TOTP-only account's
+     * subject). Resolved through the chain, never a bare name. Required
+     * for sign-in/enroll-activation; the onboard ceremony is identified
+     * by its one-shot token alone.
+     */
+    user?: string;
 };
 
 export type OpenapiUserActivateSelf = {
@@ -735,24 +760,41 @@ export type OpenapiUserActivateSelf = {
 
 export type OpenapiUserActivateUser = {
     active: boolean;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     user: string;
 };
 
 export type OpenapiUserAddRole = {
     role: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     user: string;
 };
 
 export type OpenapiUserAddUser = {
+    /**
+     * The account's EXTERNAL JOIN KEY (D1): stored as `external_id`, never
+     * as a login name. Duplicate keys are refused (the join key binds one
+     * account).
+     */
     name: string;
 };
 
 export type OpenapiUserDeleteUser = {
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     user: string;
 };
 
 export type OpenapiUserRemoveRole = {
     role: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
     user: string;
 };
 
@@ -2830,7 +2872,7 @@ export type OpenapiUserUserRolesData = {
     path?: never;
     query: {
         /**
-         * User name
+         * User identifier: UUID, email, mobile, or external id
          */
         user: string;
     };
@@ -3095,14 +3137,6 @@ export type OpenapiEmailVerifyData = {
          * Unique token
          */
         token: string;
-        /**
-         * User name
-         */
-        name: string;
-        /**
-         * User email
-         */
-        email: string;
     };
     url: '/api/v1/auth/email/verify';
 };
@@ -3274,10 +3308,6 @@ export type OpenapiOtpVerifyData = {
          * Unique token
          */
         token: string;
-        /**
-         * User name
-         */
-        name: string;
         /**
          * User mobile
          */
@@ -3632,10 +3662,6 @@ export type OpenapiTotpOnboardErrors = {
      * Failed
      */
     401: OpenapiUtilsApiProblem;
-    /**
-     * User already exists; sign in to enroll a TOTP
-     */
-    409: OpenapiUtilsApiProblem;
 };
 
 export type OpenapiTotpOnboardError = OpenapiTotpOnboardErrors[keyof OpenapiTotpOnboardErrors];

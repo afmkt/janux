@@ -217,18 +217,23 @@ impl TenantDTO {
                 )
             })?;
             let redirects: Vec<&str> = c.redirect_uris.iter().map(|s| s.as_str()).collect();
-            // Owner-everywhere: the entry's `owner` username resolves to a
-            // user id here (users are seeded before clients above). A missing
-            // owner is a loud boot failure, never an owner-less row.
-            let owner = tenant.user(&c.owner).await.map(|u| u.id).map_err(|_| {
-                anyhow::anyhow!(
-                    "oauth2 client '{}' names owner '{}', but no such user is \
+            // Owner-everywhere: the entry's `owner` resolves to a user id
+            // here via the EXTERNAL JOIN KEY (users are seeded before
+            // clients above; a seeded user's key IS its seed name). A
+            // missing owner is a loud boot failure, never an owner-less row.
+            let owner = tenant
+                .user_by_external_id(&c.owner)
+                .await
+                .map(|u| u.id)
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "oauth2 client '{}' names owner '{}', but no such user is \
                      seeded for tenant '{}'",
-                    c.client_id,
-                    c.owner,
-                    self.name
-                )
-            })?;
+                        c.client_id,
+                        c.owner,
+                        self.name
+                    )
+                })?;
             tenant
                 .oauth2client_seed(
                     domain,
@@ -289,9 +294,9 @@ impl ApiKeySeedDTO {
             anyhow::anyhow!("needs a domain, but none is seeded for tenant '{tenant_name}'")
         })?;
         // Owner-everywhere: the entry's `user` resolves to a user id here
-        // (users are seeded before keys). A missing owner is a loud boot
-        // failure, never an owner-less key.
-        let user = tenant.user(&self.user).await.map_err(|_| {
+        // via the EXTERNAL JOIN KEY (users are seeded before keys). A missing
+        // owner is a loud boot failure, never an owner-less key.
+        let user = tenant.user_by_external_id(&self.user).await.map_err(|_| {
             anyhow::anyhow!(
                 "names user '{}', but no such user is seeded for tenant '{tenant_name}'",
                 self.user
@@ -346,21 +351,29 @@ impl ApiKeySeedDTO {
                 "seeded API key already exists — skipping; the token was \
                  printed at the boot that minted it"
             );
-            return Ok(())
+            return Ok(());
         }
         // Synthesize the mint identity: the user row IS the subject. `mfa` is
         // empty — no factor ceremony happened, the config file is the proof;
-        // `mint_api_key` stamps the `typ` marker itself.
+        // `mint_api_key` stamps the `typ` marker itself. D2: the `username`
+        // claim is the DERIVED label (email → mobile → UUID).
+        let label = tenant.get_username(&user).await;
         let identity = crate::db::JwtData {
             user: user.id.to_string(),
-            username: user.name.clone().unwrap_or_default(),
+            username: label,
             domain: domain.to_string(),
             mfa: std::collections::HashSet::new(),
             roles: roles.clone(),
             typ: None,
         };
         let (token, secs) = tenant
-            .mint_api_key(&issuer, domain, &identity, self.lifetime_seconds, roles.clone())
+            .mint_api_key(
+                &issuer,
+                domain,
+                &identity,
+                self.lifetime_seconds,
+                roles.clone(),
+            )
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
@@ -374,7 +387,14 @@ impl ApiKeySeedDTO {
         let expires_at =
             jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
         tenant
-            .record_api_key(user.id, domain, &token, &roles, Some(&self.label), expires_at)
+            .record_api_key(
+                user.id,
+                domain,
+                &token,
+                &roles,
+                Some(&self.label),
+                expires_at,
+            )
             .await?;
         // Show-once handoff — stdout, prefixed for grep-ability (the serving
         // process's stdout also carries operational logs).
@@ -428,24 +448,27 @@ pub async fn bootstrap_tenant(
         storage.add_domain(domain, tenant_name).await?;
     }
 
-    // G-131: the first admin must be able to SIGN IN. Created users are
-    // credential-less and strict signup refuses the pre-existing
-    // username, so the vouched credential is attached here at the trust
-    // anchor. It lands UNVERIFIED — the admin proves ownership at first
-    // login via the normal ceremony (magic-link for email, OTP for
+    // G-131: the first admin must be able to SIGN IN. Seeded accounts are
+    // credential-less, so the vouched credential is attached here at the
+    // trust anchor. It lands UNVERIFIED — the admin proves ownership at
+    // first login via the normal ceremony (magic-link for email, OTP for
     // mobile). Mobile needs no verified flag: possession IS the proof.
+    // Credential-first (D1): the seed `name` is the external join key and
+    // the credential is attached BY ID — there is no login name involved.
     if let Some(admin) = admin {
         let mut tenant = storage
             .tenant_by_id(tenant_name)
             .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant_name))?;
-        tenant.user_create(admin).await?;
+        let user = tenant.user_create_external(Some(admin)).await?;
         tenant
-            .user_add_role(&Caller::Bootstrap, admin, "admin")
+            .user_add_role_by_id(&Caller::Bootstrap, user.id, "admin")
             .await?;
         if let Some(email) = admin_email {
-            tenant.email_create(admin, &email.to_lowercase()).await?;
+            tenant
+                .email_create_for_user(user.id, &email.to_lowercase(), false)
+                .await?;
         } else if let Some(mobile) = admin_mobile {
-            tenant.mobile_create(admin, mobile).await?;
+            tenant.mobile_create_for_user(user.id, mobile).await?;
         }
     }
     Ok(())
@@ -988,7 +1011,9 @@ allowed = true
         {
             let mut tenant = storage.tenant_by_id("pol-platform").expect("tenant");
             let rows = crate::policy::Policy::filter(
-                crate::policy::Policy::fields().tenant_id().eq("pol-platform"),
+                crate::policy::Policy::fields()
+                    .tenant_id()
+                    .eq("pol-platform"),
             )
             .exec(&mut tenant.database)
             .await
@@ -1021,7 +1046,9 @@ allowed = true
         {
             let mut tenant = storage.tenant_by_id("pol-platform").expect("tenant");
             let rows = crate::policy::Policy::filter(
-                crate::policy::Policy::fields().tenant_id().eq("pol-platform"),
+                crate::policy::Policy::fields()
+                    .tenant_id()
+                    .eq("pol-platform"),
             )
             .exec(&mut tenant.database)
             .await
@@ -1150,7 +1177,7 @@ allowed = true
             .user_by_email("seeded@example.com")
             .await
             .expect("vouched email attached lowercase");
-        assert_eq!(owner.name.as_deref().unwrap_or(""), "seeded");
+        assert_eq!(owner.external_id.as_deref().unwrap_or(""), "seeded");
         let emails = tenant.all_emails(Some("seeded")).await.expect("emails");
         assert!(
             emails.iter().any(|e| e.verified),
@@ -1170,10 +1197,7 @@ allowed = true
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("uc-drift")
-            .await
-            .expect("tenant");
+        storage.new_tenant("uc-drift").await.expect("tenant");
         let mut tenant = storage.tenant_by_id("uc-drift").expect("tenant");
         for r in ["user", "admin"] {
             tenant
@@ -1233,10 +1257,7 @@ allowed = true
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("uc-upd")
-            .await
-            .expect("tenant");
+        storage.new_tenant("uc-upd").await.expect("tenant");
         let mut tenant = storage.tenant_by_id("uc-upd").expect("tenant");
         for r in ["user", "admin"] {
             tenant
@@ -1301,10 +1322,7 @@ allowed = true
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("dom-drift")
-            .await
-            .expect("tenant");
+        storage.new_tenant("dom-drift").await.expect("tenant");
         let d1 = crate::domain::DomainDTO {
             id: "drift.test".into(),
             cors: vec!["https://a.test".into()],
@@ -1344,10 +1362,7 @@ allowed = true
         let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
-        storage
-            .new_tenant("dom-upd")
-            .await
-            .expect("tenant");
+        storage.new_tenant("dom-upd").await.expect("tenant");
         let d1 = crate::domain::DomainDTO {
             id: "upd.test".into(),
             cors: vec!["https://a.test".into()],
@@ -1564,17 +1579,15 @@ redirect_uris = ["https://rp.example.com/cb"]
             .expect("re-seed");
         {
             let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
-            let c = tenant
-                .oauth2client_get("my-app")
-                .await
-                .expect("client");
+            let c = tenant.oauth2client_get("my-app").await.expect("client");
             assert!(
                 c.verify_secret_with_grace("s3cret")
                     .expect("verify old secret"),
                 "the seeded secret still verifies — the re-seed left the client untouched"
             );
             assert!(
-                !c.verify_secret_with_grace("rotated-secret").unwrap_or(false),
+                !c.verify_secret_with_grace("rotated-secret")
+                    .unwrap_or(false),
                 "the new file secret must NOT replace the live one"
             );
             // Non-secret drift is equally inert: the stored redirect URIs
@@ -1625,8 +1638,7 @@ domains = [{ id = "nosms.local", cors = [] }]
 policies = []
 users = []
 "#;
-        let dto: super::TenantDTO =
-            toml::from_str(raw).expect("dto parses without alisms");
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses without alisms");
         dto.save(&mut storage, OnConflict::Warning)
             .await
             .expect("seed without alisms");
@@ -1808,7 +1820,10 @@ label = "ci"
             let token = crate::crypto::decrypt_secret_or_legacy(&stored);
             // The operator retires the seeded key through the registry path.
             assert!(
-                tenant.revoke_api_key(root.id, row.id).await.expect("revoke"),
+                tenant
+                    .revoke_api_key(root.id, row.id)
+                    .await
+                    .expect("revoke"),
                 "revoking the seeded key must succeed"
             );
             token

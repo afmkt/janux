@@ -580,12 +580,7 @@ mod tests {
         let mut depot = Depot::new();
         assert_eq!(
             audit_actor(&depot),
-            (
-                "-".into(),
-                "-".into(),
-                "-".into(),
-                "-".into(),
-            ),
+            ("-".into(), "-".into(), "-".into(), "-".into(),),
             "no session → placeholder actor"
         );
 
