@@ -380,6 +380,43 @@ impl Tenant {
         Ok(())
     }
 
+    /// Provision a NAMELESS self-signup user (G-99 + credential-first D1):
+    /// creates the identity with `name = NULL`, grants the builtin `guest`
+    /// floor by id, and returns the created user so the caller can mint a
+    /// session (`authenticate_jwt_by_id`) and attach credentials to it.
+    /// All-or-nothing: a role-grant failure rolls the user back (delete by id)
+    /// so no half-provisioned identity is left behind.
+    ///
+    /// Unlike [`signup_provision`](Self::signup_provision) this takes no login
+    /// name — the account is anchored by the credentials attached after
+    /// provisioning, never by a stored name.
+    #[allow(dead_code)] // wired into the ceremonies in Step 2b
+    pub async fn signup_provision_nameless(&mut self) -> Result<User> {
+        let user = toasty::create!(User {
+            name: None,
+            tenant_id: self.name.clone(),
+            active: true
+        })
+        .exec(&mut self.database)
+        .await?;
+        // Builtins are immutable (`role_delete` refuses them), so `guest`
+        // exists on every bootstrapped tenant; should it somehow be missing,
+        // the signup stands as a roleless identity rather than failing.
+        if self.role("guest").await.is_ok()
+            && let Err(e) = self
+                .user_add_role_by_id(&crate::role::Caller::Bootstrap, user.id, "guest")
+                .await
+        {
+            // All-or-nothing like the factor signup helpers: don't leave a
+            // half-provisioned user behind.
+            self.user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
+                .await
+                .ok();
+            return Err(e);
+        }
+        Ok(user)
+    }
+
     pub async fn user_create(&mut self, name: &str) -> Result<User> {
         // G-105 / G-145: the username is the one identifier never verified
         // out-of-band, so it is canonicalized here at the single
@@ -474,19 +511,30 @@ impl Tenant {
     /// gate: same as `user_activate`.
     pub async fn user_delete(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
         let user = self.user(name).await?;
-        self.require_above_user(caller, user.id).await?;
+        self.user_delete_by_id(caller, user.id).await
+    }
+
+    /// UUID-keyed core (credential-first): deletes the user by id with all
+    /// cascades, without name resolution — so a nameless account (name = NULL)
+    /// can be deleted or rolled back too.
+    pub async fn user_delete_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        self.require_above_user(caller, user_id).await?;
         // Owner-everywhere cascade: `owner_user_id` is a required reference,
         // so the user's owned clients are hard-deleted with the row — row +
         // children, machine tokens poisoned first (G-123). No dangling
         // references, no owner-less residue.
-        self.oauth2client_cascade_delete_owned(user.id).await?;
+        self.oauth2client_cascade_delete_owned(user_id).await?;
         // API-key cascade: a deleted user's long-lived keys die with the row.
         // The tokens are stateless JWTs — validation never consults the user
         // row — so they are poisoned in the revocation store (and the registry
         // rows removed) BEFORE the user goes; a revocation failure aborts the
         // deletion, same posture as G-123.
-        self.revoke_user_api_keys(user.id).await?;
-        User::delete_by_id(&mut self.database, user.id)
+        self.revoke_user_api_keys(user_id).await?;
+        User::delete_by_id(&mut self.database, user_id)
             .await
             .map(|_| ())
             .map_err(Into::into)
@@ -754,10 +802,23 @@ impl Tenant {
         role_name: &str,
     ) -> Result<()> {
         let user = self.user(user_name).await?;
+        self.user_add_role_by_id(caller, user.id, role_name).await
+    }
+
+    /// UUID-keyed core (credential-first): grants a role to the user by id
+    /// without name resolution — so a nameless account can hold the `guest`
+    /// floor. gate (rule R1) unchanged: the caller may only grant roles
+    /// strictly below its own effective level.
+    pub async fn user_add_role_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+        role_name: &str,
+    ) -> Result<()> {
         let role = self.role(role_name).await?;
         self.require_below(caller, &role).await?;
         toasty::create!(UserRole {
-            user_id: user.id,
+            user_id,
             tenant_id: self.name.clone(),
             role_id: role.id,
         })
@@ -2692,5 +2753,57 @@ mod tests {
         assert_eq!(mask_mobile("+15551234567"), "********4567");
         assert_eq!(mask_mobile("1234"), "****");
         assert_eq!(mask_email("no-at-sign"), "***");
+    }
+
+    // ── Step 2a: nameless signup + UUID-keyed primitives ──────────────────
+
+    /// A nameless signup provisions an identity with `name = NULL` and lands
+    /// it on the builtin `guest` floor — granted by id, no name involved.
+    #[tokio::test]
+    async fn signup_provision_nameless_creates_guest_identity() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        for (name, _) in crate::role::BUILTIN_ROLES {
+            tenant
+                .role_create(&bootstrap, name, 0)
+                .await
+                .expect("builtin role");
+        }
+        let user = tenant
+            .signup_provision_nameless()
+            .await
+            .expect("nameless signup");
+        assert_eq!(user.name, None, "the account must be nameless");
+        let roles = tenant.user_roles(user.id).await.expect("roles");
+        let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(names, vec!["guest"], "nameless signup lands on guest");
+    }
+
+    /// Pins the toasty NULL behaviour the design doc flagged: under
+    /// `#[unique(tenant_id, name)]`, NULL names are DISTINCT (many nameless
+    /// users coexist) while a PRESENT name stays unique (a duplicate is
+    /// refused). This is what makes nameless signup safe under the constraint.
+    #[tokio::test]
+    async fn name_unique_when_present_null_distinct() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let a = tenant
+            .signup_provision_nameless()
+            .await
+            .expect("first nameless");
+        let b = tenant
+            .signup_provision_nameless()
+            .await
+            .expect("second nameless");
+        assert_eq!(a.name, None);
+        assert_eq!(b.name, None);
+        assert_ne!(a.id, b.id, "distinct surrogate keys");
+        // A present name is still unique: the duplicate is refused.
+        tenant.user_create("dup").await.expect("first named");
+        assert!(
+            tenant.user_create("dup").await.is_err(),
+            "duplicate present name must be refused"
+        );
     }
 }

@@ -315,8 +315,30 @@ impl Tenant {
         user_name: &str,
         minutes: i32,
     ) -> Result<String> {
-        let ekey = self.current_key(domain)?;
+        // Legacy name-based entry: resolve, then mint by id. Credential-first
+        // ceremonies resolve the user themselves (by credential or from a
+        // just-created signup) and call [`Self::authenticate_jwt_by_id`].
         let user = self.user(user_name).await?;
+        self.authenticate_jwt_by_id(mfa, issuer, domain, user.id, minutes)
+            .await
+    }
+
+    /// UUID-keyed session-minting core (credential-first D3). Every factor
+    /// resolves the user first — by credential (`resolve`), by name (legacy),
+    /// or from a fresh signup — and mints through here, so the
+    /// deactivated-user boundary and role/claim assembly live in one place.
+    /// The `username` claim is transitional (legacy stored name, empty for
+    /// nameless accounts) until the derived label is wired in Step 3.
+    pub async fn authenticate_jwt_by_id(
+        &mut self,
+        mfa: &HashSet<String>,
+        issuer: &str,
+        domain: &str,
+        user_id: uuid::Uuid,
+        minutes: i32,
+    ) -> Result<String> {
+        let ekey = self.current_key(domain)?;
+        let user = self.user_by_id(user_id).await?;
         // boundary: login is a central round-trip, so a deactivated user
         // cannot start a NEW session through any factor (email/OTP/TOTP/
         // passkey/social all mint through here). Already-issued tokens are
@@ -324,7 +346,8 @@ impl Tenant {
         // design; deactivation propagates within one token lifetime because
         // refresh (the only extension point) re-checks the user too.
         if !user.active {
-            return Err(anyhow::anyhow!("user '{}' is deactivated", user_name));
+            let label = user.name.clone().unwrap_or_else(|| user.id.to_string());
+            return Err(anyhow::anyhow!("user '{label}' is deactivated"));
         }
         let roles = self.user_roles(user.id).await?;
         let data = JwtData {
