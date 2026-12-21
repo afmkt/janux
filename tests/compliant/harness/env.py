@@ -47,13 +47,12 @@ def magic_link_login(
     assert r.status_code == 200, f"email/request failed: {r.status_code} {r.text}"
     link = env.resend.magic_link(email)
     q = parse_qs(urlparse(link).query)
+    # Credential-first (D10): the magic link is token-only and `verify`
+    # resolves the account from the ceremony cache — there is no username or
+    # email to echo back.
     r = env.http.post(
         "/api/v1/auth/email/verify",
-        json={
-            "token": q["token"][0],
-            "name": q["username"][0],
-            "email": q["email"][0],
-        },
+        json={"token": q["token"][0]},
     )
     assert r.status_code == 200, f"email/verify failed: {r.status_code} {r.text}"
     data = r.json()

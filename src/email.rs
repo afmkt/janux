@@ -64,6 +64,11 @@ impl Tenant {
     /// All-or-nothing: if the attach fails (e.g. the email was claimed by
     /// another user between `request` and `verify`), the just-created user
     /// is rolled back so the username is not burned by an orphan row.
+    ///
+    /// Transitional: superseded by [`signup_user_email_nameless`] for the
+    /// credential-first ceremony; retained (and still exercised by tests)
+    /// until the name-based flows are removed wholesale.
+    #[allow(dead_code)]
     pub async fn signup_user_email(&mut self, user_name: &str, email: &str) -> Result<()> {
         // G-99: signup provisioning grants the builtin `guest` floor.
         self.signup_provision(user_name).await?;
@@ -82,6 +87,11 @@ impl Tenant {
     /// Nothing is attached. The completed magic-link ceremony is a fresh
     /// proof of ownership, so an unverified row (SCIM-provisioned or a
     /// pre-M3 legacy row) converges to verified here.
+    ///
+    /// Transitional: superseded by [`signin_user_email_nameless`] for the
+    /// credential-first ceremony; retained until the name-based flows are
+    /// removed wholesale.
+    #[allow(dead_code)]
     pub async fn signin_user_email(&mut self, user_name: &str, email: &str) -> Result<()> {
         let user = self.user_by_email(email).await?;
         if user.name.as_deref() != Some(user_name) {
@@ -296,7 +306,6 @@ impl Tenant {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct ReqRequest {
-    name: String,
     email: String,
     /// Return context parked on the login page: an in-flight OIDC
     /// `/authorize` (client_id + state) or a plain same-origin redirect.
@@ -319,8 +328,6 @@ struct ReqRequest {
 #[derive(Deserialize, Debug, ToSchema)]
 struct VerifyRequest {
     token: String,
-    name: String,
-    email: String,
     cookie: Option<String>,
     /// Requested session lifetime in seconds (G-90), clamped to the
     /// 15-minute ceiling — a caller may shorten its session, never
@@ -637,15 +644,16 @@ struct MagicLinkContext<'a> {
     flow: Option<&'a str>,
 }
 
-/// Build the magic link: the ceremony halves (token/username/email)
-/// plus the login page's parked return context, so the round-trip can
-/// resume a parked `/authorize` or same-origin redirect after verify.
+/// Build the magic link: the ceremony token plus the login page's parked
+/// return context, so the round-trip can resume a parked `/authorize` or
+/// same-origin redirect after verify. Credential-first (D10): no username
+/// and no email in the URL — `email` rides along only for the email-add
+/// ceremony, which is session-gated and carries the address being added.
 fn build_magic_link(
     verify_url: &str,
     issuer: &str,
     token: &str,
-    user_name: &str,
-    email: &str,
+    email: Option<&str>,
     ctx: MagicLinkContext<'_>,
 ) -> Result<Url, url::ParseError> {
     let template = Url::parse(verify_url)?;
@@ -677,9 +685,14 @@ fn build_magic_link(
         Url::parse(&url)?
     };
     let mut q = link.query_pairs_mut();
-    q.append_pair("token", token)
-        .append_pair("username", user_name)
-        .append_pair("email", email);
+    // Credential-first (D10): the login link is TOKEN-ONLY — no username, no
+    // email in the URL (they leaked into every proxy log and browser history).
+    // `email` stays Optional for the session-gated email-add ceremony, which
+    // still carries the address being added; login passes `None`.
+    q.append_pair("token", token);
+    if let Some(e) = email {
+        q.append_pair("email", e);
+    }
     if let Some(v) = ctx.client_id {
         q.append_pair("client_id", v);
     }
@@ -699,26 +712,28 @@ fn build_magic_link(
 /// Phase 1 of the magic-link ceremony — runs WHILE the tenant guard is
 /// held: mint the ceremony JWT, build the mailer from the boot-resolved
 /// backend config, render the link and the email body. Local-only, no
-/// network. Returns everything phase 2 needs, including the resolved
-/// `user_name` the verify cache maps to.
+/// network. Returns everything phase 2 needs; the verify cache maps the
+/// token to the email (credential-first — there is no username).
 #[allow(clippy::too_many_arguments)]
 async fn prepare_magic_link<'a>(
     tenant: &mut RefMut<'a, String, Tenant>,
     issuer: &str,
     domain: &str,
-    user_name: String,
     email: String,
     signup: bool,
     ctx: MagicLinkContext<'_>,
     mail: Option<&TenantMailConfig>,
     lang: &str,
     pages: Option<&DomainPages>,
-) -> Result<(String, String, Box<dyn Mailer>, String, String), String> {
+) -> Result<(String, Box<dyn Mailer>, String, String), String> {
+    // Credential-first: the ceremony JWT's `sub` is the email — the credential
+    // being authenticated — not a stored name. The magic-link URL is
+    // token-only (D10); verify resolves the owner from the address.
     let token = tenant
         .jwt_authenticate(
             issuer,
             domain,
-            &user_name,
+            &email,
             &MagicLinkData {
                 email: email.clone(),
                 signup,
@@ -735,8 +750,7 @@ async fn prepare_magic_link<'a>(
         mailer.common().verify_url.as_str(),
         issuer,
         token.as_str(),
-        user_name.as_str(),
-        email.as_str(),
+        None,
         ctx,
     )
     .map_err(|e| format!("Invalid verify_url in email config: {e}"))?;
@@ -747,19 +761,19 @@ async fn prepare_magic_link<'a>(
     let content =
         render_email(mailer.common(), &email, &subject, link.as_str(), &template, &brand)
             .map_err(|e| format!("Failed to render email: {e}"))?;
-    Ok((token, user_name, mailer, subject, content))
+    Ok((token, mailer, subject, content))
 }
 
 /// Phase 2 — runs AFTER the tenant guard is dropped (H6): the mail network
 /// hop must not pin the tenant's `DashMap` write guard and stall every other
-/// caller for the domain. On success, parks the token → username mapping
-/// `verify` consumes.
+/// caller for the domain. On success, parks the token → email mapping
+/// `verify` consumes (credential-first: the cached value is the ceremony's
+/// `sub`, the address itself — there is no username to resolve).
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_magic_link(
     domain: &str,
     email: &str,
     token: &str,
-    user_name: &str,
     mailer: &dyn Mailer,
     subject: &str,
     content: &str,
@@ -770,7 +784,7 @@ async fn dispatch_magic_link(
         return Err(format!("Fail to send email: {e:#}"));
     }
     MLINK_CACHE
-        .insert(format!("{}:{}", domain, token), user_name.to_string())
+        .insert(format!("{}:{}", domain, token), email.to_string())
         .await
         .ok();
     Ok(())
@@ -817,106 +831,89 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         }
-        if !req_request.name.is_empty() {
-            // File-based mail config, resolved before the tenant guard is
-            // taken (an owned clone — no borrow crosses the guard).
-            let mail_cfg = state.mail_config(domain.as_str());
-            // #6: request-time language signal — the SPA's active locale,
-            // Accept-Language fallback, validated against the locale index.
-            let lang = resolve_lang(
-                req_request.lang.as_deref(),
-                req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+        // File-based mail config, resolved before the tenant guard is
+        // taken (an owned clone — no borrow crosses the guard).
+        let mail_cfg = state.mail_config(domain.as_str());
+        // #6: request-time language signal — the SPA's active locale,
+        // Accept-Language fallback, validated against the locale index.
+        let lang = resolve_lang(
+            req_request.lang.as_deref(),
+            req.headers().get("accept-language").and_then(|v| v.to_str().ok()),
+            pages.as_ref(),
+        );
+        if req_request.email.trim().is_empty() {
+            // Credential-first: the address IS the identity, so an empty one
+            // is the only invalid input left (the old empty-username gate is
+            // gone) — fail closed rather than mail a link to nowhere.
+            err_msg = "Empty email".to_string();
+        } else if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
+            // carry the login page's parked return context through the
+            // email hop.
+            let ctx = MagicLinkContext {
+                client_id: req_request.client_id.as_deref(),
+                state: req_request.state.as_deref(),
+                redirect_uri: req_request.redirect_uri.as_deref(),
+                flow: None,
+            };
+            // Credential-first: the address decides the ceremony mode — an
+            // existing credential signs in, an unknown one signs up (verify
+            // provisions a nameless identity). No username is involved, so
+            // there is no empty-name gate.
+            let signup = tenant.user_by_email(&req_request.email).await.is_err();
+            // Phase 1 under the tenant guard: mint the JWT and render the
+            // email (local only).
+            let prepared = prepare_magic_link(
+                &mut tenant,
+                issuer.as_str(),
+                domain.as_str(),
+                req_request.email.clone(),
+                signup,
+                ctx,
+                mail_cfg.as_ref(),
+                &lang,
                 pages.as_ref(),
-            );
-            if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
-                // carry the login page's parked return context through
-                // the email hop (both existing-user and signup branches).
-                let ctx = MagicLinkContext {
-                    client_id: req_request.client_id.as_deref(),
-                    state: req_request.state.as_deref(),
-                    redirect_uri: req_request.redirect_uri.as_deref(),
-                    flow: None,
-                };
-                // Phase 1 under the tenant guard: resolve the ceremony
-                // identity, mint its JWT and render the email (local only).
-                let prepared = if let Ok(user) = tenant.user_by_email(&req_request.email).await {
-                    // Existing credential: signin ceremony (— verify
-                    // will resolve, never attach).
-                    prepare_magic_link(
-                        &mut tenant,
-                        issuer.as_str(),
+            )
+            .await;
+            // H6: drop the tenant's write guard BEFORE the mail network
+            // hop — a hung peer must not stall every other caller for this
+            // domain.
+            drop(tenant);
+            match prepared {
+                Ok((token, mailer, subject, content)) => {
+                    match dispatch_magic_link(
                         domain.as_str(),
-                        user.name.clone().unwrap_or_default(),
-                        req_request.email.clone(),
-                        false,
-                        ctx,
-                        mail_cfg.as_ref(),
-                        &lang,
-                        pages.as_ref(),
+                        &req_request.email,
+                        &token,
+                        &*mailer,
+                        &subject,
+                        &content,
                     )
                     .await
-                } else {
-                    // Unknown credential: signup ceremony (— verify
-                    // will create the user or fail; it never attaches to a
-                    // pre-existing user).
-                    prepare_magic_link(
-                        &mut tenant,
-                        issuer.as_str(),
-                        domain.as_str(),
-                        req_request.name.clone(),
-                        req_request.email.clone(),
-                        true,
-                        ctx,
-                        mail_cfg.as_ref(),
-                        &lang,
-                        pages.as_ref(),
-                    )
-                    .await
-                };
-                // H6: drop the tenant's write guard BEFORE the mail
-                // network hop — a hung peer must not stall every other
-                // caller for this domain.
-                drop(tenant);
-                match prepared {
-                    Ok((token, user_name, mailer, subject, content)) => {
-                        match dispatch_magic_link(
-                            domain.as_str(),
-                            &req_request.email,
-                            &token,
-                            &user_name,
-                            &*mailer,
-                            &subject,
-                            &content,
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                res.status_code(StatusCode::OK);
-                                res.render(Json(EmailResponse {
-                                    ok: true,
-                                    code: StatusCode::OK.as_u16(),
-                                    msg: format!("Success{}", err_msg),
-                                    jwt: None,
-                                }));
-                                // without this return the handler fell
-                                // through to the 401 render below, so every
-                                // successful request still answered 401.
-                                return;
-                            }
-                            Err(e) => {
-                                err_msg = e;
-                            }
+                    {
+                        Ok(()) => {
+                            res.status_code(StatusCode::OK);
+                            res.render(Json(EmailResponse {
+                                ok: true,
+                                code: StatusCode::OK.as_u16(),
+                                msg: format!("Success{}", err_msg),
+                                jwt: None,
+                            }));
+                            // without this return the handler fell through
+                            // to the 401 render below, so every successful
+                            // request still answered 401.
+                            return;
+                        }
+                        Err(e) => {
+                            err_msg = e;
                         }
                     }
-                    Err(e) => {
-                        err_msg = e;
-                    }
                 }
-            } else {
-                err_msg = "Failed to find tenant".to_string();
+                Err(e) => {
+                    err_msg = e;
+                }
             }
         } else {
-            err_msg = "Empty user name".to_string();
+            err_msg = "Failed to find tenant".to_string();
         }
     } else {
         err_msg = "Invalid request".to_string();
@@ -934,8 +931,6 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     summary = "Verify Magic Link",
     parameters(
         ("token" = String, Query, description="Unique token"),
-        ("name" = String, Query, description="User name"),
-        ("email" = String, Query, description="User email"),
     ),
     responses(
         (status_code = 200, description = "Success", body = EmailResponse),
@@ -947,12 +942,12 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let err_msg = String::from("");
     // prior factors are inherited only from a session belonging to
     // the user being authenticated; an unrelated session contributes none
-    // (passkey pattern). The session is captured here and filtered once the
-    // ceremony identity is known below.
+    // (passkey pattern). The session is captured here AS THE UUID and
+    // filtered once the ceremony resolves the owner.
     let session = depot
         .get_typed_mut::<JwtVerify>()
         .ok()
-        .map(|a| (a.jwt_data.username.clone(), a.jwt_data.mfa.clone()));
+        .map(|a| (a.jwt_data.user.clone(), a.jwt_data.mfa.clone()));
 
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
@@ -960,73 +955,77 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
     if let Some(verify_reqest) = extract::<VerifyRequest>(req, None).await
-        && let Some(_value) = MLINK_CACHE
+        // The one-shot cache holds the ceremony's `sub` — the email itself
+        // (credential-first: there is no username to resolve).
+        && let Some(email) = MLINK_CACHE
             .get_one_shot(&format!("{}:{}", domain, verify_reqest.token))
             .await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
         // G-89: attribute the authentication attempt — successes AND
-        // failures — to the claimed identity.
-        crate::audit::record_target_detail(res, "auth", &verify_reqest.name, "factor=email");
+        // failures — to the claimed identifier (the email), pre-resolution.
+        crate::audit::record_target_detail(res, "auth", &email, "factor=email");
         let data_wrap = tenant
-            .jwt_verify::<MagicLinkData>(issuer.as_str(), &verify_reqest.name, &verify_reqest.token)
+            .jwt_verify::<MagicLinkData>(issuer.as_str(), &email, &verify_reqest.token)
             .await;
         if data_wrap.is_ok() {
             let data = data_wrap.unwrap();
-            if data.email == verify_reqest.email {
-                // the ceremony mode is fixed in the signed
-                // token. Signup creates the user within the ceremony
-                // (failing when the name pre-exists); signin only
-                // resolves the email's owner and never attaches.
-                let bound = if data.signup {
-                    tenant
-                        .signup_user_email(&verify_reqest.name, &verify_reqest.email)
-                        .await
-                } else {
-                    tenant
-                        .signin_user_email(&verify_reqest.name, &verify_reqest.email)
-                        .await
-                };
-                if bound.is_ok() {
-                    // inherit only if the injected session
-                    // belongs to the user being authenticated.
-                    let mut previous_fa = session
-                        .as_ref()
-                        .filter(|(user, _)| user == &verify_reqest.name)
-                        .map(|(_, mfa)| mfa.clone())
-                        .unwrap_or_default();
-                    previous_fa.insert(AuthType::Email.as_str().to_string());
-                    if let Ok(jwt) = tenant
-                        .authenticate_jwt(
-                            &previous_fa,
-                            issuer.as_str(),
-                            domain.as_ref(),
-                            &verify_reqest.name,
-                            crate::utils::clamped_token_lifetime_minutes(
-                                verify_reqest.lifetime,
-                                15,
-                            ),
-                        )
-                        .await
-                    {
-                        if let Some(name) = verify_reqest.cookie {
-                            let cookie = Cookie::build((name, jwt.clone()))
-                                .path("/")
-                                .http_only(true)
-                                .secure(true)
-                                .same_site(SameSite::Strict)
-                                .build();
-                            res.add_cookie(cookie);
-                        }
-                        res.status_code(StatusCode::OK);
-                        res.render(Json(EmailResponse {
-                            ok: true,
-                            code: StatusCode::OK.as_u16(),
-                            msg: format!("Success{}", err_msg),
-                            jwt: Some(jwt),
-                        }));
-                        return;
+            // the ceremony mode is fixed in the signed token. Signup
+            // provisions a NAMELESS identity within the ceremony and attaches
+            // the proven address; signin only resolves the email's owner and
+            // never attaches. No username is compared — the credential is the
+            // identity.
+            let bound = if data.signup {
+                tenant
+                    .signup_user_email_nameless(&email)
+                    .await
+                    .map(|u| u.id)
+            } else {
+                tenant
+                    .signin_user_email_nameless(&email)
+                    .await
+                    .map(|u| u.id)
+            };
+            if let Ok(user_id) = bound {
+                // inherit only if the injected session
+                // belongs to the user being authenticated.
+                let uid = user_id.to_string();
+                let mut previous_fa = session
+                    .as_ref()
+                    .filter(|(user, _)| *user == uid)
+                    .map(|(_, mfa)| mfa.clone())
+                    .unwrap_or_default();
+                previous_fa.insert(AuthType::Email.as_str().to_string());
+                if let Ok(jwt) = tenant
+                    .authenticate_jwt_by_id(
+                        &previous_fa,
+                        issuer.as_str(),
+                        domain.as_ref(),
+                        user_id,
+                        crate::utils::clamped_token_lifetime_minutes(
+                            verify_reqest.lifetime,
+                            15,
+                        ),
+                    )
+                    .await
+                {
+                    if let Some(cookie_name) = verify_reqest.cookie {
+                        let cookie = Cookie::build((cookie_name, jwt.clone()))
+                            .path("/")
+                            .http_only(true)
+                            .secure(true)
+                            .same_site(SameSite::Strict)
+                            .build();
+                        res.add_cookie(cookie);
                     }
+                    res.status_code(StatusCode::OK);
+                    res.render(Json(EmailResponse {
+                        ok: true,
+                        code: StatusCode::OK.as_u16(),
+                        msg: format!("Success{}", err_msg),
+                        jwt: Some(jwt),
+                    }));
+                    return;
                 }
             }
         }
@@ -1039,6 +1038,16 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         msg: format!("Unauthorized: {}", err_msg),
         jwt: None,
     }))
+}
+
+/// Request body for the session-gated `email/remove` management endpoint:
+/// which named user's address to strip. Dedicated (not `ReqRequest`) — the
+/// login ceremony is name-free (credential-first), but this admin mutation
+/// still targets a user by name until it is reworked separately.
+#[derive(Deserialize, Debug, ToSchema)]
+struct EmailRemoveRequest {
+    name: String,
+    email: String,
 }
 
 #[endpoint(
@@ -1072,7 +1081,7 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
-    if let Some(req_request) = extract::<ReqRequest>(req, None).await
+    if let Some(req_request) = extract::<EmailRemoveRequest>(req, None).await
         && !req_request.name.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
@@ -1468,8 +1477,7 @@ async fn prepare_add_email_ceremony(
         mailer.common().verify_url.as_str(),
         issuer,
         token.as_str(),
-        user_name,
-        email,
+        Some(email),
         MagicLinkContext {
             flow: Some("add"),
             ..Default::default()
@@ -1762,15 +1770,16 @@ mod tests {
             "https://idp.example/login",
             "https://idp.example",
             "tok123",
-            "alice",
-            "a@example.com",
+            None,
             ctx,
         )
         .expect("link builds");
         let q = query_map(&link);
         assert_eq!(q.get("token").map(String::as_str), Some("tok123"));
-        assert_eq!(q.get("username").map(String::as_str), Some("alice"));
-        assert_eq!(q.get("email").map(String::as_str), Some("a@example.com"));
+        // Credential-first (D10): a login link carries NO username and NO
+        // email — the signed token resolves the account.
+        assert!(!q.contains_key("username"));
+        assert!(!q.contains_key("email"));
         assert_eq!(q.get("client_id").map(String::as_str), Some("client-a"));
         assert_eq!(q.get("state").map(String::as_str), Some("st&ate 1"));
         assert_eq!(q.get("redirect_uri").map(String::as_str), Some("/admin"));
@@ -1785,18 +1794,22 @@ mod tests {
             "https://idp.example/login",
             "https://idp.example",
             "tok-add",
-            "alice",
-            "new@example.com",
+            Some("new@example.com"),
             MagicLinkContext {
                 flow: Some("add"),
                 ..Default::default()
             },
         )
         .expect("add link builds");
+        let add_q = query_map(&add_link);
+        assert_eq!(add_q.get("flow").map(String::as_str), Some("add"));
+        // The email-add ceremony still carries the address being added — but
+        // never a username.
         assert_eq!(
-            query_map(&add_link).get("flow").map(String::as_str),
-            Some("add")
+            add_q.get("email").map(String::as_str),
+            Some("new@example.com")
         );
+        assert!(!add_q.contains_key("username"));
     }
 
     #[test]
@@ -1805,8 +1818,7 @@ mod tests {
             "https://idp.example/login",
             "https://idp.example",
             "t",
-            "u",
-            "e@example.com",
+            None,
             MagicLinkContext::default(),
         )
         .expect("link builds");
@@ -1814,6 +1826,9 @@ mod tests {
         assert!(!q.contains_key("client_id"));
         assert!(!q.contains_key("state"));
         assert!(!q.contains_key("redirect_uri"));
+        // Credential-first: a token-only link carries no username or email.
+        assert!(!q.contains_key("username"));
+        assert!(!q.contains_key("email"));
     }
 
     /// The ceremony is domain-bound end to end (token parked under
@@ -1830,8 +1845,7 @@ mod tests {
             "https://localhost/login",
             "https://auth.local",
             "tok",
-            "alice",
-            "a@example.com",
+            None,
             MagicLinkContext::default(),
         )
         .expect("link builds");
@@ -1842,8 +1856,7 @@ mod tests {
             "https://localhost:8443/login",
             "http://localhost:8080",
             "tok",
-            "alice",
-            "a@example.com",
+            None,
             MagicLinkContext::default(),
         )
         .expect("link builds");
@@ -1854,8 +1867,7 @@ mod tests {
             "https://localhost/login",
             "",
             "tok",
-            "alice",
-            "a@example.com",
+            None,
             MagicLinkContext::default(),
         )
         .expect("link builds");
@@ -1869,8 +1881,7 @@ mod tests {
                 "not a url",
                 "https://idp.example",
                 "t",
-                "u",
-                "e@x",
+                None,
                 MagicLinkContext::default()
             )
             .is_err()
@@ -1966,10 +1977,13 @@ mod tests {
 
     /// Mints the ceremony token exactly like `request` does (minus the email
     /// hop, which needs a live Resend endpoint) and seeds the one-shot
-    /// cache under the same key `request` uses.
+    /// cache under the same key `request` uses. Credential-first: the
+    /// ceremony's `sub` AND the cached value are the EMAIL (there is no
+    /// username) — `verify` reads it back and resolves the owner from it.
+    /// `name` is retained only so existing call sites compile; it is ignored.
     async fn issue_ceremony_for(
         state: &crate::server::ServerState,
-        name: &str,
+        _name: &str,
         email: &str,
         signup: bool,
     ) -> String {
@@ -1978,7 +1992,7 @@ mod tests {
             .jwt_authenticate(
                 TEST_ISSUER,
                 DOMAIN,
-                name,
+                email,
                 &MagicLinkData {
                     email: email.to_string(),
                     signup,
@@ -1988,7 +2002,7 @@ mod tests {
             .await
             .expect("ceremony token");
         MLINK_CACHE
-            .insert(format!("{}:{}", DOMAIN, token), name.to_string())
+            .insert(format!("{}:{}", DOMAIN, token), email.to_string())
             .await
             .expect("cache insert");
         token
@@ -2138,29 +2152,31 @@ mod tests {
         );
     }
 
-    /// Takeover attempt: a signup ceremony targeting a pre-existing username
-    /// must fail and must not attach the attacker's email to the victim.
+    /// Takeover attempt (credential-first): a signup ceremony for an address
+    /// that already belongs to someone else must fail, and must neither attach
+    /// the address to a new identity nor disturb the owner. There is no
+    /// username to collide — the address IS the account.
     #[tokio::test]
-    async fn signup_with_existing_name_is_rejected_and_attaches_nothing() {
+    async fn signup_with_claimed_email_is_rejected_and_attaches_nothing() {
         let (state, _tmp) = email_test_env().await;
         let service = email_service(state.clone());
-        let attacker_email = "attacker@evil.example";
-        let token = issue_ceremony_for(&state, "alice", attacker_email, true).await;
+        // ALICE_EMAIL already belongs to alice — a "signup" ceremony for it is
+        // a takeover attempt.
+        let token = issue_ceremony_for(&state, "alice", ALICE_EMAIL, true).await;
 
-        let (status, body) = post_verify(
-            &service,
-            &serde_json::json!({
-                "token": token,
-                "name": "alice",
-                "email": attacker_email,
-            }),
-        )
-        .await;
+        let (status, body) =
+            post_verify(&service, &serde_json::json!({ "token": token })).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_ne!(body["ok"], true);
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert!(tenant.user_by_email(attacker_email).await.is_err());
+        // alice still owns ALICE_EMAIL, and it still resolves to alice.
+        let owner = tenant
+            .user_by_email(ALICE_EMAIL)
+            .await
+            .expect("address still owned");
+        let alice = tenant.user("alice").await.expect("alice");
+        assert_eq!(owner.id, alice.id, "no new identity claimed the address");
         let emails = tenant.all_emails(Some("alice")).await.expect("emails");
         assert_eq!(
             emails.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
@@ -2168,34 +2184,29 @@ mod tests {
         );
     }
 
-    /// Legit signup: a fresh username is created and the email attached
-    /// within the same ceremony.
+    /// Legit signup (credential-first): a NAMELESS identity is created and the
+    /// address attached verified within the same ceremony.
     #[tokio::test]
-    async fn signup_with_new_name_creates_user_and_attaches_email() {
+    async fn signup_creates_nameless_user_and_attaches_email() {
         let (state, _tmp) = email_test_env().await;
         let service = email_service(state.clone());
         let token = issue_ceremony_for(&state, "carol", "carol@example.com", true).await;
 
-        let (status, body) = post_verify(
-            &service,
-            &serde_json::json!({
-                "token": token,
-                "name": "carol",
-                "email": "carol@example.com",
-            }),
-        )
-        .await;
+        let (status, body) =
+            post_verify(&service, &serde_json::json!({ "token": token })).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["ok"], true);
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert_eq!(
-            tenant
-                .user_by_email("carol@example.com")
-                .await
-                .expect("email owner")
-                .name.as_deref().unwrap_or(""),
-            "carol"
+        let owner = tenant
+            .user_by_email("carol@example.com")
+            .await
+            .expect("email owner");
+        assert_eq!(owner.name, None, "credential-first signup is nameless");
+        let emails = tenant.user_email(owner.id).await.expect("emails");
+        assert!(
+            emails.iter().any(|e| e.id == "carol@example.com" && e.verified),
+            "address attached verified"
         );
     }
 
@@ -2292,10 +2303,21 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        // Production mints `jwt_data.user` as the user's UUID, and the
+        // credential-first inheritance filter compares it to the resolved
+        // id — so resolve bob's real id from state rather than a name. The
+        // tenant guard is scoped so it drops before `verify` re-acquires it.
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("server state");
+        let bob_id = {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user("bob").await.expect("bob").id.to_string()
+        };
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "bob".to_string(),
+                user: bob_id,
                 username: "bob".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::TOTP.as_str().to_string()]),
@@ -2848,7 +2870,7 @@ base_url = "{base_url}"
 
         let mut res = salvo::test::TestClient::post("http://localhost/email/request")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": "", "email": "carol@example.com" }))
+            .json(&serde_json::json!({ "email": "" }))
             .send(&service)
             .await;
         assert_eq!(

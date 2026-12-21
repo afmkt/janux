@@ -36,7 +36,6 @@ const params = new URLSearchParams(window.location.search)
 const urlError = params.get('error')
 const landing = {
   token: params.get('token'),
-  username: params.get('username'),
   email: params.get('email'),
   code: params.get('code'),
   // G-162: `flow=add` marks an email-ADD confirmation link — it completes
@@ -44,9 +43,11 @@ const landing = {
   // ceremony (the token namespaces are disjoint server-side).
   flow: params.get('flow'),
 }
-// A magic-link landing is only actionable when the link carries all three
-// ceremony halves; a bare `?token=…` used to render a blank page (G-25).
-const landingTokenComplete = Boolean(landing.token && landing.username && landing.email)
+// Credential-first (D10): the magic-link landing is TOKEN-ONLY — the signed
+// token resolves the account, so `?token=…` alone is complete. The old
+// three-param contract carried username+email in the URL (a proxy-log leak);
+// G-25's blank-page guard is obsolete.
+const landingTokenComplete = Boolean(landing.token)
 let landingHandled = false
 
 // Verify URL fallback when discovery is unreachable at landing time.
@@ -154,8 +155,6 @@ function App() {
         .then((verifyUrl) =>
           postJson(verifyUrl, {
             token: landing.token,
-            name: landing.username,
-            email: landing.email,
             cookie: SESSION_COOKIE,
           })
             .then((data) => finish(sessionJwt(data)))

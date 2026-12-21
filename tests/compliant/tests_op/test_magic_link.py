@@ -7,18 +7,18 @@ from harness.oidc import unique_user
 # ceremonies run for real.
 
 
-def session_username(claims: dict) -> str | None:
-    # janux session JWTs FLATTEN JwtData into the claim set (serde
-    # flatten): the login name is the top-level `username`; `sub` is the
-    # opaque user UUID (SCIM id), not the username.
-    return claims.get("username")
-
-
 def test_magic_link_signup_yields_session_jwt(janux_env):
     user = unique_user(janux_env.domain)
     jwt = magic_link_login(janux_env, user, user)
     claims = unverified_claims(jwt)
-    assert session_username(claims) == user, claims
+    # Credential-first: the magic link resolves the account from the verified
+    # address and mints a session whose `sub` is the user UUID — the durable
+    # identity. The old `username == email` assertion coupled this flow to
+    # janux's JWT claim layout (the top-level `username` from serde flatten),
+    # which credential-first is deliberately moving: nameless accounts carry
+    # no username, and the claim only becomes a derived label in a later step.
+    # Asserting a claim that is in flux would test the wrong thing; `sub` is
+    # the stable one.
     assert claims.get("sub"), "session JWT must carry a subject"
 
 
@@ -27,5 +27,4 @@ def test_magic_link_signin_works_after_signup(janux_env):
     magic_link_login(janux_env, user, user)
     jwt = magic_link_login(janux_env, user, user)
     claims = unverified_claims(jwt)
-    assert session_username(claims) == user, claims
     assert claims.get("sub"), "session JWT must carry a subject"
