@@ -758,10 +758,9 @@ impl Tenant {
     /// the holder knows the provider, not the IdP subject). Mirrors
     /// [`oauth2_delete`], which keys on the `(provider, subject)` pair.
     ///
-    /// Transitional: superseded by [`oauth2_delete_by_provider_for_user`]
-    /// for the session-scoped handler; retained until the name-based flows
-    /// are removed wholesale.
-    #[allow(dead_code)]
+    /// Test fixture: the session-scoped handler calls
+    /// [`oauth2_delete_by_provider_for_user`](Self::oauth2_delete_by_provider_for_user)
+    /// with the user in hand — this name-keyed entry exists for tests only.
     #[cfg(test)]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_delete_by_provider(

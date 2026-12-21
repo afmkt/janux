@@ -94,22 +94,7 @@ jobs:
       #   run: cargo fmt -- --check
 
       - name: Clippy lint check
-        # TEMPORARY DIAGNOSTIC (revert after): stream the raw clippy log into
-        # workflow annotations — no format assumptions — so the findings are
-        # readable via the public Checks API while diagnosing.
-        run: |
-          set +e
-          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee /tmp/clippy.log
-          status=${PIPESTATUS[0]}
-          set -e
-          echo "::error ::clippy exit status $status; log size $(wc -c < /tmp/clippy.log) bytes; $(wc -l < /tmp/clippy.log) lines"
-          head -20 /tmp/clippy.log | while IFS= read -r line; do
-            echo "::warning ::HEAD| $line"
-          done
-          tail -30 /tmp/clippy.log | while IFS= read -r line; do
-            echo "::warning ::TAIL| $line"
-          done
-          exit $status
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name:
           Run unit tests (single-threaded)
