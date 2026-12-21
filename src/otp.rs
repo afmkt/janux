@@ -59,6 +59,11 @@ impl Tenant {
     /// All-or-nothing: if the attach fails (e.g. the mobile was claimed by
     /// another user between `request` and `verify`), the just-created user
     /// is rolled back so the username is not burned by an orphan row.
+    ///
+    /// Transitional: superseded by [`signup_user_mobile_nameless`] for the
+    /// credential-first ceremony; retained (and still exercised by tests)
+    /// until the name-based flows are removed wholesale.
+    #[allow(dead_code)]
     pub async fn signup_user_mobile(&mut self, user_name: &str, mobile: &str) -> Result<()> {
         // G-99: signup provisioning grants the builtin `guest` floor.
         self.signup_provision(user_name).await?;
@@ -74,12 +79,46 @@ impl Tenant {
 
     /// Strict signin: the mobile must already belong to `user_name`.
     /// Nothing is attached.
+    ///
+    /// Transitional: superseded by [`signin_user_mobile_nameless`] for the
+    /// credential-first ceremony; retained until the name-based flows are
+    /// removed wholesale.
+    #[allow(dead_code)]
     pub async fn signin_user_mobile(&mut self, user_name: &str, mobile: &str) -> Result<()> {
         let user = self.user_by_mobile(mobile).await?;
         if user.name.as_deref() != Some(user_name) {
             return Err(anyhow::anyhow!("Mobile does not belong to this user"));
         }
         Ok(())
+    }
+
+    /// Credential-first nameless signup (G-99 + D1): provisions a nameless
+    /// identity within this ceremony, then attaches the mobile the completed
+    /// OTP ceremony just proved. All-or-nothing: if the attach fails (e.g. the
+    /// mobile was claimed by another user between `request` and `verify`), the
+    /// just-created user is rolled back so the number is not burned by an
+    /// orphan row.
+    #[allow(dead_code)] // wired into otp/verify in Phase 2
+    pub async fn signup_user_mobile_nameless(&mut self, mobile: &str) -> Result<User> {
+        let user = self.signup_provision_nameless().await?;
+        if let Err(e) = self.mobile_create_for_user(user.id, mobile).await {
+            // System-initiated rollback — the caller's gate does not apply.
+            self.user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
+                .await
+                .ok();
+            return Err(e);
+        }
+        Ok(user)
+    }
+
+    /// Credential-first nameless signin: the mobile must already belong to an
+    /// account. Resolve its owner. Nothing is attached — OTP carries no
+    /// verified flag; the completed code check IS the ownership proof. No name
+    /// is compared; the credential is the identity.
+    #[allow(dead_code)] // wired into otp/verify in Phase 2
+    pub async fn signin_user_mobile_nameless(&mut self, mobile: &str) -> Result<User> {
+        let user = self.user_by_mobile(mobile).await?;
+        Ok(user)
     }
     pub async fn all_mobiles(&mut self, username: Option<&str>) -> Result<Vec<OTP>> {
         if let Some(user_name) = username {
@@ -128,18 +167,27 @@ impl Tenant {
     }
 
     pub async fn mobile_create(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        // G-105: store the canonical spelling — one form per phone.
+        // Legacy name-based entry: resolve, then attach by id.
+        let user = self.user(user_name).await?;
+        self.mobile_create_for_user(user.id, mobile).await
+    }
+
+    /// UUID-keyed core (credential-first): attaches a mobile to the user with
+    /// the given id. G-105 canonicalization lives here — one canonical
+    /// spelling per phone. Shared-DB scoping: `OTP.id` is the mobile number
+    /// and the PK is (id, tenant_id), so a bare `get_by_id(mobile)` is
+    /// tenant-blind — match the full PK. Nameless signup passes a
+    /// freshly-provisioned identity's id directly, with no name to resolve.
+    pub async fn mobile_create_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        mobile: &str,
+    ) -> Result<()> {
         let mobile =
             canonical_mobile(mobile).ok_or_else(|| anyhow::anyhow!("invalid mobile number"))?;
-        let user = self.user(user_name).await?;
-        // Shared-DB scoping: `OTP.id` is the mobile number (an arbitrary,
-        // operator-invariant string) and the PK is (id, tenant_id), so a bare
-        // `get_by_id(mobile)` is tenant-blind — the same mobile seeded in two
-        // tenants would resolve to the wrong user (or a false "Mobile already
-        // exist"). Match the full PK.
         match OTP::get_by_id_and_tenant_id(&mut self.database, &mobile, &self.name).await {
             Ok(otp) => {
-                if otp.user_id != user.id {
+                if otp.user_id != user_id {
                     Err(anyhow::anyhow!("Mobile already exist"))
                 } else {
                     Ok(())
@@ -148,7 +196,7 @@ impl Tenant {
             Err(_) => toasty::create!(OTP {
                 id: mobile,
                 tenant_id: self.name.clone(),
-                user_id: user.id,
+                user_id,
             })
             .exec(&mut self.database)
             .await
@@ -184,7 +232,6 @@ struct ReqRequest {
 #[derive(Deserialize, Debug, ToSchema)]
 struct VerifyRequest {
     token: String,
-    name: String,
     mobile: String,
     code: String,
     cookie: Option<String>,
@@ -246,12 +293,22 @@ async fn prepare_ceremony<'a>(
     tenant: &mut RefMut<'a, String, Tenant>,
     issuer: &str,
     domain: &str,
-    user_name: String,
     mobile: String,
     signup: bool,
 ) -> Result<(String, String), String> {
+    // Credential-first: the ceremony JWT's `sub` is the mobile number — the
+    // credential being authenticated — not a stored name.
     if let Ok(token) = tenant
-        .jwt_authenticate(issuer, domain, &user_name, &OtpData { mobile, signup }, 15)
+        .jwt_authenticate(
+            issuer,
+            domain,
+            &mobile,
+            &OtpData {
+                mobile: mobile.clone(),
+                signup,
+            },
+            15,
+        )
         .await
     {
         use rsa::rand_core::{OsRng, RngCore};
@@ -356,21 +413,13 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         }
-        if !req_request.name.is_empty() {
-            // A locked-out account gets no fresh codes: issuing one would
-            // burn the recipient's dispatch budget for a ceremony that
-            // cannot be verified anyway.
-            let gate_key = crate::utils::verify_gate_key(&domain, &req_request.name);
-            if !crate::utils::verify_gate_allows(&gate_key).await {
-                res.status_code(StatusCode::TOO_MANY_REQUESTS);
-                res.render(Json(MobileResponse {
-                    ok: false,
-                    code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                    msg: "Too many failed attempts; try again later".to_string(),
-                    jwt: None,
-                }));
-                return;
-            }
+        // Credential-first: the lockout gate is keyed on the MOBILE — the
+        // OTP identifier — not a claimed name (a nameless account has none).
+        // A locked-out account gets no fresh codes: issuing one would burn
+        // the recipient's dispatch budget for a ceremony that cannot be
+        // verified anyway.
+        let gate_key = crate::utils::verify_gate_key(&domain, &mobile);
+        if crate::utils::verify_gate_allows(&gate_key).await {
             // File-based SMS config, resolved from the boot map (an owned
             // clone — no borrow crosses the tenant guard).
             let otp_cfg = state.otp_config(domain.as_str());
@@ -391,51 +440,21 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         return;
                     }
                 };
-                // Phase 1 under the tenant guard: resolve the ceremony
-                // identity and mint its JWT (local, cheap).
-                let prepared = if let Ok(user) = tenant.user_by_mobile(&mobile).await {
-                    // The signin ceremony binds to the RESOLVED account,
-                    // not the claimed name — re-check the gate on the
-                    // identity the token will carry, so claiming a
-                    // throwaway name with a locked-out account's mobile
-                    // cannot keep codes flowing to that phone.
-                    let resolved_key =
-                        crate::utils::verify_gate_key(&domain, user.name.as_deref().unwrap_or(""));
-                    if !crate::utils::verify_gate_allows(&resolved_key).await {
-                        res.status_code(StatusCode::TOO_MANY_REQUESTS);
-                        res.render(Json(MobileResponse {
-                            ok: false,
-                            code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                            msg: "Too many failed attempts; try again later".to_string(),
-                            jwt: None,
-                        }));
-                        return;
-                    }
-                    // Existing credential: signin ceremony (— verify
-                    // will resolve, never attach).
-                    prepare_ceremony(
-                        &mut tenant,
-                        issuer.as_str(),
-                        domain.as_str(),
-                        user.name.clone().unwrap_or_default(),
-                        mobile.clone(),
-                        false,
-                    )
-                    .await
-                } else {
-                    // Unknown credential: signup ceremony (— verify
-                    // will create the user or fail; it never attaches to a
-                    // pre-existing user).
-                    prepare_ceremony(
-                        &mut tenant,
-                        issuer.as_str(),
-                        domain.as_str(),
-                        req_request.name.clone(),
-                        mobile.clone(),
-                        true,
-                    )
-                    .await
-                };
+                // Credential-first: the mobile decides the ceremony mode —
+                // an existing number signs in, an unknown one signs up (verify
+                // provisions a nameless identity). No username is involved, so
+                // no resolved-identity gate re-check is needed: the mobile-keyed
+                // gate above already covers lockout.
+                let signup = tenant.user_by_mobile(&mobile).await.is_err();
+                // Phase 1 under the tenant guard: mint the JWT (local, cheap).
+                let prepared = prepare_ceremony(
+                    &mut tenant,
+                    issuer.as_str(),
+                    domain.as_str(),
+                    mobile.clone(),
+                    signup,
+                )
+                .await;
                 // H6: drop the tenant's write guard BEFORE the SMS network
                 // hop — a hung Aliyun peer must not stall every other
                 // caller for this domain.
@@ -468,7 +487,14 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 err_msg = "Failed to find tenant".to_string();
             }
         } else {
-            err_msg = "Empty user name".to_string();
+            res.status_code(StatusCode::TOO_MANY_REQUESTS);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                msg: "Too many failed attempts; try again later".to_string(),
+                jwt: None,
+            }));
+            return;
         }
     } else {
         err_msg = "Invalid request".to_string();
@@ -486,7 +512,6 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     summary = "Verify OTP",
     parameters(
         ("token" = String, Query, description="Unique token"),
-        ("name" = String, Query, description="User name"),
         ("mobile" = String, Query, description="User mobile"),
         ("code" = String, Query, description="OTP code"),
     ),
@@ -505,7 +530,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let session = depot
         .get_typed_mut::<JwtVerify>()
         .ok()
-        .map(|a| (a.jwt_data.username.clone(), a.jwt_data.mfa.clone()));
+        .map(|a| (a.jwt_data.user.clone(), a.jwt_data.mfa.clone()));
 
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
@@ -522,11 +547,11 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(verify_reqest) = crate::utils::extract::<VerifyRequest>(req, None).await {
         // G-89: attribute the authentication attempt — successes AND
         // failures — to the claimed identity.
-        crate::audit::record_target_detail(res, "auth", &verify_reqest.name, "factor=otp");
+        crate::audit::record_target_detail(res, "auth", &verify_reqest.mobile, "factor=otp");
         // The account gate is checked BEFORE the one-shot code is
         // consumed: a locked-out attacker must not be able to burn the
         // code just issued to the legitimate user.
-        let key = crate::utils::verify_gate_key(&domain, &verify_reqest.name);
+        let key = crate::utils::verify_gate_key(&domain, &verify_reqest.mobile);
         if !crate::utils::verify_gate_allows(&key).await {
             res.status_code(StatusCode::TOO_MANY_REQUESTS);
             res.render(Json(MobileResponse {
@@ -547,7 +572,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 let data_wrap = match OTP_FLOW_CACHE.get_one_shot(&flow_key).await {
                     Some(ceremony) => {
                         tenant
-                            .jwt_verify::<OtpData>(issuer.as_str(), &verify_reqest.name, &ceremony)
+                            .jwt_verify::<OtpData>(issuer.as_str(), &verify_reqest.mobile, &ceremony)
                             .await
                     }
                     None => Err(anyhow::anyhow!("unknown OTP flow handle")),
@@ -558,26 +583,29 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     if data.mobile == verify_reqest.mobile && stored_code == verify_reqest.code {
                         let bound = if data.signup {
                             tenant
-                                .signup_user_mobile(&verify_reqest.name, &verify_reqest.mobile)
+                                .signup_user_mobile_nameless(&verify_reqest.mobile)
                                 .await
+                                .map(|u| u.id)
                         } else {
                             tenant
-                                .signin_user_mobile(&verify_reqest.name, &verify_reqest.mobile)
+                                .signin_user_mobile_nameless(&verify_reqest.mobile)
                                 .await
+                                .map(|u| u.id)
                         };
-                        if bound.is_ok() {
+                        if let Ok(user_id) = bound {
+                            let uid = user_id.to_string();
                             let mut previous_fa = session
                                 .as_ref()
-                                .filter(|(user, _)| user == &verify_reqest.name)
+                                .filter(|(user, _)| *user == uid)
                                 .map(|(_, mfa)| mfa.clone())
                                 .unwrap_or_default();
                             previous_fa.insert(AuthType::OTP.as_str().to_string());
                             if let Ok(jwt) = tenant
-                                .authenticate_jwt(
+                                .authenticate_jwt_by_id(
                                     &previous_fa,
                                     issuer.as_str(),
                                     domain.as_ref(),
-                                    &verify_reqest.name,
+                                    user_id,
                                     crate::utils::clamped_token_lifetime_minutes(
                                         verify_reqest.lifetime,
                                         15,
@@ -1570,10 +1598,11 @@ mod tests {
         // Signing keys are encrypted at rest (H2); the process-wide
         // encryption key is first-call-wins across test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
-        // The verify-failure gate is process-wide; wrong-code tests record
-        // against the fixture account, so each env starts with it cleared
-        // to keep tests independent.
-        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, "alice")).await;
+        // The verify-failure gate is process-wide and — credential-first —
+        // keyed by the credential itself (the MOBILE, not a name). Wrong-code
+        // tests record against the fixture account's mobile, so each env starts
+        // with that key cleared to keep tests independent.
+        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, MOBILE)).await;
         let tmp = tempfile::tempdir().expect("tempdir");
         let storage = crate::db::Storage::init(tmp.path())
             .await
@@ -1614,17 +1643,19 @@ mod tests {
     /// (H1: the ceremony JWT itself never reaches the caller).
     async fn issue_ceremony_for(
         state: &crate::server::ServerState,
-        name: &str,
+        _name: &str,
         mobile: &str,
         signup: bool,
         code: &str,
     ) -> String {
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        // Credential-first: the ceremony's `sub` is the MOBILE — the OTP
+        // identifier — not a claimed name; `verify` resolves with it.
         let token = tenant
             .jwt_authenticate(
                 TEST_ISSUER,
                 DOMAIN,
-                name,
+                mobile,
                 &OtpData {
                     mobile: mobile.to_string(),
                     signup,
@@ -1846,8 +1877,9 @@ mod tests {
         );
 
         // The gated attempt must not have consumed the one-shot code:
-        // after the lock clears, the same ceremony completes.
-        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, "alice")).await;
+        // after the lock clears, the same ceremony completes. The gate is
+        // keyed by the credential (the mobile), credential-first.
+        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, MOBILE)).await;
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
@@ -1886,21 +1918,23 @@ mod tests {
 
     // ── regression tests ─────────────────────────────────────────────
 
-    /// Takeover attempt: a signup ceremony targeting a pre-existing username
-    /// must fail and must not attach the attacker's mobile to the victim.
+    /// Takeover attempt (credential-first): a signup ceremony for a MOBILE that
+    /// already belongs to someone else must fail, and must not attach the number
+    /// to a new identity or disturb the owner. There is no username to collide —
+    /// the mobile IS the account.
     #[tokio::test]
-    async fn signup_with_existing_name_is_rejected_and_attaches_nothing() {
+    async fn signup_with_claimed_mobile_is_rejected_and_attaches_nothing() {
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
-        let attacker_mobile = "13999999999";
-        let token = issue_ceremony_for(&state, "alice", attacker_mobile, true, "123456").await;
+        // MOBILE already belongs to alice — a "signup" ceremony for it is a
+        // takeover attempt.
+        let token = issue_ceremony_for(&state, "alice", MOBILE, true, "123456").await;
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
                 "token": token,
-                "name": "alice",
-                "mobile": attacker_mobile,
+                "mobile": MOBILE,
                 "code": "123456",
             }),
         )
@@ -1909,7 +1943,10 @@ mod tests {
         assert_ne!(body["ok"], true);
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert!(tenant.user_by_mobile(attacker_mobile).await.is_err());
+        // alice still owns MOBILE, and it still resolves to alice.
+        let owner = tenant.user_by_mobile(MOBILE).await.expect("mobile still owned");
+        let alice = tenant.user("alice").await.expect("alice");
+        assert_eq!(owner.id, alice.id, "no new identity claimed the mobile");
         let mobiles = tenant.all_mobiles(Some("alice")).await.expect("mobiles");
         assert_eq!(
             mobiles.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -1917,10 +1954,10 @@ mod tests {
         );
     }
 
-    /// Legit signup: a fresh username is created and the mobile attached
-    /// within the same ceremony.
+    /// Legit signup (credential-first): a NAMELESS identity is created and the
+    /// mobile attached within the same ceremony.
     #[tokio::test]
-    async fn signup_with_new_name_creates_user_and_attaches_mobile() {
+    async fn signup_creates_nameless_user_and_attaches_mobile() {
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony_for(&state, "carol", "13777777777", true, "123456").await;
@@ -1929,7 +1966,6 @@ mod tests {
             &service,
             &serde_json::json!({
                 "token": token,
-                "name": "carol",
                 "mobile": "13777777777",
                 "code": "123456",
             }),
@@ -1939,14 +1975,12 @@ mod tests {
         assert_eq!(body["ok"], true);
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert_eq!(
-            tenant
-                .user_by_mobile("13777777777")
-                .await
-                .expect("mobile owner")
-                .name.as_deref().unwrap_or(""),
-            "carol"
-        );
+        // user_by_mobile resolving proves the mobile is attached to the owner.
+        let owner = tenant
+            .user_by_mobile("13777777777")
+            .await
+            .expect("mobile owner");
+        assert_eq!(owner.name, None, "credential-first signup is nameless");
     }
 
     /// Signup is all-or-nothing: when the mobile already belongs to
@@ -1989,7 +2023,9 @@ mod tests {
     // ── regression tests ──────────────────────────────────────────────
 
     /// Stands in for the `protect` hoop: an authenticated session for alice
-    /// carrying a TOTP factor, injected into the depot.
+    /// carrying a TOTP factor, injected into the depot. Production mints
+    /// `jwt_data.user` as the user's UUID and the credential-first inheritance
+    /// filter compares against it, so resolve alice's real id from state.
     #[handler]
     async fn inject_alice_totp_session(
         req: &mut Request,
@@ -1997,10 +2033,17 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("server state");
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user("alice").await.expect("alice").id.to_string()
+        };
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
+                user: alice_id,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::TOTP.as_str().to_string()]),
@@ -2022,10 +2065,17 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot
+            .get_typed::<crate::server::ServerState>()
+            .expect("server state");
+        let bob_id = {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user("bob").await.expect("bob").id.to_string()
+        };
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "bob".to_string(),
+                user: bob_id,
                 username: "bob".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::TOTP.as_str().to_string()]),
