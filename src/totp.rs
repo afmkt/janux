@@ -120,11 +120,29 @@ impl Tenant {
         limit: usize,
         offset: usize,
     ) -> Result<Page<Totp>> {
+        // Legacy name-based entry: resolve, then page by id. Session-scoped
+        // handlers hold the session's UUID and call the `_for_user` core.
+        match user {
+            Some(name) => {
+                let uid = self.user(name).await?.id;
+                self.totps_page_for_user(Some(uid), domain, limit, offset)
+                    .await
+            }
+            None => self.totps_page_for_user(None, domain, limit, offset).await,
+        }
+    }
+
+    /// UUID-keyed core (credential-first): pages TOTP entries by user id —
+    /// no name resolution, so nameless accounts work.
+    pub async fn totps_page_for_user(
+        &mut self,
+        user: Option<uuid::Uuid>,
+        domain: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<Totp>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let uid = match user {
-            Some(name) => Some(self.user(name).await?.id),
-            None => None,
-        };
+        let uid = user;
         let query = if let Some(user_id) = uid {
             if let Some(domain_name) = domain {
                 Totp::filter(
@@ -160,8 +178,22 @@ impl Tenant {
             .map_err::<anyhow::Error, _>(Into::into)?;
         Ok(Page::from_rows(rows, limit, offset))
     }
+
     pub async fn totp_of(&mut self, user: &str, domain: &str, name: Option<&str>) -> Result<Totp> {
+        // Legacy name-based entry: resolve, then look up by id. Credential-first
+        // callers (the verify ceremony resolves the claimed subject through the
+        // chain, D8) hold the user already and call the `_for_user` core.
         let user_id = self.user(user).await?.id;
+        self.totp_of_for_user(user_id, domain, name).await
+    }
+
+    /// UUID-keyed core (credential-first): the TOTP lookup by user id.
+    pub async fn totp_of_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        name: Option<&str>,
+    ) -> Result<Totp> {
         if let Some(sname) = name {
             let ts = Totp::filter_by_user_id(user_id)
                 .filter(
@@ -283,6 +315,19 @@ impl Tenant {
         let secret = Secret::generate_secret().to_string();
         self.add_totp(user, name, domain, secret.as_str()).await
     }
+
+    /// UUID-keyed core (credential-first): mint + attach in one step, by id.
+    pub async fn new_totp_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+    ) -> Result<Totp> {
+        let secret = Secret::generate_secret().to_string();
+        self.add_totp_for_user(user_id, name, domain, secret.as_str())
+            .await
+    }
+
     pub async fn add_totp(
         &mut self,
         user: &str,
@@ -290,10 +335,23 @@ impl Tenant {
         domain: &str,
         secret: &str,
     ) -> Result<Totp> {
+        // Legacy name-based entry: resolve, then attach by id.
         let user = self.user(user).await?;
+        self.add_totp_for_user(user.id, name, domain, secret).await
+    }
+
+    /// UUID-keyed core (credential-first): attaches the entry by id — works
+    /// for nameless accounts.
+    pub async fn add_totp_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+        secret: &str,
+    ) -> Result<Totp> {
         toasty::create!(Totp {
             name: name.to_string(),
-            user_id: user.id,
+            user_id,
             domain_id: domain.to_string(),
             active: false,
             secret: crate::crypto::encrypt_secret(secret)?,
@@ -315,11 +373,24 @@ impl Tenant {
         domain: &str,
         step: jiff::Timestamp,
     ) -> Result<()> {
+        // Legacy name-based entry: resolve, then update by id.
         let user = self.user(user).await?;
+        self.totp_mark_used_for_user(user.id, name, domain, step)
+            .await
+    }
+
+    /// UUID-keyed core (credential-first): records the step by id.
+    pub async fn totp_mark_used_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+        step: jiff::Timestamp,
+    ) -> Result<()> {
         toasty::update!(Totp::filter(
             Totp::fields()
                 .user_id()
-                .eq(user.id)
+                .eq(user_id)
                 .and(Totp::fields().name().eq(name))
                 .and(Totp::fields().domain_id().eq(domain)))
         { last_used: step })
@@ -330,11 +401,22 @@ impl Tenant {
     }
 
     pub async fn delete_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<()> {
+        // Legacy name-based entry: resolve, then delete by id.
         let user = self.user(user).await?;
+        self.delete_totp_for_user(user.id, name, domain).await
+    }
+
+    /// UUID-keyed core (credential-first): deletes the entry by id.
+    pub async fn delete_totp_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+    ) -> Result<()> {
         Totp::filter(
             Totp::fields()
                 .user_id()
-                .eq(user.id)
+                .eq(user_id)
                 .and(Totp::fields().name().eq(name))
                 .and(Totp::fields().domain_id().eq(domain)),
         )
@@ -345,21 +427,33 @@ impl Tenant {
     }
 
     pub async fn active_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<Totp> {
+        // Legacy name-based entry: resolve, then activate by id.
         let user = self.user(user).await?;
-        toasty::update!(Totp::filter(Totp::fields().user_id().eq(user.id).and(Totp::fields().domain_id().eq(domain))) {
+        self.active_totp_for_user(user.id, name, domain).await
+    }
+
+    /// UUID-keyed core (credential-first): deactivates the user's other
+    /// entries in the realm and activates the named one, by id.
+    pub async fn active_totp_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+    ) -> Result<Totp> {
+        toasty::update!(Totp::filter(Totp::fields().user_id().eq(user_id).and(Totp::fields().domain_id().eq(domain))) {
             active: false
         })
         .exec(&mut self.database)
         .await?;
 
-        toasty::update!(Totp::filter(Totp::fields().user_id().eq(user.id).and(Totp::fields().name().eq(name)).and(Totp::fields().domain_id().eq(domain))) {
+        toasty::update!(Totp::filter(Totp::fields().user_id().eq(user_id).and(Totp::fields().name().eq(name)).and(Totp::fields().domain_id().eq(domain))) {
             active: true
         }).exec(&mut self.database).await?;
 
         let ret = Totp::filter(
             Totp::fields()
                 .user_id()
-                .eq(user.id)
+                .eq(user_id)
                 .and(Totp::fields().name().eq(name))
                 .and(Totp::fields().domain_id().eq(domain)),
         )
@@ -411,6 +505,8 @@ struct EnrollTotpResponse {
     )
 )]
 pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Credential-first: the session's own UUID is the actor — the
+    // transitional username claim is empty for nameless accounts.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         // G-132 sudo mode: enrolling a step-up credential requires a
         // freshly AUTHENTICATED session, not a merely rotated one.
@@ -421,13 +517,21 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             )));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -438,17 +542,19 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             res,
             "credential",
             &format!("totp:{}", req_request.name),
-            &format!("user={user},flow=enroll"),
+            &format!("user={uid},flow=enroll"),
         );
         // the name can not be empty string ""
         if !req_request.name.is_empty()
             && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
         {
             let mut totp = tenant
-                .totp_of(&user, &domain, Some(&req_request.name))
+                .totp_of_for_user(user, &domain, Some(&req_request.name))
                 .await;
             if totp.is_err() {
-                totp = tenant.new_totp(&user, &req_request.name, &domain).await;
+                totp = tenant
+                    .new_totp_for_user(user, &req_request.name, &domain)
+                    .await;
             } else if let Ok(existing) = &totp {
                 // re-enrolling an ACTIVE record re-exposes the
                 // live secret — require (and consume) a valid current
@@ -460,8 +566,9 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     // 6-digit code-guessing surface that re-exposes the
                     // live secret on a hit — it sits behind the same
                     // per-account gate as `verify`, and a locked-out
-                    // account gets 429 before any code is checked.
-                    let gate_key = crate::utils::verify_gate_key(&domain, &user);
+                    // account gets 429 before any code is checked. The
+                    // gate is keyed by the RESOLVED account id.
+                    let gate_key = crate::utils::verify_gate_key(&domain, &uid);
                     if !crate::utils::verify_gate_allows(&gate_key).await {
                         res.status_code(StatusCode::TOO_MANY_REQUESTS);
                         res.render(Json(ApiProblem::too_many_requests(
@@ -480,7 +587,7 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         return;
                     }
                     if tenant
-                        .totp_mark_used(&user, &req_request.name, &domain, step_start())
+                        .totp_mark_used_for_user(user, &req_request.name, &domain, step_start())
                         .await
                         .is_err()
                     {
@@ -499,23 +606,26 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 // Both QR and otpauth URL must build; a failure falls
                 // through to the 401 below instead of panicking.
                 if let (Ok(qr), Ok(uri)) = (tp.qr(), tp.uri()) {
+                    // The enrollment token binds the session user's UUID
+                    // (sub AND payload) — `verify` checks it against the
+                    // credential-chain-resolved subject, never a name.
                     let jdata = TotpEnrollData {
                         domain: domain.clone(),
-                        user: user.clone(),
+                        user: uid.clone(),
                         name: req_request.name.clone(),
                     };
                     if let Ok(token) = tenant
-                        .jwt_authenticate(&issuer, &domain, &user, &jdata, 15)
+                        .jwt_authenticate(&issuer, &domain, &uid, &jdata, 15)
                         .await
                     {
                         // register the token for one-shot
                         // consumption at `verify`.
                         TOTP_ENROLL_CACHE
-                            .insert(format!("{}:{}", domain, token), user.clone())
+                            .insert(format!("{}:{}", domain, token), uid.clone())
                             .await
                             .ok();
                         let data = EnrollTotpResponse {
-                            user,
+                            user: uid,
                             name: req_request.name,
                             qr,
                             uri,
@@ -544,23 +654,27 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 // confirms the code, provisions the new user, and activates the TOTP. `enroll`
 // stays session-gated for attaching a TOTP to an existing user.
 
-/// Body for `totp/onboard`: the new user's login name.
+/// Body for `totp/onboard`: the optional `username` is a DECORATIVE QR
+/// label only (D8) — never stored, never resolved, never required. The
+/// account it provisions is UUID-anchored.
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct OnboardTotpRequest {
+    #[serde(default)]
     pub username: String,
 }
 
 #[endpoint(
     summary = "Onboard a new user with TOTP",
-    description = "Create-or-refuse: starts a new user's TOTP enrollment. \
-        The username must not already exist (an existing user enrolls via the \
-        session-gated `totp/enroll` instead). The client scans the returned QR \
-        and completes via `totp/verify` with the returned token.",
+    description = "UUID-anchored onboarding (D8): starts a TOTP enrollment for a \
+        NEW nameless account — there is no name to claim and no create-or-refuse \
+        (the account is provisioned by `totp/verify`, which confirms the code). \
+        An existing user with a secret enrolls via the session-gated \
+        `totp/enroll` instead. The client scans the returned QR and completes \
+        via `totp/verify` with the returned token.",
     request_body = OnboardTotpRequest,
     responses(
         (status_code = 200, description = "Enrollment started", body = EnrollTotpResponse),
         (status_code = 401, description = "Failed", body = ApiProblem),
-        (status_code = 409, description = "User already exists; sign in to enroll a TOTP", body = ApiProblem),
     )
 )]
 pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -569,20 +683,18 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     if let Some(body) = extract::<OnboardTotpRequest>(req, None).await {
-        crate::audit::record_target_detail(res, "auth", &body.username, "factor=totp");
-        if !body.username.is_empty()
-            && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        {
-            // create-or-refuse: onboarding is for new users only.
-            if tenant.user(&body.username).await.is_ok() {
-                res.status_code(StatusCode::CONFLICT);
-                res.render(Json(ApiProblem::conflict(
-                    "User already exists; sign in to enroll a TOTP",
-                )));
-                return;
-            }
+        // D11 pre-resolution half: the claimed label (if any) is attributed;
+        // the account does not exist yet, so there is no id to record.
+        let label = body.username.trim().to_string();
+        crate::audit::record_target_detail(
+            res,
+            "auth",
+            if label.is_empty() { "totp-onboard" } else { &label },
+            "factor=totp",
+        );
+        if let Some(_tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
             // The user does not exist yet, so the secret is cached one-shot
-            // (not persisted) until `verify` provisions the user.
+            // (not persisted) until `verify` provisions the nameless account.
             let secret = Secret::generate_secret().to_string();
             let token = uuid::Uuid::new_v4().to_string();
             if let Ok(totp_obj) = TOTP::new(
@@ -592,7 +704,10 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 30,
                 Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
                 Some(domain.clone()),
-                body.username.clone(),
+                // Decorative label only: the QR shows what the client typed
+                // (if anything); the stored entry is named after the
+                // account's UUID at provisioning time (D8).
+                label.clone(),
             ) && let (Ok(qr), uri) = (totp_obj.get_qr_base64(), totp_obj.get_url())
             {
                 TOTP_ONBOARD_CACHE
@@ -600,8 +715,10 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     .await
                     .ok();
                 let data = EnrollTotpResponse {
-                    user: body.username.clone(),
-                    name: body.username.clone(),
+                    // No account exists yet — the session's subject (the new
+                    // account's UUID) is minted at `verify`.
+                    user: String::new(),
+                    name: label,
                     qr,
                     uri,
                     domain,
@@ -619,7 +736,16 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct VerifyTotpRequest {
+    /// The claimed subject (D8): ANY credential the account holds — an
+    /// email, a mobile, or the account's UUID (a TOTP-only account's
+    /// subject). Resolved through the chain, never a bare name. Required
+    /// for sign-in/enroll-activation; the onboard ceremony is identified
+    /// by its one-shot token alone.
+    #[serde(default)]
     user: String,
+    /// Vestigial for sign-in: the ACTIVE entry is the login factor
+    /// (activation deactivates the others, so it is unique). An enroll
+    /// token's entry name comes from the token itself.
     name: Option<String>,
     code: String,
     token: Option<String>,
@@ -639,36 +765,29 @@ async fn verify_totp(
     res: &mut Response,
 ) {
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
-    // Set once the claimed identity is known; the failure fall-through at
-    // the bottom records against it — but only when the enrollment token
-    // validated for that identity (`ceremony_valid`), so junk bodies
-    // cannot create lockout entries for arbitrary names and server-side
-    // failures are not charged to the account.
+    // Set once the claimed identity resolves to an account; the failure
+    // fall-through at the bottom records against it — but only when the
+    // ceremony was VALID for the resolved account (`ceremony_valid`), so
+    // junk bodies cannot create lockout entries and server-side failures
+    // are not charged to the account.
     let mut gate_key: Option<String> = None;
     let mut ceremony_valid = false;
     if let Some(verify_reqest) = extract::<VerifyTotpRequest>(req, None).await {
-        // G-89: attribute the step-up attempt to the claimed identity.
+        // G-89/D11 pre-resolution half: attribute the step-up attempt to
+        // the claimed subject — a credential or a UUID, never a bare name.
         crate::audit::record_target_detail(res, "auth", &verify_reqest.user, "factor=totp");
-        // The account gate is checked BEFORE the one-shot enrollment token
-        // is consumed: a locked-out attacker must not be able to burn the
-        // token just issued to the legitimate user.
-        let key = crate::utils::verify_gate_key(domain, &verify_reqest.user);
-        if !crate::utils::verify_gate_allows(&key).await {
-            res.status_code(StatusCode::TOO_MANY_REQUESTS);
-            res.render(Json(ApiProblem::too_many_requests(
-                "Too many failed attempts; try again later",
-            )));
-            return;
-        }
-        gate_key = Some(key);
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
             // Three ceremony shapes, told apart by the one-shot token:
             //   * an ONBOARD token (from `totp/onboard`, a UUID) completes a
-            //     SIGN-UP — the secret is ephemeral and the user does not yet
-            //     exist;
+            //     SIGN-UP — the secret is ephemeral and the account does not
+            //     yet exist; it is provisioned NAMELESS and anchored by its
+            //     UUID (D8). No gate: there is no account to lock out, and
+            //     the one-shot token bounds guessing per ceremony;
             //   * an ENROLL token (from `totp/enroll`, a JWT) ACTIVATES an
-            //     enrollment for an existing user;
-            //   * no token is a plain SIGN-IN against the stored active secret.
+            //     enrollment bound to the session's UUID;
+            //   * no token is a plain SIGN-IN: the claimed subject resolves
+            //     through the credential chain to the account whose ACTIVE
+            //     secret is presented.
             // Onboard tokens are UUIDs and enroll tokens are JWTs, so the two
             // caches can never collide.
             if let Some(token) = verify_reqest.token.as_deref()
@@ -685,6 +804,7 @@ async fn verify_totp(
                     30,
                     Secret::Raw(secret.as_bytes().to_vec()).to_bytes().unwrap(),
                     Some(domain.to_string()),
+                    // Decorative label only — codes are secret-derived.
                     verify_reqest.user.clone(),
                 ) {
                     Ok(t) => t,
@@ -699,52 +819,52 @@ async fn verify_totp(
                     res.render(Json(ApiProblem::unauthorized()));
                     return;
                 }
-                // create-or-refuse: provision the new user. The unique `name`
-                // constraint makes this all-or-nothing even under a race.
-                if tenant.signup_provision(&verify_reqest.user).await.is_err() {
-                    res.status_code(StatusCode::CONFLICT);
-                    res.render(Json(ApiProblem::conflict(
-                        "User already exists; sign in to enroll a TOTP",
-                    )));
-                    return;
-                }
-                // Persist the now-verified secret (named after the username —
-                // their first and only TOTP at onboarding) and activate it.
+                // Provision the NAMELESS account (D8): the subject is the
+                // account's UUID until a credential attaches, and the entry
+                // is named after it. All-or-nothing: a persist failure rolls
+                // the fresh identity back.
+                let new_user = match tenant.signup_provision_nameless().await {
+                    Ok(u) => u,
+                    Err(_) => {
+                        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                        res.render(Json(ApiProblem::server_error(
+                            "Failed to provision account",
+                        )));
+                        return;
+                    }
+                };
+                let new_uid = new_user.id.to_string();
                 if tenant
-                    .add_totp(&verify_reqest.user, &verify_reqest.user, domain, &secret)
+                    .add_totp_for_user(new_user.id, &new_uid, domain, &secret)
                     .await
                     .is_err()
+                    || tenant
+                        .active_totp_for_user(new_user.id, &new_uid, domain)
+                        .await
+                        .is_err()
                 {
+                    tenant
+                        .user_delete_by_id(&crate::role::Caller::Bootstrap, new_user.id)
+                        .await
+                        .ok();
                     res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
                     res.render(Json(ApiProblem::server_error("Failed to persist TOTP")));
                     return;
                 }
-                if tenant
-                    .active_totp(&verify_reqest.user, &verify_reqest.user, domain)
-                    .await
-                    .is_err()
-                {
-                    res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-                    res.render(Json(ApiProblem::server_error("Failed to activate TOTP")));
-                    return;
-                }
-                // A new user has no prior factors; the minted session carries
-                // TOTP.
+                // A new account has no prior factors; the session carries
+                // TOTP. Minted BY ID (credential-first).
                 let mut fa = HashSet::new();
                 fa.insert(AuthType::TOTP.as_str().to_string());
                 if let Ok(jwt) = tenant
-                    .authenticate_jwt(
+                    .authenticate_jwt_by_id(
                         &fa,
                         &issuer,
                         domain,
-                        &verify_reqest.user,
+                        new_user.id,
                         crate::utils::clamped_token_lifetime_minutes(verify_reqest.lifetime, 15),
                     )
                     .await
                 {
-                    if let Some(key) = &gate_key {
-                        crate::utils::clear_verify_failures(key).await;
-                    }
                     if let Some(name) = verify_reqest.cookie {
                         let cookie = Cookie::build((name, jwt.clone()))
                             .path("/")
@@ -762,105 +882,143 @@ async fn verify_totp(
                 res.render(Json(ApiProblem::unauthorized()));
                 return;
             }
-            let check = match verify_reqest.token.as_deref() {
-                Some(token) => {
-                    // enrollment tokens are one-shot — consume before
-                    // validation so a captured token cannot mint a second
-                    // session with a later code.
-                    if TOTP_ENROLL_CACHE
-                        .get_one_shot(&format!("{}:{}", domain, token))
-                        .await
-                        .is_none()
-                    {
-                        false
-                    } else {
-                        match tenant
-                            .jwt_verify::<TotpEnrollData>(&issuer, &verify_reqest.user, token)
-                            .await
-                        {
-                            // Enrollment tokens bind (domain, user, name); the name
-                            // is enforced when the request supplies one.
-                            Ok(data) => {
-                                data.domain == domain
-                                    && data.user == verify_reqest.user
-                                    && match verify_reqest.name.as_deref() {
-                                        Some(name) => data.name == name,
-                                        None => true,
-                                    }
-                            }
-                            Err(_) => false,
-                        }
-                    }
-                }
-                // Sign-in: no token. The ceremony counts as valid iff the user
-                // holds an ACTIVE TOTP — a wrong code there is a real guess; a
-                // user with no active secret has nothing to brute-force, and
-                // recording it would let junk traffic flood the lockout cache.
-                None => matches!(
-                    tenant
-                        .totp_of(&verify_reqest.user, domain, verify_reqest.name.as_deref())
-                        .await,
-                    Ok(totp) if totp.active
-                ),
-            };
-            ceremony_valid = check;
-            if check
-                && let Ok(totp) = tenant
-                    .totp_of(&verify_reqest.user, domain, verify_reqest.name.as_deref())
-                    .await
-                && totp.code_is_fresh(&verify_reqest.code)
-                && (totp.active
-                    || (verify_reqest.token.is_some()
-                        && tenant
-                            .active_totp(&verify_reqest.user, &totp.name, &totp.domain_id)
-                            .await
-                            .is_ok()))
-            {
-                if tenant
-                    .totp_mark_used(
-                        &verify_reqest.user,
-                        &totp.name,
-                        &totp.domain_id,
-                        step_start(),
-                    )
-                    .await
-                    .is_err()
-                {
-                    res.status_code(StatusCode::UNAUTHORIZED);
-                    res.render(Json(ApiProblem::unauthorized()));
-                    return;
-                }
-                let mut tmp = session
-                    .filter(|(user, _)| user == &verify_reqest.user)
-                    .map(|(_, mfa)| mfa.clone())
-                    .unwrap_or_default();
-                tmp.insert(AuthType::TOTP.as_str().to_string());
 
-                if let Ok(jwt) = tenant
-                    .authenticate_jwt(
-                        &tmp,
-                        &issuer,
-                        domain.as_ref(),
-                        &verify_reqest.user,
-                        crate::utils::clamped_token_lifetime_minutes(verify_reqest.lifetime, 15),
-                    )
-                    .await
-                {
-                    if let Some(key) = &gate_key {
-                        crate::utils::clear_verify_failures(key).await;
-                    }
-                    if let Some(name) = verify_reqest.cookie {
-                        let cookie = Cookie::build((name, jwt.clone()))
-                            .path("/")
-                            .http_only(true)
-                            .secure(true)
-                            .same_site(SameSite::Strict)
-                            .build();
-                        res.add_cookie(cookie);
-                    }
-                    res.status_code(StatusCode::OK);
-                    res.render(Json(ApiResponse::ok(jwt)));
+            // ── enroll-token / sign-in: resolve the claimed subject FIRST ──
+            // D8: the subject is a credential (email, mobile) or the
+            // account's UUID — resolved through the chain, never a bare
+            // name. An unresolvable subject has no active secret to
+            // brute-force: fall through to the 401 WITHOUT touching the
+            // gate (junk traffic must not flood the lockout cache).
+            if let Ok(resolved) = tenant.resolve(&verify_reqest.user).await {
+                let uid = resolved.id.to_string();
+                // The gate is keyed by the RESOLVED account (D8): rotating
+                // claimed subject strings no longer rotates the lockout key.
+                // It is checked BEFORE the one-shot enrollment token is
+                // consumed: a locked-out attacker must not be able to burn
+                // the token just issued to the legitimate user.
+                let key = crate::utils::verify_gate_key(domain, &uid);
+                if !crate::utils::verify_gate_allows(&key).await {
+                    res.status_code(StatusCode::TOO_MANY_REQUESTS);
+                    res.render(Json(ApiProblem::too_many_requests(
+                        "Too many failed attempts; try again later",
+                    )));
                     return;
+                }
+                gate_key = Some(key);
+
+                // Ceremony validation: an enroll token (activation) or the
+                // account's ACTIVE entry (sign-in).
+                let (valid, entry_name): (bool, Option<String>) =
+                    match verify_reqest.token.as_deref() {
+                        Some(token) => {
+                            // enrollment tokens are one-shot — consume
+                            // before validation so a captured token cannot
+                            // mint a second session with a later code.
+                            if TOTP_ENROLL_CACHE
+                                .get_one_shot(&format!("{}:{}", domain, token))
+                                .await
+                                .is_none()
+                            {
+                                (false, None)
+                            } else {
+                                match tenant
+                                    .jwt_verify::<TotpEnrollData>(&issuer, &uid, token)
+                                    .await
+                                {
+                                    // The token binds (domain, user-id,
+                                    // name): the id must match the resolved
+                                    // subject, and the name is enforced when
+                                    // the request supplies one.
+                                    Ok(data) if data.domain == domain && data.user == uid => {
+                                        let name_ok = match verify_reqest.name.as_deref() {
+                                            Some(n) => data.name == n,
+                                            None => true,
+                                        };
+                                        (name_ok, Some(data.name))
+                                    }
+                                    _ => (false, None),
+                                }
+                            }
+                        }
+                        // Sign-in: no token. Valid iff the account holds an
+                        // ACTIVE TOTP — a wrong code there is a real guess;
+                        // no active secret means nothing to brute-force, and
+                        // recording it would let junk traffic flood the
+                        // lockout cache. The wire `name` is vestigial here:
+                        // the ACTIVE entry is the login factor.
+                        None => (
+                            matches!(
+                                tenant.totp_of_for_user(resolved.id, domain, None).await,
+                                Ok(totp) if totp.active
+                            ),
+                            None,
+                        ),
+                    };
+                ceremony_valid = valid;
+                if valid
+                    && let Ok(totp) = tenant
+                        .totp_of_for_user(resolved.id, domain, entry_name.as_deref())
+                        .await
+                    && totp.code_is_fresh(&verify_reqest.code)
+                    && (totp.active
+                        || (verify_reqest.token.is_some()
+                            && tenant
+                                .active_totp_for_user(
+                                    resolved.id,
+                                    &totp.name,
+                                    &totp.domain_id
+                                )
+                                .await
+                                .is_ok()))
+                {
+                    if tenant
+                        .totp_mark_used_for_user(
+                            resolved.id,
+                            &totp.name,
+                            &totp.domain_id,
+                            step_start(),
+                        )
+                        .await
+                        .is_err()
+                    {
+                        res.status_code(StatusCode::UNAUTHORIZED);
+                        res.render(Json(ApiProblem::unauthorized()));
+                        return;
+                    }
+                    // inherit only if the injected session belongs to the
+                    // user being authenticated (BY ID).
+                    let mut tmp = session
+                        .filter(|(user, _)| *user == uid)
+                        .map(|(_, mfa)| mfa.clone())
+                        .unwrap_or_default();
+                    tmp.insert(AuthType::TOTP.as_str().to_string());
+
+                    if let Ok(jwt) = tenant
+                        .authenticate_jwt_by_id(
+                            &tmp,
+                            &issuer,
+                            domain,
+                            resolved.id,
+                            crate::utils::clamped_token_lifetime_minutes(verify_reqest.lifetime, 15),
+                        )
+                        .await
+                    {
+                        if let Some(key) = &gate_key {
+                            crate::utils::clear_verify_failures(key).await;
+                        }
+                        if let Some(name) = verify_reqest.cookie {
+                            let cookie = Cookie::build((name, jwt.clone()))
+                                .path("/")
+                                .http_only(true)
+                                .secure(true)
+                                .same_site(SameSite::Strict)
+                                .build();
+                            res.add_cookie(cookie);
+                        }
+                        res.status_code(StatusCode::OK);
+                        res.render(Json(ApiResponse::ok(jwt)));
+                        return;
+                    }
                 }
             }
         }
@@ -869,7 +1027,7 @@ async fn verify_totp(
     // Every failed verify of a VALID ceremony counts against the account,
     // across ceremonies: the one-shot enrollment token bounds guesses per
     // ceremony, this bounds the enroll→verify loop itself. Attempts
-    // without a token valid for the claimed identity are not recorded —
+    // without a token valid for the resolved account are not recorded —
     // they guess nothing, and recording them would let junk traffic flood
     // the lockout cache.
     if ceremony_valid && let Some(key) = &gate_key {
@@ -894,9 +1052,10 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let jwt_verify_wrap = { depot.get_typed::<JwtVerify>().ok().cloned() };
     if let Some(jwt_verify) = jwt_verify_wrap {
         let state = depot.get_typed_mut::<ServerState>().unwrap();
-        // the (user, factors) pair is passed through so `verify_totp`
-        // can filter inheritance once the authenticated identity is known.
-        let session = (jwt_verify.jwt_data.username, jwt_verify.jwt_data.mfa);
+        // the (user-id, factors) pair is passed through so `verify_totp`
+        // can filter inheritance once the authenticated identity is known
+        // (BY ID — credential-first).
+        let session = (jwt_verify.jwt_data.user, jwt_verify.jwt_data.mfa);
         verify_totp(state, Some(&session), &jwt_verify.domain, req, res).await;
     } else {
         let state = depot.get_typed_mut::<ServerState>().unwrap();
@@ -961,26 +1120,38 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
     if let Some(req_request) = crate::utils::extract::<AllTotpRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name`, else the caller's own user.
-        let target_name = match &caller {
-            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
-            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        // Resolve the target: an explicit `name` (admin naming a target),
+        // else the caller's OWN user via the session UUID (credential-first
+        // — the transitional username claim is empty for nameless accounts).
+        let explicit = req_request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let target = match (&caller, explicit) {
+            (crate::role::Caller::Jwt(d), None) => match uuid::Uuid::parse_str(&d.user) {
+                Ok(id) => tenant.user_by_id(id).await.ok(),
+                Err(_) => None,
+            },
+            (_, Some(n)) => tenant.user(n).await.ok(),
+            _ => None,
         };
-        crate::audit::record_target_detail(
-            res,
-            "credential",
-            "list",
-            &format!("user={},flow=list", target_name),
-        );
-        if !target_name.is_empty()
-            && let Ok(target) = tenant.user(&target_name).await
-        {
+        if let Some(target) = target {
+            crate::audit::record_target_detail(
+                res,
+                "credential",
+                "list",
+                &format!("user={},flow=list", target.id),
+            );
+            // Gate: a non-admin may name only its own user; an admin any
+            // user. The target is always resolved, so the page is
+            // single-owner.
             if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
                 crate::utils::render_admin_error(res, e);
                 return;
             }
             if let Ok(page) = tenant
-                .totps_page(Some(target_name.as_str()), None, limit, offset)
+                .totps_page_for_user(Some(target.id), None, limit, offset)
                 .await
             {
                 let page = page.map(|a| TotpEntry {
@@ -1085,19 +1256,29 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     // Sudo gate (G-132): stripping a login factor needs a freshly
     // authenticated session — a stolen-and-rotated session must not be able
     // to lock the victim out.
+    // Credential-first: the session's own UUID is the actor — the
+    // transitional username claim is empty for nameless accounts.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         Ok(v) if !crate::verify::session_is_fresh(v) => {
             crate::verify::mark_reauth_required(res);
             res.render(Json(ApiProblem::forbidden()));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -1120,12 +1301,17 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     // Last-factor guard: refuse a removal that would leave no login factor.
     // Fail closed — an uncomputable count refuses rather than risk a lockout.
-    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+    if tenant
+        .login_factor_count_for_user(user, &domain)
+        .await
+        .unwrap_or(0)
+        <= 1
+    {
         crate::audit::record_target_detail(
             res,
             "credential",
             &format!("totp:{totp}"),
-            &format!("user={user},flow=remove-self,refused=last-factor"),
+            &format!("user={uid},flow=remove-self,refused=last-factor"),
         );
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(
@@ -1137,9 +1323,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         res,
         "credential",
         &format!("totp:{totp}"),
-        &format!("user={user},flow=remove-self"),
+        &format!("user={uid},flow=remove-self"),
     );
-    match tenant.delete_totp(&user, &totp, &domain).await {
+    match tenant.delete_totp_for_user(user, &totp, &domain).await {
         Ok(()) => {
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(())));
@@ -1198,10 +1384,9 @@ mod tests {
         // TOTP secrets are encrypted at rest; the key is process-wide and
         // first-call-wins, matching the social test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
-        // The verify-failure gate is process-wide; wrong-code tests record
-        // against the fixture account, so each env starts with it cleared
-        // to keep tests independent.
-        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, "alice")).await;
+        // The verify-failure gate is process-wide and keyed by the resolved
+        // account id (D8) — alice's key is cleared inside the fixture block
+        // below, once her id exists.
         let tmp = tempfile::tempdir().expect("tempdir");
         let storage = crate::db::Storage::init(tmp.path())
             .await
@@ -1217,7 +1402,11 @@ mod tests {
                 .key_create(DOMAIN, "key1")
                 .await
                 .expect("signing key");
-            tenant.user_create("alice").await.expect("user");
+            let alice = tenant.user_create("alice").await.expect("user");
+            // The verify-failure gate is process-wide and keyed by the
+            // RESOLVED account id (D8) — clear alice's key so each env starts
+            // independent of the wrong-code tests that record against it.
+            crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, &alice.id.to_string())).await;
         }
         let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
@@ -1225,9 +1414,17 @@ mod tests {
         (state, tmp)
     }
 
+    /// alice's UUID — the credential-first TOTP subject (D8): a TOTP-only
+    /// account's subject IS its UUID, and the ceremony tests claim it.
+    async fn alice_subject(state: &crate::server::ServerState) -> String {
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        tenant.user("alice").await.expect("alice").id.to_string()
+    }
+
     /// Stands in for the `protect` hoop's outcome: an authenticated session
     /// for `alice` already injected into the depot. The policy engine is not
-    /// part of these tests.
+    /// part of these tests. Credential-first: the session carries alice's
+    /// REAL surrogate id — the handlers parse `jwt_data.user` by id.
     #[handler]
     async fn inject_alice_session(
         req: &mut Request,
@@ -1235,10 +1432,12 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = alice_subject(state).await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: JwtData {
-                user: "alice".to_string(),
+                user: uid,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::new(),
@@ -1293,10 +1492,12 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = alice_subject(state).await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: JwtData {
-                user: "alice".to_string(),
+                user: uid,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::new(),
@@ -1416,7 +1617,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["data"]["user"], "alice");
+        // Credential-first: the response carries the session user's UUID.
+        assert_eq!(body["data"]["user"], alice_subject(&state).await);
         assert!(!body["data"]["token"].as_str().unwrap_or("").is_empty());
 
         let totp = totp_record(&state, "device1")
@@ -1439,6 +1641,8 @@ mod tests {
     #[tokio::test]
     async fn verify_with_token_and_code_activates_and_issues_session() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1448,7 +1652,7 @@ mod tests {
 
         let (status, body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1469,7 +1673,7 @@ mod tests {
         assert!(data.mfa.contains(crate::db::AuthType::TOTP.as_str()));
     }
 
-    // ── onboarding: create-or-refuse a NEW user (rule 1, no session) ─────
+    // ── onboarding: UUID-anchored sign-up (D8, no session) ───────────────
 
     fn onboard_service(state: crate::server::ServerState) -> Service {
         Service::new(
@@ -1514,30 +1718,19 @@ mod tests {
         )
     }
 
-    /// Rule 1 create-or-refuse: onboarding a name that already exists is a
-    /// 409 — never a duplicate row or a second credential.
+    /// D8: onboarding is UUID-anchored — there is no name to claim and no
+    /// create-or-refuse. `verify` (presenting the onboard token) provisions a
+    /// NAMELESS account whose subject is its UUID, activates the TOTP (the
+    /// entry is named after the UUID), and mints the session BY ID. The
+    /// optional wire `username` is a decorative QR label only.
     #[tokio::test]
-    async fn onboard_refuses_existing_user() {
-        let (state, _tmp) = totp_test_env().await;
-        let service = onboard_service(state);
-        // "alice" is the fixture user — onboarding that name must refuse.
-        let (status, _body) =
-            post_onboard(&service, &serde_json::json!({ "username": "alice" })).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-    }
-
-    /// Rule 1 happy path: a brand-new user is provisioned by `onboard` and
-    /// finished by `verify` (presenting the onboard token) with a valid TOTP
-    /// code, ending in an active TOTP + a session — the symmetric analog of
-    /// `verify_with_token_and_code_activates_and_issues_session`.
-    #[tokio::test]
-    async fn onboard_new_user_with_totp_and_finish() {
+    async fn onboard_provisions_nameless_uuid_anchored_account() {
         let (state, _tmp) = totp_test_env().await;
         let service = onboard_service(state.clone());
 
-        // START: provision the user + mint its TOTP, cache the secret one-shot.
-        let (status, body) =
-            post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
+        // START: mint the TOTP secret, cached one-shot. The account does
+        // not exist yet — nothing is provisioned or refused here.
+        let (status, body) = post_onboard(&service, &serde_json::json!({ "username": "newbie" })).await;
         assert_eq!(status, StatusCode::OK);
         let token = body["data"]["token"].as_str().expect("token").to_string();
 
@@ -1559,28 +1752,120 @@ mod tests {
         .expect("build totp");
         let code = totp.generate_current().unwrap_or_default();
 
-        // FINISH: confirm the code, activate the TOTP, issue the session.
+        // FINISH: confirm the code -> nameless account + active TOTP + session.
         let (status, body) = post_onboard_verify(
             &service,
-            &serde_json::json!({ "user": "newbie", "token": token, "code": code }),
+            &serde_json::json!({ "token": token, "code": code }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let jwt = body["data"].as_str().expect("session jwt");
         assert!(!jwt.is_empty());
 
-        // The user was provisioned with an active TOTP.
+        // The session's subject is the new account's UUID (D8).
+        use base64::Engine as _;
+        let payload = jwt.split('.').nth(1).expect("jwt payload segment");
+        let claims: serde_json::Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .expect("payload b64"),
+        )
+        .expect("claims json");
+        let sub = uuid::Uuid::parse_str(claims["sub"].as_str().expect("sub"))
+            .expect("sub uuid");
+
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert!(tenant.user("newbie").await.is_ok());
+        let user = tenant.user_by_id(sub).await.expect("user");
         assert!(
-            tenant.active_totp("newbie", "newbie", DOMAIN).await.is_ok(),
-            "verify activates the new user's TOTP"
+            user.name.is_none(),
+            "the onboarded account is nameless — the wire name was decorative"
         );
+        assert!(
+            tenant
+                .active_totp_for_user(sub, &sub.to_string(), DOMAIN)
+                .await
+                .is_ok(),
+            "verify activates the new account's TOTP, named after its UUID"
+        );
+    }
+
+    /// D8: sign-in resolves ANY credential the account holds — the email and
+    /// the UUID subject both reach the same active TOTP. A TOTP-only account
+    /// (no email, no mobile) signs in with its UUID alone.
+    #[tokio::test]
+    async fn signin_resolves_any_credential_subject() {
+        let (state, _tmp) = totp_test_env().await;
+        // Give the fixture account an email credential so BOTH chain branches
+        // (email, UUID) are exercisable.
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant
+                .email_create("alice", "alice@example.com")
+                .await
+                .expect("email");
+        }
+        // Activate a TOTP through the normal enroll ceremony (enroll alone
+        // leaves the record inactive until a code proves possession).
+        let service = totp_service(state.clone());
+        let (status, body) =
+            post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = body["data"]["token"].as_str().expect("token").to_string();
+        let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
+        let (status, _) = post_verify(
+            &service,
+            &serde_json::json!({
+                "user": alice_subject(&state).await,
+                "name": "device1",
+                "code": code,
+                "token": token,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the enroll ceremony activates");
+
+        for subject in [
+            "alice@example.com".to_string(),
+            alice_subject(&state).await,
+        ] {
+            // Rewind last_used so the current code is fresh again (the
+            // consumed-step guard is per time step; each sign-in consumes it).
+            {
+                let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+                let alice = tenant.user("alice").await.expect("alice");
+                tenant
+                    .totp_mark_used_for_user(
+                        alice.id,
+                        "device1",
+                        DOMAIN,
+                        jiff::Timestamp::from_second(0).expect("epoch"),
+                    )
+                    .await
+                    .expect("rewind");
+            }
+            let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
+            let (status, body) = post_onboard_verify(
+                &service,
+                &serde_json::json!({ "user": subject, "code": code }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "subject {subject} must sign in");
+            let jwt = body["data"].as_str().expect("session jwt");
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            let data: JwtData = tenant
+                .jwt_verify(TEST_ISSUER, &alice.id.to_string(), jwt)
+                .await
+                .expect("session jwt verifies");
+            assert!(data.mfa.contains(crate::db::AuthType::TOTP.as_str()));
+        }
     }
 
     #[tokio::test]
     async fn enrolling_second_totp_does_not_deactivate_first() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1589,7 +1874,7 @@ mod tests {
         let code1 = current_code(&totp_record(&state, "device1").await.expect("totp"));
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code1, "token": token1 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code1, "token": token1 }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1609,6 +1894,8 @@ mod tests {
     #[tokio::test]
     async fn confirming_second_totp_replaces_first() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1617,7 +1904,7 @@ mod tests {
         let code1 = current_code(&totp_record(&state, "device1").await.expect("totp"));
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code1, "token": token1 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code1, "token": token1 }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1628,7 +1915,7 @@ mod tests {
         let code2 = current_code(&totp_record(&state, "device2").await.expect("totp"));
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device2", "code": code2, "token": token2 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device2", "code": code2, "token": token2 }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1644,6 +1931,8 @@ mod tests {
     #[tokio::test]
     async fn verify_without_token_is_rejected_and_totp_stays_inactive() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, _body) =
@@ -1652,7 +1941,7 @@ mod tests {
 
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1662,6 +1951,8 @@ mod tests {
     #[tokio::test]
     async fn verify_with_wrong_code_is_rejected_and_totp_stays_inactive() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1670,7 +1961,7 @@ mod tests {
 
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": "000000", "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": "000000", "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1686,6 +1977,8 @@ mod tests {
     #[tokio::test]
     async fn verify_locks_after_repeated_wrong_codes() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         for _ in 0..5 {
@@ -1694,7 +1987,7 @@ mod tests {
             let token = body["data"]["token"].as_str().expect("token").to_string();
             let (status, _body) = post_verify(
                 &service,
-                &serde_json::json!({ "user": "alice", "name": "device1", "code": "000000", "token": token }),
+                &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": "000000", "token": token }),
             )
             .await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1704,7 +1997,7 @@ mod tests {
         // lockout accounting either way.
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "code": "000000" }),
+            &serde_json::json!({ "user": subject.clone(), "code": "000000" }),
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "gate runs first");
@@ -1716,7 +2009,7 @@ mod tests {
 
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(
@@ -1727,10 +2020,10 @@ mod tests {
 
         // The gated attempt must not have consumed the enrollment token:
         // after the lock clears, the same ceremony completes.
-        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, "alice")).await;
+        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, &subject)).await;
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1742,6 +2035,8 @@ mod tests {
     #[tokio::test]
     async fn enroll_reenrollment_code_checks_are_gated() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         // Activate a TOTP through the normal enroll → verify ceremony.
@@ -1751,7 +2046,7 @@ mod tests {
         let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1780,12 +2075,14 @@ mod tests {
             "a locked-out account must not re-expose the live TOTP secret"
         );
 
-        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, "alice")).await;
+        crate::utils::clear_verify_failures(&crate::utils::verify_gate_key(DOMAIN, &subject)).await;
     }
 
     #[tokio::test]
     async fn verify_rejects_token_bound_to_a_different_totp_name() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1799,7 +2096,7 @@ mod tests {
         // Token issued for device1 must not authorize device2.
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device2", "code": code2, "token": token1 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device2", "code": code2, "token": token1 }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1813,6 +2110,8 @@ mod tests {
     #[tokio::test]
     async fn verify_does_not_inherit_factors_from_another_users_session() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service_with_verify_session(state.clone(), inject_mallory_otp_session);
 
         let (_status, body) =
@@ -1822,7 +2121,7 @@ mod tests {
 
         let (status, body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1851,6 +2150,8 @@ mod tests {
     #[tokio::test]
     async fn verify_rejects_replayed_token_code_pair() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         let (_status, body) =
@@ -1858,7 +2159,7 @@ mod tests {
         let token = body["data"]["token"].as_str().expect("token").to_string();
         let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
         let body =
-            serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token });
+            serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token });
 
         let (status, _) = post_verify(&service, &body).await;
         assert_eq!(status, StatusCode::OK);
@@ -1876,6 +2177,8 @@ mod tests {
     #[tokio::test]
     async fn verify_rejects_consumed_code_with_fresh_token() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         // Two tokens for the same still-inactive enrollment (re-enrolling
@@ -1890,14 +2193,14 @@ mod tests {
 
         let (status, _) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token1 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token1 }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
 
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token2 }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token2 }),
         )
         .await;
         assert_eq!(
@@ -1912,6 +2215,8 @@ mod tests {
     #[tokio::test]
     async fn reenroll_active_totp_requires_possession_code() {
         let (state, _tmp) = totp_test_env().await;
+        // D8: the credential-first subject — alice's UUID resolves through the chain.
+        let subject = alice_subject(&state).await;
         let service = totp_service(state.clone());
 
         // Bring device1 to ACTIVE.
@@ -1921,7 +2226,7 @@ mod tests {
         let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
         let (status, _) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1980,7 +2285,7 @@ mod tests {
         // ...and the code was consumed: it cannot authorize the new token.
         let (status, _body) = post_verify(
             &service,
-            &serde_json::json!({ "user": "alice", "name": "device1", "code": code, "token": token }),
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
         )
         .await;
         assert_eq!(
