@@ -94,7 +94,28 @@ jobs:
       #   run: cargo fmt -- --check
 
       - name: Clippy lint check
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        # TEMPORARY DIAGNOSTIC (revert after): mirror the findings into
+        # workflow annotations so they are readable via the public Checks
+        # API while the run is being diagnosed.
+        run: |
+          set +e
+          cargo clippy --all-targets --all-features --message-format=short -- -D warnings 2>&1 | tee /tmp/clippy.log
+          status=${PIPESTATUS[0]}
+          set -e
+          grep -E "^.+\.rs:[0-9]+:[0-9]+: (error|warning)" /tmp/clippy.log | head -30 | while IFS= read -r line; do
+            file="${line%%:*}"
+            rest="${line#*:}"
+            ln="${rest%%:*}"
+            rest="${rest#*:}"
+            col="${rest%%:*}"
+            msg="${rest#*: }"
+            echo "::error file=$file,line=$ln,col=$col::$msg"
+          done
+          # The lint identifiers themselves (from the = note: lines).
+          grep -oE "clippy::[a-z_0-9]+" /tmp/clippy.log | sort -u | head -20 | while IFS= read -r lint; do
+            echo "::warning::$lint flagged by this run"
+          done
+          exit $status
 
       - name:
           Run unit tests (single-threaded)
