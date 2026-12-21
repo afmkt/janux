@@ -90,6 +90,37 @@ impl Tenant {
         self.email_mark_verified(email).await?;
         Ok(())
     }
+
+    /// Credential-first nameless signup (G-99 + D1): provisions a nameless
+    /// identity within this ceremony, then attaches the address the completed
+    /// magic-link ceremony just proved. All-or-nothing: if the attach fails
+    /// (e.g. the address was claimed by another user between `request` and
+    /// `verify`), the just-created user is rolled back so the address is not
+    /// burned by an orphan row.
+    #[allow(dead_code)] // wired into email/verify in 2b-i.2
+    pub async fn signup_user_email_nameless(&mut self, email: &str) -> Result<User> {
+        let user = self.signup_provision_nameless().await?;
+        if let Err(e) = self.email_create_for_user(user.id, email, true).await {
+            // System-initiated rollback — the caller's gate does not apply.
+            self.user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
+                .await
+                .ok();
+            return Err(e);
+        }
+        Ok(user)
+    }
+
+    /// Credential-first nameless signin: the address must already belong to an
+    /// account. Resolve its owner and converge the row to verified (the
+    /// completed ceremony is a fresh proof of ownership). Nothing is attached
+    /// and no name is compared — the credential is the identity.
+    #[allow(dead_code)] // wired into email/verify in 2b-i.2
+    pub async fn signin_user_email_nameless(&mut self, email: &str) -> Result<User> {
+        let user = self.user_by_email(email).await?;
+        self.email_mark_verified_for(user.id, email).await?;
+        Ok(user)
+    }
+
     pub async fn all_emails(&mut self, username: Option<&str>) -> Result<Vec<Email>> {
         if let Some(user_name) = username {
             let user = self.user(user_name).await?;
@@ -160,16 +191,28 @@ impl Tenant {
         email: &str,
         verified: bool,
     ) -> Result<()> {
-        // G-105: canonicalize at the data layer — the single choke point
-        // where every attach path (signup, add flow, admin vouch, social
-        // provisioning, SCIM) agrees on ONE spelling per mailbox. ASCII
-        // case-fold + trim; the ceremony already proved deliverability,
-        // so there is no syntax policing here.
-        let email = email.trim().to_lowercase();
+        // Legacy name-based entry: resolve, then attach by id.
         let user = self.user(user_name).await?;
+        self.email_create_for_user(user.id, email, verified).await
+    }
+
+    /// UUID-keyed core (credential-first): attaches an email to the user with
+    /// the given id. G-105 canonicalization lives here — the single choke
+    /// point where every attach path (signup, add flow, admin vouch, social
+    /// provisioning, SCIM) agrees on ONE spelling per mailbox. ASCII case-fold
+    /// + trim; the ceremony already proved deliverability, so there is no
+    /// syntax policing here. Nameless signup passes a freshly-provisioned
+    /// identity's id directly, with no name to resolve.
+    async fn email_create_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        email: &str,
+        verified: bool,
+    ) -> Result<()> {
+        let email = email.trim().to_lowercase();
         match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
             Ok(e) => {
-                if e.user_id != user.id {
+                if e.user_id != user_id {
                     Err(anyhow::anyhow!("Email already exist"))
                 } else {
                     if verified && !e.verified {
@@ -181,7 +224,7 @@ impl Tenant {
             Err(_) => toasty::create!(Email {
                 id: email,
                 tenant_id: self.name.clone(),
-                user_id: user.id,
+                user_id,
                 verified,
             })
             .exec(&mut self.database)
@@ -2029,6 +2072,70 @@ mod tests {
         let roles = tenant.user_roles(user.id).await.expect("roles");
         let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(names, vec!["guest"], "signup lands on the guest floor");
+    }
+
+    /// Credential-first nameless email ceremony (2b-i.1): signup provisions a
+    /// nameless identity with the address attached VERIFIED; signin resolves the
+    /// owner with no name involved; a claimed address fails all-or-nothing.
+    #[tokio::test]
+    async fn nameless_email_signup_and_signin() {
+        let (state, _tmp) = email_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        for (name, _) in crate::role::BUILTIN_ROLES {
+            tenant
+                .role_create(&bootstrap, name, 0)
+                .await
+                .expect("builtin role");
+        }
+
+        // Signup: a nameless identity, address attached verified.
+        let user = tenant
+            .signup_user_email_nameless("newcomer@example.com")
+            .await
+            .expect("nameless signup");
+        assert_eq!(user.name, None, "the identity is nameless");
+        let emails = tenant.user_email(user.id).await.expect("emails");
+        let row = emails
+            .iter()
+            .find(|e| e.id == "newcomer@example.com")
+            .expect("address attached");
+        assert!(row.verified, "the ceremony proved ownership");
+
+        // The address resolves to the nameless owner.
+        assert_eq!(
+            tenant
+                .user_by_email("newcomer@example.com")
+                .await
+                .expect("resolve")
+                .id,
+            user.id
+        );
+
+        // Signin resolves the same owner — no name compared.
+        assert_eq!(
+            tenant
+                .signin_user_email_nameless("newcomer@example.com")
+                .await
+                .expect("nameless signin")
+                .id,
+            user.id
+        );
+
+        // A claimed address fails (all-or-nothing guard; the temp user is rolled
+        // back, so the address still resolves to the original owner).
+        assert!(tenant
+            .signup_user_email_nameless("newcomer@example.com")
+            .await
+            .is_err());
+        assert_eq!(
+            tenant
+                .user_by_email("newcomer@example.com")
+                .await
+                .expect("still resolves")
+                .id,
+            user.id
+        );
     }
 
     /// Takeover attempt: a signup ceremony targeting a pre-existing username
