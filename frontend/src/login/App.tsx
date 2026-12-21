@@ -68,10 +68,15 @@ function App() {
     }
     return null
   })
-  const [username, setUsername] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [emailIdentifier, setEmailIdentifier] = useState('')
   const [otpIdentifier, setOtpIdentifier] = useState('')
+  // Factor subjects (Phase 6): each factor that needs to know WHOSE ceremony
+  // this is carries its own identifier input — an email, a mobile number, or
+  // the account UUID (resolved through the credential chain). There is no
+  // global username any more.
+  const [passkeyIdentifier, setPasskeyIdentifier] = useState('')
+  const [totpIdentifier, setTotpIdentifier] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [otpToken, setOtpToken] = useState<string | null>(null)
   const [totpCode, setTotpCode] = useState('')
@@ -193,10 +198,10 @@ function App() {
   const totpFactor = factors.totp
   const socialFactor = factors.social
   const socialProviders = socialFactor?.providers ?? []
-  // Every factor signs a user up OR in — the server decides from the username
-  // (an existing user is signed in through a credential it already holds; a new
-  // username is provisioned). The page therefore renders one section, not the
-  // old "sign up vs sign in only" split.
+  // Every factor signs a user up OR in — the server decides from the
+  // credential (an existing binding signs in; an unbound one provisions a
+  // nameless account). The page therefore renders one section, not the old
+  // "sign up vs sign in only" split.
   const showFactors =
     Boolean(emailFactor) ||
     Boolean(otpFactor) ||
@@ -204,23 +209,15 @@ function App() {
     Boolean(passkeyFactor) ||
     Boolean(totpFactor)
 
-  const requireUsername = (): boolean => {
-    if (!username.trim()) {
-      setError(t('login.usernameFirst'))
-      return false
-    }
-    return true
-  }
-
   const submitEmail = async () => {
-    if (!emailFactor?.request || !requireUsername() || !emailIdentifier.trim()) return
+    if (!emailFactor?.request || !emailIdentifier.trim()) return
     setBusy(true)
     setError(null)
     try {
       // G-25: carry the parked return context (OIDC client_id/state or a
       // plain redirect_uri) so the emailed link can resume it after verify.
+      // Credential-first: the email IS the identifier — no name rides along.
       const body: Record<string, string> = {
-        name: username.trim(),
         email: emailIdentifier.trim(),
         // #6: the SPA's active locale — request-time only; the server
         // validates it against the locale index and nothing is persisted.
@@ -242,12 +239,11 @@ function App() {
   }
 
   const submitOtpRequest = async () => {
-    if (!otpFactor?.request || !requireUsername() || !otpIdentifier.trim()) return
+    if (!otpFactor?.request || !otpIdentifier.trim()) return
     setBusy(true)
     setError(null)
     try {
       const data = await postJson(otpFactor.request, {
-        name: username.trim(),
         mobile: otpIdentifier.trim(),
       })
       if (!data.jwt) throw new Error(t('login.otpNoToken'))
@@ -267,7 +263,6 @@ function App() {
     try {
       const data = await postJson(otpFactor.verify, {
         token: otpToken,
-        name: username.trim(),
         mobile: otpIdentifier.trim(),
         code: otpCode.trim(),
         cookie: SESSION_COOKIE,
@@ -281,11 +276,18 @@ function App() {
   }
 
   const submitPasskey = async () => {
-    if (!passkeyFactor?.request || !passkeyFactor?.verify || !requireUsername()) return
+    if (!passkeyFactor?.request || !passkeyFactor?.verify || !passkeyIdentifier.trim())
+      return
     setBusy(true)
     setError(null)
     try {
-      const jwt = await passkeyCeremony(passkeyFactor.request, passkeyFactor.verify, username.trim())
+      // The identifier scopes the challenge (any credential of the account);
+      // Phase 9 makes this fully identifier-free (discoverable).
+      const jwt = await passkeyCeremony(
+        passkeyFactor.request,
+        passkeyFactor.verify,
+        passkeyIdentifier.trim(),
+      )
       await finish(jwt)
     } catch (e) {
       setError((e as Error).message)
@@ -298,18 +300,19 @@ function App() {
   // existing account in (enter the 6-digit code) AND completes a new account's
   // onboarding (the one-shot token from `totp/onboard`). The code is generated
   // client-side from a server-minted secret, so sign-in has no request step —
-  // the username anchors the code to the account (VerifyTotpRequest `user`).
-  // For a brand-new user the secret does not exist yet, so sign-up runs the
-  // create-or-refuse `onboard` first to obtain it.
+  // the typed identifier (email, mobile, or account UUID) anchors the code to
+  // the account (VerifyTotpRequest `user`, resolved through the chain). For a
+  // brand-new account the secret does not exist yet, so sign-up runs `onboard`
+  // first to obtain it (UUID-anchored — no identifier needed).
   const submitTotp = async (codeArg?: string) => {
     if (!totpFactor?.verify) return
     const finalCode = (codeArg ?? totpCode).trim()
-    if (!requireUsername() || !finalCode) return
+    if (!totpIdentifier.trim() || !finalCode) return
     setBusy(true)
     setError(null)
     try {
       const data = await postJson(totpFactor.verify, {
-        user: username.trim(),
+        user: totpIdentifier.trim(),
         code: finalCode,
         cookie: SESSION_COOKIE,
       })
@@ -321,15 +324,16 @@ function App() {
     }
   }
 
-  // TOTP sign-up: create-or-refuse. `onboard` mints the secret for a username
-  // that does not yet exist (409 if it does — that is a sign-in, not a sign-up)
-  // and returns the one-shot token plus the QR/URI to scan.
+  // TOTP sign-up: UUID-anchored. `onboard` mints the secret and returns the
+  // one-shot token plus the QR/URI to scan; `verify` then provisions the
+  // NAMELESS account — no identifier is needed, the account is anchored by the
+  // credential it is about to prove.
   const startTotpOnboard = async () => {
-    if (!totpFactor?.onboard || !requireUsername()) return
+    if (!totpFactor?.onboard) return
     setBusy(true)
     setError(null)
     try {
-      const data = await postJson(totpFactor.onboard, { username: username.trim() })
+      const data = await postJson(totpFactor.onboard, {})
       const d = data.data as { token?: string; qr?: string; uri?: string } | undefined
       if (!d?.token) throw new Error(t('login.onboardNoSecret'))
       setTotpOnboard({ token: d.token, qr: d.qr ?? '', uri: d.uri ?? '' })
@@ -353,8 +357,6 @@ function App() {
     setError(null)
     try {
       const data = await postJson(totpFactor.verify, {
-        user: username.trim(),
-        name: username.trim(),
         code: finalCode,
         token: totpOnboard.token,
         cookie: SESSION_COOKIE,
@@ -374,11 +376,9 @@ function App() {
     totpOnboard?.qr &&
     (totpOnboard.qr.startsWith('data:') ? totpOnboard.qr : `data:image/png;base64,${totpOnboard.qr}`)
 
-  // Build a social dance URL carrying the parked OIDC return context (G-60)
-  // and the typed user name. `name` is the sign-in/sign-up decision key the
-  // callback reads: an existing user is signed in, a new one is provisioned.
-  // Empty names are omitted (the button is disabled without a username), and a
-  // nameless dance is refused by the server.
+  // Build a social dance URL carrying the parked OIDC return context (G-60).
+  // Credential-first: no name rides the dance — the callback decides sign-in
+  // vs sign-up purely from the `(provider, subject)` binding.
   const socialUrl = (base: string) => {
     const ctx = new URLSearchParams()
     const clientId = params.get('client_id')
@@ -387,8 +387,6 @@ function App() {
     if (clientId) ctx.set('client_id', clientId)
     if (state) ctx.set('state', state)
     if (redirectUri) ctx.set('redirect_uri', redirectUri)
-    const name = username.trim()
-    if (name) ctx.set('name', name)
     const qs = ctx.toString()
     return qs ? `${base}?${qs}` : base
   }
@@ -416,22 +414,11 @@ function App() {
 
           {phase === 'form' && !landingTokenComplete && !socialCode && (
             <>
-              <TextInput
-                label={t('login.username')}
-                value={username}
-                onChange={(e) => setUsername(e.currentTarget.value)}
-                disabled={busy}
-                // Standard autofill tokens: let the browser remember and
-                // suggest previously used user names (like it does for email).
-                name="username"
-                autoComplete="username"
-              />
-
               {/* Every factor signs a user up OR in — the server decides from
-                  the username (an existing user is signed in through a
-                  credential it already holds; a new username is provisioned).
-                  Factors stay collapsed behind an accordion to keep the page
-                  compact — only the username above is always visible. */}
+                  the credential (an existing binding signs in; an unbound one
+                  provisions a nameless account). Factors stay collapsed behind
+                  an accordion; each one that needs to know who it is for
+                  carries its own identifier input. */}
               {showFactors && (
                 <Accordion
                   variant="contained"
@@ -501,20 +488,15 @@ function App() {
                       <Accordion.Panel>
                         <Stack gap="xs">
                           {/* Single entry: the server decides sign-in vs sign-up
-                              from the typed user name — an existing user is
-                              signed in through a credential it already holds, a
-                              new user is provisioned and the credential
-                              attached. */}
-                          {!username.trim() && (
-                            <Text c="dimmed" size="xs">
-                              {t('login.socialNeedName')}
-                            </Text>
-                          )}
+                              from the `(provider, subject)` binding — an
+                              existing binding signs in, an unbound one
+                              provisions a nameless account and attaches the
+                              credential. No identifier is needed. */}
                           {socialProviders.map((p) => (
                             <Button
                               key={`social-${p.id}`}
                               fullWidth
-                              disabled={!username.trim() || busy}
+                              disabled={busy}
                               onClick={() => {
                                 window.location.href = socialUrl(p.request)
                               }}
@@ -529,16 +511,32 @@ function App() {
 
                   {/* Passkey: one ceremony — the server returns a login challenge
                       for an existing account and a registration challenge for a
-                      new one, so the same button signs up and in. */}
+                      new one, so the same button signs up and in. The
+                      identifier scopes the challenge (any credential of the
+                      account); Phase 9 makes it identifier-free (discoverable). */}
                   {passkeyFactor && (
                     <Accordion.Item value="passkey">
                       <Accordion.Control>
                         <Text size="sm" fw={600}>{t('login.passkey')}</Text>
                       </Accordion.Control>
                       <Accordion.Panel>
-                        <Button fullWidth disabled={busy} onClick={submitPasskey}>
-                          {t('login.usePasskey')}
-                        </Button>
+                        <Stack gap="xs">
+                          <TextInput
+                            label={t('login.accountIdentifier')}
+                            placeholder={t('login.accountIdentifierPlaceholder')}
+                            value={passkeyIdentifier}
+                            onChange={(e) => setPasskeyIdentifier(e.currentTarget.value)}
+                            disabled={busy}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void submitPasskey()
+                            }}
+                            name="identifier"
+                            autoComplete="username webauthn"
+                          />
+                          <Button fullWidth onClick={submitPasskey} loading={busy}>
+                            {t('login.usePasskey')}
+                          </Button>
+                        </Stack>
                       </Accordion.Panel>
                     </Accordion.Item>
                   )}
@@ -552,6 +550,21 @@ function App() {
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap="xs">
+                          {/* Sign-in needs the identifier (email, mobile, or
+                              account UUID — the server resolves it through the
+                              chain); onboarding does not (the account is
+                              UUID-anchored). */}
+                          {!totpOnboard && (
+                            <TextInput
+                              label={t('login.accountIdentifier')}
+                              placeholder={t('login.accountIdentifierPlaceholder')}
+                              value={totpIdentifier}
+                              onChange={(e) => setTotpIdentifier(e.currentTarget.value)}
+                              disabled={busy}
+                              name="identifier"
+                              autoComplete="username"
+                            />
+                          )}
                           <TotpInput
                             label={t('login.authenticatorCode')}
                             value={totpCode}
@@ -572,7 +585,6 @@ function App() {
                                   fullWidth
                                   onClick={startTotpOnboard}
                                   loading={busy}
-                                  disabled={!username.trim()}
                                 >
                                   {t('login.setupNewAccount')}
                                 </Button>

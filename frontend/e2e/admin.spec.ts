@@ -14,8 +14,7 @@ const ADMIN = { name: 'admin', email: 'admin@example.com' }
 async function signIn(page: Page): Promise<void> {
    const { baseURL, mockUrl } = readState()
    await page.goto(`${baseURL}/login`)
-   await page.getByLabel(/Username/i).fill(ADMIN.name)
-   // The email factor is collapsed behind an accordion — open it first.
+      // The email factor is collapsed behind an accordion — open it first.
    await page.getByRole('button', { name: /Email link/i }).click()
    await page.getByLabel(/Email address/i).fill(ADMIN.email)
    await page.getByRole('button', { name: /^Send link$/i }).click()
@@ -56,12 +55,11 @@ test.describe('admin SPA', () => {
       // server-side constant — the neighbouring console tests already spend
       // the admin mailbox, and this test must not push the suite past 429.
       await page.goto(`${baseURL}/login`)
-      await page.getByLabel(/Username/i).fill('user')
-      await page.getByRole('button', { name: /Email link/i }).click()
+            await page.getByRole('button', { name: /Email link/i }).click()
       await page.getByLabel(/Email address/i).fill('user@example.com')
       await page.getByRole('button', { name: /^Send link$/i }).click()
       await expect(page.getByText(/Check your inbox/i)).toBeVisible()
-      const link = await latestMagicLink(mockUrl, 10_000, 'user')
+      const link = await latestMagicLink(mockUrl, 10_000, 'user@example.com')
       await page.goto(`${baseURL}/login?${link}`)
       await expect(page).toHaveURL(/\/admin/)
       // The session's source of truth is the browser-wide HttpOnly cookie;
@@ -102,15 +100,14 @@ test.describe('admin SPA', () => {
    test('lands a non-admin on the account page', async ({ page }) => {
       const { baseURL, mockUrl } = readState()
       await page.goto(`${baseURL}/login`)
-      await page.getByLabel(/Username/i).fill('user')
-      // The email factor is collapsed behind an accordion — open it first.
+            // The email factor is collapsed behind an accordion — open it first.
       await page.getByRole('button', { name: /Email link/i }).click()
       await page.getByLabel(/Email address/i).fill('user@example.com')
       await page.getByRole('button', { name: /^Send link$/i }).click()
       await expect(page.getByText(/Check your inbox/i)).toBeVisible()
       // The mock keeps only the last link — narrow to this ceremony's mail so
       // an earlier test's admin link cannot leak in.
-      const link = await latestMagicLink(mockUrl, 10_000, 'user')
+      const link = await latestMagicLink(mockUrl, 10_000, 'user@example.com')
       await page.goto(`${baseURL}/login?${link}`)
       // Post-auth routes to /admin, whose default landing is the account page
       // for every role — a non-admin session must never hit a protect_admin

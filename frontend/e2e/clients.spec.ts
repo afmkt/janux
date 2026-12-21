@@ -14,8 +14,7 @@ const ADMIN = { name: 'admin', email: 'admin@example.com' }
 async function signIn(page: Page): Promise<void> {
   const { baseURL, mockUrl } = readState()
   await page.goto(`${baseURL}/login`)
-  await page.getByLabel(/Username/i).fill(ADMIN.name)
-  await page.getByRole('button', { name: /Email link/i }).click()
+    await page.getByRole('button', { name: /Email link/i }).click()
   await page.getByLabel(/Email address/i).fill(ADMIN.email)
   await page.getByRole('button', { name: /^Send link$/i }).click()
   await expect(page.getByText(/Check your inbox/i)).toBeVisible()

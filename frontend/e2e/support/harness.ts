@@ -53,17 +53,19 @@ export interface EnvUrls {
 
 // ─── Mock Resend endpoint ─────────────────────────────────────────────────────
 // Accepts any delivery and records the last email; `GET /__link` returns the
-// query string embedded in that email's verify link (`token=…&username=…&email=
-// …`), which is what the login SPA consumes when a user follows the magic link.
+// verify-link query string embedded in that email (`token=…` — the link is
+// TOKEN-ONLY since credential-first D10) plus the recipient, which is what the
+// login SPA consumes when a user follows the magic link.
 class MockResend {
     private server: Server | null = null;
     private lastLink = '';
+    private lastTo = '';
 
     async start(port: number): Promise<void> {
         this.server = createServer((req, res) => {
              if (req.url === '/__link') {
                 res.writeHead(200, { 'content-type': 'application/json' });
-                res.end(JSON.stringify(this.lastLink));
+                res.end(JSON.stringify({ link: this.lastLink, to: this.lastTo }));
                  return;
               }
             let body = '';
@@ -75,10 +77,12 @@ class MockResend {
                     // link lives in the html. Take everything after the first
                     // `?` in that link.
                  try {
-                    const parsed = JSON.parse(body) as { html?: string };
+                    const parsed = JSON.parse(body) as { html?: string; to?: string | string[] };
                     // The link is `…/log?token=…&…`; grab the query after it.
                      const m = parsed.html?.match(/token=[^"'<>\s]+/);
                      if (m) this.lastLink = m[0];
+                    const to = Array.isArray(parsed.to) ? parsed.to[0] : parsed.to;
+                    if (to) this.lastTo = to;
                     } catch {
                        // not JSON — ignore
                     }
@@ -99,10 +103,15 @@ class MockResend {
     }
 }
 
-async function getLink(mockUrl: string): Promise<string> {
+interface CapturedMail {
+    link: string;
+    to: string;
+}
+
+async function getLink(mockUrl: string): Promise<CapturedMail> {
     const res = await fetch(`${mockUrl}/__link`);
     const raw = (await res.text()) as string;
-    return JSON.parse(raw) as string;
+    return JSON.parse(raw) as CapturedMail;
 }
 
 // ─── Server health ────────────────────────────────────────────────────────────
@@ -332,20 +341,22 @@ export function readState(): EnvUrls {
 export async function latestMagicLink(
    mockUrl: string,
    timeoutMs = 10_000,
-   username?: string,
+   toEmail?: string,
 ): Promise<string> {
    const deadline = Date.now() + timeoutMs;
    let sawLink = false;
    while (Date.now() <= deadline) {
-     const link = await getLink(mockUrl);
-     sawLink = link.length > 0;
+     const mail = await getLink(mockUrl);
+     sawLink = mail.link.length > 0;
      // The mock keeps only the LAST link, so a later test must not pick up an
-     // earlier test's stale one: `username` narrows to this ceremony's mail.
+     // earlier test's stale one: `toEmail` narrows to this ceremony's mail
+     // (the link URL itself is token-only — D10 — so the recipient is the
+     // only per-ceremony signal).
      if (
-       link.includes('token=') &&
-       (!username || new RegExp('[?&]username=' + username + '(&|$)').test(link))
+       mail.link.includes('token=') &&
+       (!toEmail || mail.to === toEmail)
      )
-       return link;
+       return mail.link;
      await new Promise((r) => setTimeout(r, 100));
    }
    throw new Error('never received a magic link' + (sawLink ? ' (got a token-less link)' : ''));
