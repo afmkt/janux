@@ -3414,7 +3414,7 @@ pub async fn userinfo(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     // claims and the email lookup.
     let username = match uuid::Uuid::try_parse(&sub) {
         Ok(id) => match tenant.user_by_id(id).await {
-            Ok(u) => u.name,
+            Ok(u) => u.name.unwrap_or(sub.clone()),
             Err(_) => sub.clone(),
         },
         Err(_) => sub.clone(),

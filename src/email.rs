@@ -84,7 +84,7 @@ impl Tenant {
     /// pre-M3 legacy row) converges to verified here.
     pub async fn signin_user_email(&mut self, user_name: &str, email: &str) -> Result<()> {
         let user = self.user_by_email(email).await?;
-        if user.name != user_name {
+        if user.name.as_deref() != Some(user_name) {
             return Err(anyhow::anyhow!("Email does not belong to this user"));
         }
         self.email_mark_verified(email).await?;
@@ -803,7 +803,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         &mut tenant,
                         issuer.as_str(),
                         domain.as_str(),
-                        user.name,
+                        user.name.clone().unwrap_or_default(),
                         req_request.email.clone(),
                         false,
                         ctx,
@@ -1332,7 +1332,7 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 .emails_page(Some(target_name.as_str()), limit, offset)
                 .await
             {
-                let owner = target.name.clone();
+                let owner = target.name.clone().unwrap_or_default();
                 let page = page.map(|a| EmailEntry {
                     email: a.id.clone(),
                     name: owner.clone(),
@@ -2087,7 +2087,7 @@ mod tests {
                 .user_by_email("carol@example.com")
                 .await
                 .expect("email owner")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "carol"
         );
     }
@@ -2303,7 +2303,11 @@ mod tests {
                 .user_by_email(queried)
                 .await
                 .expect("folded lookup resolves");
-            assert_eq!(owner.name, "folder", "query {queried:?}");
+            assert_eq!(
+                owner.name.as_deref().unwrap_or(""),
+                "folder",
+                "query {queried:?}"
+            );
         }
 
         // The stored form is canonical.
@@ -2482,7 +2486,7 @@ mod tests {
                 .user_by_email("newbie@example.com")
                 .await
                 .expect("attached lowercase");
-            assert_eq!(owner.name, "newbie");
+            assert_eq!(owner.name.as_deref().unwrap_or(""), "newbie");
             let emails = tenant.all_emails(Some("newbie")).await.expect("emails");
             assert!(
                 emails.iter().any(|e| e.verified),
@@ -2969,7 +2973,7 @@ base_url = "{base_url}"
                 .user_by_email("alice2@example.com")
                 .await
                 .expect("attached email")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "alice"
         );
     }

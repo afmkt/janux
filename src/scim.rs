@@ -193,7 +193,7 @@ async fn to_scim_user(tenant: &mut Tenant, user: &User) -> ScimUser {
     ScimUser {
         schemas: vec![USER_SCHEMA.to_string()],
         id: user.id.to_string(),
-        user_name: user.name.clone(),
+        user_name: user.name.clone().unwrap_or_default(),
         active: user.active,
         external_id: user.external_id.clone(),
         emails,
@@ -463,8 +463,10 @@ async fn apply_attrs(
         // folds to the canonical form, so a PUT/PATCH cannot
         // reintroduce a case-split identity; this fold is at the boundary.
         let folded = new_name.to_lowercase();
-        if folded != user.name {
-            user = tenant.user_rename(caller, &user.name, &folded).await?;
+        if folded != user.name.clone().unwrap_or_default() {
+            user = tenant
+                .user_rename(caller, user.name.as_deref().unwrap_or(""), &folded)
+                .await?;
         }
     }
 
@@ -485,11 +487,15 @@ async fn apply_attrs(
     }
     match body.active {
         Some(true) if !user.active => {
-            tenant.user_activate(caller, &user.name).await?;
+            tenant
+                .user_activate(caller, user.name.as_deref().unwrap_or(""))
+                .await?;
             user.active = true;
         }
         Some(false) if user.active => {
-            tenant.user_deactivate(caller, &user.name).await?;
+            tenant
+                .user_deactivate(caller, user.name.as_deref().unwrap_or(""))
+                .await?;
             user.active = false;
         }
         _ => {}
@@ -501,7 +507,10 @@ async fn apply_attrs(
             // so `/userinfo` must report `email_verified: false` for them
             // (M3). Ownership converges to verified on the user's next
             // magic-link signin or email-add ceremony.
-            tenant.email_create(&user.name, &email.value).await.ok();
+            tenant
+                .email_create(user.name.as_deref().unwrap_or(""), &email.value)
+                .await
+                .ok();
         }
     }
     Ok(user)
@@ -610,7 +619,7 @@ pub async fn put_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     let current = tenant.user_email(user.id).await.unwrap_or_default();
     for email in current {
         if !keep.contains(email.id.as_str()) {
-            tenant.email_delete(&user.name, &email.id).await.ok();
+            tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
         }
     }
 
@@ -796,7 +805,7 @@ pub async fn patch_user(req: &mut Request, depot: &mut Depot, res: &mut Response
                             let current = tenant.user_email(user.id).await.unwrap_or_default();
                             for email in current {
                                 if !keep.contains(email.id.as_str()) {
-                                    tenant.email_delete(&user.name, &email.id).await.ok();
+                                    tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
                                 }
                             }
                             single.emails = parsed;
@@ -807,14 +816,14 @@ pub async fn patch_user(req: &mut Request, depot: &mut Depot, res: &mut Response
                             let current = tenant.user_email(user.id).await.unwrap_or_default();
                             if parsed.is_empty() {
                                 for email in current {
-                                    tenant.email_delete(&user.name, &email.id).await.ok();
+                                    tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
                                 }
                             } else {
                                 let drop: std::collections::HashSet<&str> =
                                     parsed.iter().map(|e| e.value.as_str()).collect();
                                 for email in current {
                                     if drop.contains(email.id.as_str()) {
-                                        tenant.email_delete(&user.name, &email.id).await.ok();
+                                        tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
                                     }
                                 }
                             }
@@ -864,7 +873,7 @@ pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         scim_error(res, StatusCode::NOT_FOUND, None, "Resource not found");
         return;
     };
-    match tenant.user_delete(&caller, &user.name).await {
+    match tenant.user_delete(&caller, user.name.as_deref().unwrap_or("")).await {
         Ok(()) => {
             res.status_code(StatusCode::NO_CONTENT);
         }
@@ -1159,7 +1168,8 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_eq!(
-            user.name, "mixedcase@example.com",
+            user.name.as_deref().unwrap_or(""),
+            "mixedcase@example.com",
             "admin-path user_create canonicalizes case like the SCIM path"
         );
         for queried in [
@@ -1169,7 +1179,8 @@ mod tests {
         ] {
             match tenant.user(queried).await {
                 Ok(found) => assert_eq!(
-                    found.name, "mixedcase@example.com",
+                    found.name.as_deref().unwrap_or(""),
+                    "mixedcase@example.com",
                     "case-insensitive lookup {queried} resolves the folded user"
                 ),
                 Err(_) => panic!("lookup {queried} failed"),

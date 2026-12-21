@@ -1049,7 +1049,7 @@ impl crate::db::Tenant {
         )
         .exec(&mut self.database)
         .await?;
-        Ok(rows.into_iter().map(|u| (u.id, u.name)).collect())
+        Ok(rows.into_iter().map(|u| (u.id, u.name.unwrap_or_default())).collect())
     }
 
     /// §7 helper: `true` when `domain_id` is a domain of THIS tenant.

@@ -353,7 +353,7 @@ impl ApiKeySeedDTO {
         // `mint_api_key` stamps the `typ` marker itself.
         let identity = crate::db::JwtData {
             user: user.id.to_string(),
-            username: user.name.clone(),
+            username: user.name.clone().unwrap_or_default(),
             domain: domain.to_string(),
             mfa: std::collections::HashSet::new(),
             roles: roles.clone(),
@@ -1150,7 +1150,7 @@ allowed = true
             .user_by_email("seeded@example.com")
             .await
             .expect("vouched email attached lowercase");
-        assert_eq!(owner.name, "seeded");
+        assert_eq!(owner.name.as_deref().unwrap_or(""), "seeded");
         let emails = tenant.all_emails(Some("seeded")).await.expect("emails");
         assert!(
             emails.iter().any(|e| e.verified),

@@ -748,15 +748,15 @@ async fn build_user_entry(
 ) -> Result<UserEntry> {
     // Identity and roles are unencrypted; always emit.
     let role_ids = collect_roles(tenant, u.id).await?;
-    let emails = collect_emails(tenant, &u.name).await?;
-    let mobiles = collect_mobiles(tenant, &u.name).await?;
-    let totp_factors = collect_totp_factors(tenant, tenant_name, &u.name, secrets).await?;
+    let emails = collect_emails(tenant, u.name.as_deref().unwrap_or("")).await?;
+    let mobiles = collect_mobiles(tenant, u.name.as_deref().unwrap_or("")).await?;
+    let totp_factors = collect_totp_factors(tenant, tenant_name, u.name.as_deref().unwrap_or(""), secrets).await?;
     let social_bindings = collect_social_bindings(tenant, u.id).await?;
     let passkey_advisories = collect_passkey_advisories(tenant, u.id).await?;
 
     Ok(UserEntry {
         user_id: u.id,
-        name: u.name,
+        name: u.name.clone().unwrap_or_default(),
         external_id: u.external_id,
         active: u.active,
         roles: role_ids,

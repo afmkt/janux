@@ -856,7 +856,7 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
         Some(t) => t,
         None => return,
     };
-    crate::audit::record_target_detail(res, "credential", "list", &format!("user={}", target.name));
+    crate::audit::record_target_detail(res, "credential", "list", &format!("user={}", target.name.as_deref().unwrap_or("")));
     match tenant
         .api_keys_page(target.id, &domain, limit, offset)
         .await
@@ -968,13 +968,13 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
     };
     let identity = JwtData {
         user: target.id.to_string(),
-        username: target.name.clone(),
+        username: target.name.clone().unwrap_or_default(),
         domain: domain.clone(),
         mfa: HashSet::new(),
         roles: roles.clone(),
         typ: None,
     };
-    crate::audit::record_target_detail(res, "credential", "mint", &format!("user={}", target.name));
+    crate::audit::record_target_detail(res, "credential", "mint", &format!("user={}", target.name.as_deref().unwrap_or("")));
     // 5. Mint + persist (mirrors the self `mint` epilogue): a registry failure
     //    fails the mint, since a token with no durable handle could never be
     //    retired and the key is shown only once.
@@ -1215,7 +1215,7 @@ pub async fn cli_mint(
     // empty (no ceremony); `mint_api_key` stamps the `typ` marker itself.
     let identity = JwtData {
         user: user.id.to_string(),
-        username: user.name.clone(),
+        username: user.name.clone().unwrap_or_default(),
         domain: domain.to_string(),
         mfa: HashSet::new(),
         roles: roles.clone(),
@@ -1243,7 +1243,7 @@ pub async fn cli_mint(
         token,
         issuer,
         expires_in: secs,
-        username: user.name,
+        username: user.name.clone().unwrap_or_default(),
         domain: domain.to_string(),
         tenant: tenant.name.clone(),
         label: label.unwrap_or("").to_string(),

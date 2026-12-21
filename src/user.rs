@@ -86,7 +86,7 @@ impl UserDTO {
                             self.converge(tenant, &user, &current_roles).await?;
                             self.attach_email(tenant).await?;
                             tracing::info!(
-                                user = %user.name,
+                                user = %user.name.as_deref().unwrap_or(""),
                                 tenant = %user.tenant_id,
                                 drifted = %drift.join("; "),
                                 "user seed: on_conflict = \"update\" — applied \
@@ -207,7 +207,7 @@ fn warn_user_seed_drift(user: &User, drift: &[String]) {
         return;
     }
     tracing::warn!(
-        user = %user.name,
+        user = %user.name.as_deref().unwrap_or(""),
         tenant = %user.tenant_id,
         drifted = %drift.join("; "),
         "user seed entry matches an existing user but the config has drifted \
@@ -228,9 +228,13 @@ pub struct User {
 
     #[index]
     pub tenant_id: String,
-    /// The login name (SCIM `userName`): unique and mutable; lookups at the
-    /// wire boundary resolve name -> id.
-    pub name: String,
+    /// Legacy login name (SCIM `userName`), TRANSITIONAL — being removed in
+    /// favor of names derived from credentials (credential-first-identity
+    /// D1). `NULL` for nameless accounts; unique-when-present while it
+    /// survives. Never an authentication input: resolution runs through the
+    /// credential chain (`resolve`) or the UUID, and display uses
+    /// `get_username`.
+    pub name: Option<String>,
 
     /// IdP-side join key (SCIM `externalId`): the identifier the
     /// provisioning system uses for this account. Unique so a sync source
@@ -311,6 +315,37 @@ pub fn valid_username(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'))
 }
 
+/// Partially mask an email for low-trust display surfaces (D4): keep the
+/// first local-part character and the full domain — `alice@corp.com` becomes
+/// `a***@corp.com`. Tenant-admin surfaces show the full address; masking is
+/// for unauthenticated / pre-resolution surfaces and logs where the full
+/// identifier is not needed. Masking is a property of the surface, never of
+/// the stored credential.
+#[allow(dead_code)] // wired into display surfaces in a later phase
+pub fn mask_email(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domain)) => {
+            let first = local.chars().next().unwrap_or(' ');
+            format!("{first}***@{domain}")
+        }
+        // No '@' — not email-shaped; mask conservatively rather than echo it.
+        None => "***".to_string(),
+    }
+}
+
+/// Partially mask a mobile number for low-trust display surfaces (D4): keep
+/// the last four digits — `+15551234567` becomes `********4567`. A number too
+/// short to keep four digits without revealing it is masked entirely.
+#[allow(dead_code)] // wired into display surfaces in a later phase
+pub fn mask_mobile(mobile: &str) -> String {
+    let chars: Vec<char> = mobile.chars().collect();
+    if chars.len() <= 4 {
+        return "*".repeat(chars.len());
+    }
+    let keep: String = chars[chars.len() - 4..].iter().collect();
+    format!("{}{}", "*".repeat(chars.len() - 4), keep)
+}
+
 impl Tenant {
     // user CRUD
     /// Provision a SELF-SIGNUP user (G-99, owner decision 2026-09-08):
@@ -359,7 +394,7 @@ impl Tenant {
             ));
         }
         toasty::create!(User {
-            name: name.to_lowercase(),
+            name: Some(name.to_lowercase()),
             tenant_id: self.name.clone(),
             active: true
         })
@@ -478,13 +513,13 @@ impl Tenant {
         let user = self.user(name).await?;
         self.require_above_user(caller, user.id).await?;
         let new_name = new_name.to_lowercase();
-        if new_name != user.name {
+        if new_name != user.name.clone().unwrap_or_default() {
             anyhow::ensure!(!new_name.is_empty(), "user name must not be empty");
             if self.user(&new_name).await.is_ok() {
                 return Err(anyhow::anyhow!("user name '{new_name}' already exists"));
             }
             User::update_by_id(user.id)
-                .name(&new_name)
+                .name(Some(new_name))
                 .exec(&mut self.database)
                 .await
                 .map_err(anyhow::Error::from)?;
@@ -651,6 +686,54 @@ impl Tenant {
             .exec(&mut self.database)
             .await
             .map_err(Into::into)
+    }
+
+    /// Resolve any user identifier to a user through the credential chain
+    /// (D3). The identifier's shape picks the credential table: a UUID is the
+    /// surrogate key, a string containing `@` is an email, anything else is a
+    /// mobile. The three charsets are disjoint, so dispatch is unambiguous and
+    /// this is a single indexed lookup, not a probe chain. `Err` when no
+    /// credential matches.
+    ///
+    /// This is the resolution primitive for credential-first login and SCIM
+    /// `userName eq` filters. It resolves on credentials or the UUID only —
+    /// never on a derived display name (invariant D3: a name must not
+    /// influence resolution or linking).
+    #[allow(dead_code)] // wired into ceremonies in a later phase
+    pub async fn resolve(&mut self, identifier: &str) -> Result<User> {
+        let id = identifier.trim();
+        if let Ok(uuid) = uuid::Uuid::parse_str(id) {
+            return self.user_by_id(uuid).await;
+        }
+        if id.contains('@') {
+            return self.user_by_email(id).await;
+        }
+        self.user_by_mobile(id).await
+    }
+
+    /// Derive a human-readable display label from a user's credentials (D2):
+    /// oldest email, else oldest mobile, else the UUID. Read-only decoration
+    /// for admin/audit/OIDC/SCIM surfaces — it must never feed resolution or
+    /// account linking (invariant D3).
+    ///
+    /// Oldest-first tie-breaks match the email-ordering precedent in the OIDC
+    /// userinfo handler. Because credential PKs are unique per tenant and the
+    /// email/mobile/UUID charsets are disjoint, the derived label is
+    /// collision-free without any uniqueness index. A query failure degrades
+    /// gracefully to the UUID rather than failing the surface.
+    #[allow(dead_code)] // wired into display surfaces in a later phase
+    pub async fn get_username(&mut self, user: &User) -> String {
+        let mut emails = self.user_email(user.id).await.unwrap_or_default();
+        emails.sort_by_key(|e| e.created_at);
+        if let Some(first) = emails.first() {
+            return first.id.clone();
+        }
+        let mut mobiles = self.user_otp(user.id).await.unwrap_or_default();
+        mobiles.sort_by_key(|m| m.created_at);
+        if let Some(first) = mobiles.first() {
+            return first.id.clone();
+        }
+        user.id.to_string()
     }
 
     // user role CRUD
@@ -2468,9 +2551,10 @@ mod tests {
                 .into_iter()
                 .chain(p2.items)
                 .chain(p3.items)
-                .map(|u| u.name)
+                .map(|u| u.name.unwrap_or_default())
                 .collect();
-            let mut expected: Vec<String> = all.into_iter().map(|u| u.name).collect();
+            let mut expected: Vec<String> =
+                all.into_iter().map(|u| u.name.unwrap_or_default()).collect();
             let mut tiled_sorted = tiled.clone();
             tiled_sorted.sort();
             expected.sort();
@@ -2486,5 +2570,127 @@ mod tests {
             assert!(empty.items.is_empty());
             assert_eq!(empty.next_offset, None);
         }
+    }
+
+    // ── Credential-first resolution & derivation (credential-first-identity D2/D3) ──
+
+    /// `resolve` dispatches on identifier shape — email, mobile and UUID all
+    /// land on the same user; an unknown identifier resolves to nothing. The
+    /// three charsets are disjoint, so this is one indexed lookup per call.
+    #[tokio::test]
+    async fn resolve_dispatches_on_identifier_shape() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
+        tenant
+            .email_create("alice", "alice@example.com")
+            .await
+            .expect("email attach");
+        tenant
+            .mobile_create("alice", "+15551234567")
+            .await
+            .expect("mobile attach");
+
+        let by_email = tenant.resolve("alice@example.com").await.expect("by email");
+        let by_mobile = tenant.resolve("+15551234567").await.expect("by mobile");
+        let by_uuid = tenant.resolve(&alice.id.to_string()).await.expect("by uuid");
+        assert_eq!(by_email.id, alice.id);
+        assert_eq!(by_mobile.id, alice.id);
+        assert_eq!(by_uuid.id, alice.id);
+
+        // Unknown identifier resolves to nothing (fail-closed).
+        assert!(tenant.resolve("nobody@example.com").await.is_err());
+        assert!(tenant
+            .resolve("00000000-0000-0000-0000-000000000000")
+            .await
+            .is_err());
+        assert!(tenant.resolve("+10000000000").await.is_err());
+    }
+
+    /// `get_username` derives the label from credentials: email beats mobile,
+    /// mobile beats UUID; a credential-less user falls back to the UUID.
+    /// Among several emails the oldest-by-`created_at` wins (asserted against
+    /// the same ordering, tolerant of timestamp ties).
+    #[tokio::test]
+    async fn get_username_derives_from_credentials() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+
+        // Email present → the email.
+        let alice = tenant.user("alice").await.expect("alice");
+        tenant
+            .email_create("alice", "alice@example.com")
+            .await
+            .expect("email attach");
+        assert_eq!(
+            tenant.get_username(&alice).await,
+            "alice@example.com",
+            "email is the preferred label"
+        );
+
+        // Mobile only → the mobile.
+        let bob = tenant.user_create("bob").await.expect("bob");
+        tenant
+            .mobile_create("bob", "+15559876543")
+            .await
+            .expect("mobile attach");
+        assert_eq!(
+            tenant.get_username(&bob).await,
+            "+15559876543",
+            "mobile is the label when there is no email"
+        );
+
+        // No credentials → the UUID.
+        let carol = tenant.user_create("carol").await.expect("carol");
+        assert_eq!(
+            tenant.get_username(&carol).await,
+            carol.id.to_string(),
+            "UUID is the fallback label"
+        );
+
+        // Email beats mobile once an email exists.
+        tenant
+            .email_create("bob", "bob@example.com")
+            .await
+            .expect("email attach");
+        assert_eq!(
+            tenant.get_username(&bob).await,
+            "bob@example.com",
+            "email outranks mobile"
+        );
+
+        // Oldest email wins among several.
+        let dave = tenant.user_create("dave").await.expect("dave");
+        tenant
+            .email_create("dave", "dave1@example.com")
+            .await
+            .expect("email1");
+        tenant
+            .email_create("dave", "dave2@example.com")
+            .await
+            .expect("email2");
+        let mut emails = tenant.user_email(dave.id).await.expect("dave emails");
+        emails.sort_by_key(|e| e.created_at);
+        let min_ts = emails.first().expect("has emails").created_at;
+        let oldest: std::collections::HashSet<String> = emails
+            .iter()
+            .filter(|e| e.created_at == min_ts)
+            .map(|e| e.id.clone())
+            .collect();
+        let label = tenant.get_username(&dave).await;
+        assert!(
+            oldest.contains(&label),
+            "label must be an oldest-by-created_at email, got {label}"
+        );
+    }
+
+    /// Masking helpers (D4): keep just enough to recognize the credential
+    /// without exposing it; short / malformed inputs degrade safely.
+    #[test]
+    fn mask_helpers_partial() {
+        assert_eq!(mask_email("alice@corp.com"), "a***@corp.com");
+        assert_eq!(mask_mobile("+15551234567"), "********4567");
+        assert_eq!(mask_mobile("1234"), "****");
+        assert_eq!(mask_email("no-at-sign"), "***");
     }
 }

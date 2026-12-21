@@ -76,7 +76,7 @@ impl Tenant {
     /// Nothing is attached.
     pub async fn signin_user_mobile(&mut self, user_name: &str, mobile: &str) -> Result<()> {
         let user = self.user_by_mobile(mobile).await?;
-        if user.name != user_name {
+        if user.name.as_deref() != Some(user_name) {
             return Err(anyhow::anyhow!("Mobile does not belong to this user"));
         }
         Ok(())
@@ -399,7 +399,8 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     // identity the token will carry, so claiming a
                     // throwaway name with a locked-out account's mobile
                     // cannot keep codes flowing to that phone.
-                    let resolved_key = crate::utils::verify_gate_key(&domain, &user.name);
+                    let resolved_key =
+                        crate::utils::verify_gate_key(&domain, user.name.as_deref().unwrap_or(""));
                     if !crate::utils::verify_gate_allows(&resolved_key).await {
                         res.status_code(StatusCode::TOO_MANY_REQUESTS);
                         res.render(Json(MobileResponse {
@@ -416,7 +417,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         &mut tenant,
                         issuer.as_str(),
                         domain.as_str(),
-                        user.name,
+                        user.name.clone().unwrap_or_default(),
                         mobile.clone(),
                         false,
                     )
@@ -868,7 +869,7 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 .mobiles_page(Some(target_name.as_str()), limit, offset)
                 .await
             {
-                let owner = target.name.clone();
+                let owner = target.name.clone().unwrap_or_default();
                 let page = page.map(|a| MobileEntry {
                     mobile: a.id.clone(),
                     name: owner.clone(),
@@ -1943,7 +1944,7 @@ mod tests {
                 .user_by_mobile("13777777777")
                 .await
                 .expect("mobile owner")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "carol"
         );
     }
@@ -2096,7 +2097,11 @@ mod tests {
 
         for queried in ["13911112222", "139 1111 2222", "139-1111-2222"] {
             let owner = tenant.user_by_mobile(queried).await.expect("lookup folds");
-            assert_eq!(owner.name, "mobileuser", "query {queried:?}");
+            assert_eq!(
+                owner.name.as_deref().unwrap_or(""),
+                "mobileuser",
+                "query {queried:?}"
+            );
         }
 
         let err = tenant
@@ -2565,7 +2570,7 @@ endpoint = "127.0.0.1:9"
                 .user_by_mobile("13777777777")
                 .await
                 .expect("attached mobile")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "alice"
         );
     }

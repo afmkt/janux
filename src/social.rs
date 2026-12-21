@@ -923,7 +923,7 @@ pub async fn resolve_or_onboard_social(
                             .await
                             .ok();
                     }
-                    Ok(ResolveResult::User(existing.name))
+                    Ok(ResolveResult::User(existing.name.clone().unwrap_or_default()))
                 }
                 // Bound to a different account — refuse, never take over.
                 Ok(_) => Ok(ResolveResult::Refuse(SocialRefuse::LinkedElsewhere)),
@@ -2433,7 +2433,7 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
                     .map(|a| IdentityEntry {
                         provider: a.provider_id,
                         provider_user_id: a.provider_user_id.clone(),
-                        name: target.name.clone(),
+                        name: target.name.clone().unwrap_or_default(),
                     })
                     .collect();
                 res.status_code(StatusCode::OK);
@@ -3564,7 +3564,7 @@ mod tests {
             .user_by_email("alice@example.com")
             .await
             .expect("email must resolve to a user");
-        assert_eq!(by_email.name, uid);
+        assert_eq!(by_email.name.as_deref().unwrap_or(""), uid);
         assert!(tenant.user("mockp").await.is_err());
 
         let again = login_user(
@@ -3648,7 +3648,7 @@ mod tests {
                 .user_by_email("bob@example.com")
                 .await
                 .expect("bob keeps his email")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "bob"
         );
 
@@ -3755,7 +3755,13 @@ mod tests {
             .await
             .expect("binding");
         assert_eq!(
-            tenant.user_by_id(binding.user_id).await.expect("user").name,
+            tenant
+                .user_by_id(binding.user_id)
+                .await
+                .expect("user")
+                .name
+                .as_deref()
+                .unwrap_or(""),
             "newbie"
         );
         // A repeat login with the same subject resolves to the same user.
@@ -3867,7 +3873,7 @@ mod tests {
                 .user_by_email("alice@example.com")
                 .await
                 .expect("email attached")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "alice"
         );
 
@@ -3926,7 +3932,7 @@ mod tests {
                 .user_by_email("bob@example.com")
                 .await
                 .expect("email still owned")
-                .name,
+                .name.as_deref().unwrap_or(""),
             "bob",
             "linking must never move email ownership"
         );

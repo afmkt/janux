@@ -329,7 +329,10 @@ impl Tenant {
         let roles = self.user_roles(user.id).await?;
         let data = JwtData {
             user: user.id.to_string(),
-            username: user.name.clone(),
+            // Transitional: the stored name is being removed in favor of a
+            // derived label; until `get_username` is wired here, fall back to
+            // the legacy name (empty for nameless accounts).
+            username: user.name.clone().unwrap_or_default(),
             mfa: mfa.clone(),
             domain: domain.to_string(),
             roles: HashSet::from_iter(roles.into_iter().map(|a| a.id)),
@@ -509,7 +512,7 @@ impl Tenant {
         // not the current credential inventory.
         let roles = self.user_roles(user.id).await?;
         let mut d = decision.claims.data;
-        d.username = user.name.clone();
+        d.username = user.name.clone().unwrap_or_default();
         d.roles = HashSet::from_iter(roles.into_iter().map(|a| a.id));
         // G-90: a client-shortened session stays shortened across
         // rotation — re-mint with the lifetime the presented token
