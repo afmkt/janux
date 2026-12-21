@@ -682,9 +682,25 @@ impl Tenant {
         provider_id: &uuid::Uuid,
         provider_user_id: String,
     ) -> Result<OAuth2> {
+        // Legacy name-based entry: resolve, then bind by id. Credential-first
+        // callers (the social ceremony, the session-gated link) hold the user
+        // already and call [`oauth2_binding_create`] directly.
         let user = self.user(user_name).await?;
+        self.oauth2_binding_create(user.id, provider_id, provider_user_id)
+            .await
+    }
+
+    /// UUID-keyed core (credential-first): attaches the `(provider, subject)`
+    /// binding to the user with the given id, with no name resolution — so a
+    /// nameless account (name = NULL) can bind too.
+    pub async fn oauth2_binding_create(
+        &mut self,
+        user_id: uuid::Uuid,
+        provider_id: &uuid::Uuid,
+        provider_user_id: String,
+    ) -> Result<OAuth2> {
         toasty::create!(OAuth2 {
-            user_id: user.id,
+            user_id,
             provider_id,
             provider_user_id,
         })
@@ -827,189 +843,101 @@ pub struct ExchangeResult {
     pub email: Option<String>,
 }
 
-/// The structured refusal reasons a social resolve can return, so `verify` can
-/// route each to a distinct, user-facing landing marker instead of a generic
-/// error body.
-#[derive(Debug, PartialEq, Eq)]
-pub enum SocialRefuse {
-    /// Sign-in: the named user holds no credential for this provider (the
-    /// `(provider, subject)` binding is absent). Refused, never provisioned
-    /// (Q1) — an existing account is reached only through a credential it
-    /// already holds.
-    NoBinding,
-    /// No username was threaded through the dance, so neither sign-in nor
-    /// sign-up can proceed — a nameless dance is refused (Q2).
-    MissingName,
-    /// Sign-up: a race created the name between the free-name check and
-    /// provisioning. The `#[unique]` constraint makes this all-or-nothing, so
-    /// it surfaces only under contention.
-    NameTaken,
-    /// The `(provider, subject)` is already bound to another account — a social
-    /// subject is tenant-unique, so sign-up (would double-bind) and sign-in (a
-    /// subject that does not match the named user's credential, a takeover
-    /// attempt) are both refused. `link` handles the legitimate re-attach.
-    LinkedElsewhere,
-}
-
-/// The outcome of a social resolve: a resolved/onboarded username, or a
-/// structured refusal. Unexpected (DB/IO) failures surface as the outer
-/// `anyhow::Result::Err`, distinct from a deliberate refuse.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ResolveResult {
-    User(String),
-    Refuse(SocialRefuse),
-}
-
-/// Map a structured refusal to the login-SPA `?error=` marker the user sees.
-fn refuse_marker(refuse: &SocialRefuse) -> &'static str {
-    match refuse {
-        SocialRefuse::NoBinding => "social_no_binding",
-        SocialRefuse::MissingName => "social_missing_name",
-        SocialRefuse::NameTaken => "social_name_taken",
-        SocialRefuse::LinkedElsewhere => "social_linked_elsewhere",
-    }
-}
-
-/// Username-driven social resolve — the single sign-in *and* sign-up path.
+/// Credential-first social resolve — the single sign-in *and* sign-up path.
 ///
-/// The typed username (threaded through the IdP round-trip) is the decision
-/// key: a username that already exists is signed in; a new one is signed up.
-/// The two-button "sign in / sign up" split is gone — the database decides.
+/// The `(provider, subject)` binding IS the credential (D1): a subject already
+/// bound signs in as its owner; an unbound subject provisions a NAMELESS
+/// account and attaches the binding. There is no name input and no refuse
+/// path — the database decides, exactly like the magic-link and OTP
+/// ceremonies. The Q1 guarantee holds structurally: an existing account is
+/// reached only through a credential it already holds, because the binding is
+/// the only route to it — a subject bound to another account simply signs in
+/// as THAT account, never as both.
 ///
-/// * **Sign-in** — the username exists. The user must *already* hold a
-///   credential for this provider whose subject matches the one the IdP just
-///   asserted; otherwise we REFUSE and never provision. A subject bound to a
-///   *different* account is a takeover attempt and is refused too. This is the
-///   Q1 guarantee — an existing account is reached only through a credential it
-///   already holds, exactly like a `totp`/`passkey` sign-in.
-/// * **Sign-up** — the username is new. We provision a fresh account (guest
-///   floor) and attach the `(provider, subject)` binding, refusing if the
-///   subject is already bound elsewhere (a social subject is tenant-unique) or
-///   the name races to a taken value. Mirrors `totp`/`passkey` `onboard`.
-///
-/// A blank username is refused — onboarding must name the new account, so a
-/// nameless dance never provisions an opaque UUID (Q2).
+/// Sign-up is all-or-nothing: the binding attach failing rolls the fresh
+/// identity (and any email it attached) back, so no half-provisioned account
+/// is left behind. The IdP-asserted email is attached only when no other user
+/// owns it (M3) — onboarding never merges into an existing account.
 pub async fn resolve_or_onboard_social(
     tenant: &mut Tenant,
     provider_id: &uuid::Uuid,
     subject: &str,
     email: Option<&str>,
-    name: Option<&str>,
-) -> Result<ResolveResult> {
-    // The username decides the branch; a blank one cannot name an account.
-    let name = match name {
-        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
-        _ => return Ok(ResolveResult::Refuse(SocialRefuse::MissingName)),
-    };
-
-    match tenant.user(&name).await {
-        // ── existing user: sign in only, refuse to provision ──────────────
-        Ok(existing) => {
-            // The user must hold a credential for THIS provider. The binding
-            // key is `(provider, subject)`; we require it to resolve to the
-            // user the name names — a subject bound to a *different* account is
-            // a takeover attempt, and a missing binding means the user holds no
-            // such credential.
-            match tenant.oauth2_by_subject(provider_id, subject).await {
-                // Matching credential: sign in. `email` is only Some when the
-                // upstream asserted `email_verified=true` on THIS login; a fresh
-                // attestation for an address this user owns converges the row to
-                // verified (legacy/SCIM rows self-heal). Owner-scoped, update-
-                // only — an address owned by another user is never touched (M3).
-                Ok(binding) if binding.user_id == existing.id => {
-                    if let Some(email) = email {
-                        tenant
-                            .email_mark_verified_for(existing.id, email)
-                            .await
-                            .ok();
-                    }
-                    Ok(ResolveResult::User(existing.name.clone().unwrap_or_default()))
-                }
-                // Bound to a different account — refuse, never take over.
-                Ok(_) => Ok(ResolveResult::Refuse(SocialRefuse::LinkedElsewhere)),
-                // No credential for this provider — refuse, never provision.
-                Err(_) => Ok(ResolveResult::Refuse(SocialRefuse::NoBinding)),
-            }
+) -> Result<User> {
+    // ── bound subject: sign in as its owner ─────────────────────────────
+    if let Ok(binding) = tenant.oauth2_by_subject(provider_id, subject).await {
+        let user = tenant.user_by_id(binding.user_id).await?;
+        // `email` is only Some when the upstream asserted `email_verified=true`
+        // on THIS login; a fresh attestation for an address this user owns
+        // converges the row to verified (legacy/SCIM rows self-heal).
+        // Owner-scoped, update-only — an address owned by another user is
+        // never touched (M3).
+        if let Some(email) = email {
+            tenant.email_mark_verified_for(user.id, email).await.ok();
         }
+        return Ok(user);
+    }
 
-        // ── no such user: sign up — provision and attach the credential ────
-        Err(_) => {
-            // A social subject is tenant-unique: it must not already be bound to
-            // another account — two users can never share one upstream identity.
-            if tenant.oauth2_by_subject(provider_id, subject).await.is_ok() {
-                return Ok(ResolveResult::Refuse(SocialRefuse::LinkedElsewhere));
-            }
-            // Create-or-refuse: the name must be free. The `#[unique]`
-            // constraint makes `signup_provision` all-or-nothing, so a
-            // concurrent creation of the same name fails here rather than
-            // producing a duplicate.
-            if tenant.signup_provision(&name).await.is_err() {
-                // The only way this fails after the free-name check above is a
-                // race that created the name first — treat it as "taken."
-                return Ok(ResolveResult::Refuse(SocialRefuse::NameTaken));
-            }
-            let uid = name.to_lowercase();
-            let mut email_attached = false;
-            if let Some(email) = email {
-                // Fails (and is skipped) when another user already owns the
-                // email — onboarding never merges into an existing account.
-                // `email` is only Some when the IdP asserted
-                // `email_verified=true`, so the row is recorded verified (M3).
-                if tenant.email_create_verified(&uid, email).await.is_ok() {
-                    email_attached = true;
-                }
-            }
-            if let Err(e) = tenant
-                .oauth2_create(&uid, provider_id, subject.to_string())
-                .await
-            {
-                if email_attached {
-                    tenant
-                        .email_delete(&uid, email.expect("email_attached implies email is Some"))
-                        .await
-                        .ok();
-                }
-                // System-initiated rollback — the 's gate does not apply.
-                tenant
-                    .user_delete(&crate::role::Caller::Bootstrap, &uid)
-                    .await
-                    .ok();
-                return Err(e);
-            }
-            Ok(ResolveResult::User(uid))
+    // ── unbound subject: sign up — provision and attach ──────────────────
+    let user = tenant.signup_provision_nameless().await?;
+    let mut email_attached = false;
+    if let Some(email) = email {
+        // Fails (and is skipped) when another user already owns the email —
+        // onboarding never merges into an existing account. `email` is only
+        // Some when the IdP asserted `email_verified=true`, so the row is
+        // recorded verified (M3).
+        if tenant.email_create_for_user(user.id, email, true).await.is_ok() {
+            email_attached = true;
         }
     }
+    if let Err(e) = tenant
+        .oauth2_binding_create(user.id, provider_id, subject.to_string())
+        .await
+    {
+        if email_attached {
+            let email = email.expect("email_attached implies email is Some");
+            tenant.email_delete_for_user(user.id, email).await.ok();
+        }
+        // System-initiated rollback — the caller gate does not apply.
+        tenant
+            .user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
+            .await
+            .ok();
+        return Err(e);
+    }
+    Ok(user)
 }
 
-/// explicit, session-gated identity link. Attaches the
+/// Explicit, session-gated identity link. Attaches the
 /// `(provider, subject)` binding to `link_user` — never resolves or
 /// creates a user, so a link ceremony cannot provision or take over an
-/// account. A binding that already belongs to ANOTHER user is refused;
-/// one already owned by `link_user` is idempotent success. The
+/// account. The target is the SESSION's user id (a UUID), never a
+/// client-supplied name. A binding that already belongs to ANOTHER user is
+/// refused; one already owned by `link_user` is idempotent success. The
 /// IdP-asserted email is attached only when no other user owns it (same
 /// rule as provisioning) — linking never moves email ownership.
 pub async fn link_user_from_social(
     tenant: &mut Tenant,
-    link_user: &str,
+    link_user: uuid::Uuid,
     provider_id: &uuid::Uuid,
     subject: &str,
     email: Option<&str>,
 ) -> Result<()> {
-    let linked = tenant.user(link_user).await?;
+    let linked = tenant.user_by_id(link_user).await?;
     match tenant.oauth2_by_subject(provider_id, subject).await {
         Ok(binding) if binding.user_id == linked.id => return Ok(()),
         Ok(_) => return Err(anyhow!("identity already linked to another account")),
         Err(_) => {}
     }
     tenant
-        .oauth2_create(link_user, provider_id, subject.to_string())
+        .oauth2_binding_create(linked.id, provider_id, subject.to_string())
         .await?;
     if let Some(email) = email {
         // Fails (and is skipped) when another user already owns the
         // email — linking never merges into an existing account.
         // `email` is only Some when the upstream IdP asserted
         // `email_verified=true`, so the row is recorded verified (M3).
-        let _ = tenant.email_create_verified(link_user, email).await;
+        let _ = tenant.email_create_for_user(linked.id, email, true).await;
     }
     Ok(())
 }
@@ -1436,19 +1364,12 @@ pub struct SocialAuthSession {
     /// Post-login `redirect_uri` carried from the login page for the
     /// non-OIDC hop (validated by the frontend).
     pub redirect_uri: Option<String>,
-    /// The login-form username the user typed, threaded through the IdP
-    /// round-trip as the sign-in/sign-up decision key: it already exists →
-    /// sign in, it is new → provision it (Q2: a nameless dance must not
-    /// yield an opaque UUID). `#[serde(default)]` → sessions parked before
-    /// this field carried no name; a nameless dance refuses.
-    #[serde(default)]
-    pub name: Option<String>,
     /// set when the dance was started via `link` — the IdP identity
-    /// must be attached to THIS (session-derived) user instead of running
-    /// the resolve-or-provision login path. `#[serde(default)]` keeps
-    /// entries parked before this field existed login-only.
+    /// must be attached to THIS (session-derived) user, as a UUID, instead
+    /// of running the resolve-or-provision login path. `#[serde(default)]`
+    /// keeps entries parked before this field existed login-only.
     #[serde(default)]
-    pub link_user: Option<String>,
+    pub link_user: Option<uuid::Uuid>,
     /// Browser binding for a LINK dance: a random secret set as the
     /// `LINK_BIND_COOKIE` HttpOnly cookie at `link` initiation and required
     /// back (constant-time match) at the callback BEFORE any binding is
@@ -1522,26 +1443,6 @@ fn link_landing_url(session: &SocialAuthSession, marker: &str, provider: &uuid::
     }
 }
 
-/// The post-refusal landing: the login page plus an `error` marker (and any
-/// return context) so a refused login/onboard surfaces a friendly message the
-/// SPA can show instead of a raw JSON body on this top-level navigation.
-fn error_landing_url(session: &SocialAuthSession, marker: &str) -> String {
-    let mut url = format!("/login?error={}", urlencoding::encode(marker));
-    if let Some(client_id) = &session.oidc_client_id {
-        url.push_str(&format!("&client_id={}", urlencoding::encode(client_id)));
-    }
-    if let Some(state) = &session.oidc_state {
-        url.push_str(&format!("&state={}", urlencoding::encode(state)));
-    }
-    if let Some(redirect_uri) = &session.redirect_uri {
-        url.push_str(&format!(
-            "&redirect_uri={}",
-            urlencoding::encode(redirect_uri)
-        ));
-    }
-    url
-}
-
 /// A 303 to `location`: the social callback is a top-level navigation, so the
 /// SPA lands there (not a raw JSON body).
 fn redirect_to(res: &mut Response, location: &str) {
@@ -1556,11 +1457,10 @@ fn redirect_to(res: &mut Response, location: &str) {
     summary = "Start social (OAuth2/OIDC) login or sign-up via redirect to IdP",
 
     description = "The single social entry: starts the OAuth dance and the \
-        callback (`verify`) decides sign-in vs sign-up from the typed \
-        `name` — a username that already exists is signed in through a \
-        credential it already holds (refused, never provisioned, when it has \
-        none), a new one is provisioned and the `(provider, subject)` binding \
-        is attached. The two-button sign-in/sign-up split is gone.",
+        callback (`verify`) decides sign-in vs sign-up from the credential — \
+        an `(provider, subject)` binding that already exists signs in as its \
+        owner, an unbound subject provisions a nameless account and attaches \
+        the binding. There is no name input.",
 
     parameters(("id" = String, Path, description = "Provider id, e.g. `github`")),
     responses((status_code = 303, description = "Redirect to IdP auth page"))
@@ -1569,10 +1469,9 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     start_social_dance(req, depot, res).await
 }
 
-/// Shared start of the OAuth2/OIDC dance. The login-form `name` rides along as
-/// the sign-in/sign-up decision key (the callback [`verify`] branches on
-/// whether it already exists); a nameless dance is refused rather than
-/// provisioning an opaque UUID (Q2).
+/// Shared start of the OAuth2/OIDC dance. Credential-first: nothing about the
+/// user rides along — the callback's `(provider, subject)` binding is the whole
+/// decision (see [`resolve_or_onboard_social`]).
 async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = depot
         .get_typed::<ServerState>()
@@ -1638,10 +1537,8 @@ async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Resp
         redirect_uri: req
             .query::<String>("redirect_uri")
             .filter(|s| !s.is_empty()),
-        // The login-form username threaded through the IdP hop as the
-        // sign-in/sign-up decision key; the callback refuses a nameless
-        // dance rather than minting an opaque UUID.
-        name: req.query::<String>("name").filter(|s| !s.is_empty()),
+        // Credential-first: no login-form input rides the dance — the
+        // callback resolves purely from the `(provider, subject)` binding.
         link_user: None,
         // Login sessions carry no link binding — the login flow binds at
         // `redeem` via SOCIAL_BIND_COOKIE instead (see `SocialAuthSession`).
@@ -1692,7 +1589,7 @@ async fn start_social_dance(req: &mut Request, depot: &mut Depot, res: &mut Resp
 )]
 pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // session-gated — the identity the IdP binding attaches to is
-    // the session's own user, never anything client-supplied.
+    // the session's own user (a UUID), never anything client-supplied.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         // G-132 sudo mode: linking an external identity requires a freshly
         // AUTHENTICATED session, not a merely rotated one.
@@ -1703,7 +1600,14 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             )));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            // A session whose subject is not a user id is broken — fail closed.
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                return res.render(Json(ApiProblem::unauthorized()));
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             return res.render(Json(ApiProblem::unauthorized()));
@@ -1776,7 +1680,6 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         redirect_uri: req
             .query::<String>("redirect_uri")
             .filter(|s| !s.is_empty() && same_origin_path(s)),
-        name: None,
         link_user: Some(user),
         bind: Some(bind.clone()),
         // G-90: same clamped `lifetime` query parameter as the login
@@ -1834,12 +1737,12 @@ pub async fn link(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // prior factors are inherited only from a session belonging to
     // the user being authenticated; an unrelated session contributes none
-    // (passkey pattern). Captured here and filtered once the authenticated
-    // identity is known below.
+    // (passkey pattern). The session is captured here AS THE UUID and
+    // filtered once the ceremony resolves the owner.
     let prior_session = depot
         .get_typed_mut::<JwtVerify>()
         .ok()
-        .map(|a| (a.jwt_data.username.clone(), a.jwt_data.mfa.clone()));
+        .map(|a| (a.jwt_data.user.clone(), a.jwt_data.mfa.clone()));
 
     let state = depot
         .get_typed::<ServerState>()
@@ -2005,8 +1908,8 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // linking user and stop; never run the resolve/onboard path. The
     // post-link landing honors `redirect_uri` (the admin "Connect" screen
     // returns to `/admin`), carrying a marker the SPA surfaces.
-    if let Some(link_user) = session.link_user.clone() {
-        match link_user_from_social(&mut tenant, &link_user, &session.provider, subject, email)
+    if let Some(link_user) = session.link_user {
+        match link_user_from_social(&mut tenant, link_user, &session.provider, subject, email)
             .await
         {
             Ok(()) => {
@@ -2027,24 +1930,12 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         return;
     }
 
-    // Sign-in vs sign-up is decided by the typed username, not the entry
-    // point: an existing username is signed in through a credential it already
-    // holds (refused, never provisioned, if it has none); a new one is
-    // provisioned and the binding is attached.
-    let username = match resolve_or_onboard_social(
-        &mut tenant,
-        &session.provider,
-        subject,
-        email,
-        session.name.as_deref(),
-    )
-    .await
+    // Credential-first: the `(provider, subject)` binding decides everything —
+    // bound signs in as its owner, unbound provisions a nameless account and
+    // attaches the binding. No name input, no refuse path.
+    let user = match resolve_or_onboard_social(&mut tenant, &session.provider, subject, email).await
     {
-        Ok(ResolveResult::User(u)) => u,
-        Ok(ResolveResult::Refuse(f)) => {
-            redirect_to(res, &error_landing_url(&session, refuse_marker(&f)));
-            return;
-        }
+        Ok(u) => u,
         Err(e) => {
             return res.render(Json(ApiProblem::server_error(&format!(
                 "user resolve failed: {e}"
@@ -2053,21 +1944,22 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     };
 
     // 6. Issue a JWT for the authenticated session.
-    // inherit only if the injected session belongs to the user being
-    // authenticated.
+    // inherit only if the injected session
+    // belongs to the user being authenticated.
+    let uid = user.id.to_string();
     let mut previous_fa = prior_session
         .as_ref()
-        .filter(|(user, _)| user == &username)
+        .filter(|(user, _)| *user == uid)
         .map(|(_, mfa)| mfa.clone())
         .unwrap_or_default();
     previous_fa.insert(crate::db::AuthType::OAuth2.as_str().to_string());
 
     let jwt = match tenant
-        .authenticate_jwt(
+        .authenticate_jwt_by_id(
             &previous_fa,
             issuer.as_str(),
             domain.as_ref(),
-            &username,
+            user.id,
             // G-90: honor the lifetime requested at initiation
             // (already clamped); parked entries without it mint at the
             // 15-minute ceiling, as before.
@@ -2678,11 +2570,10 @@ mod tests {
 
     const DOMAIN: &str = "social.test";
 
-    // Test shims over the structured `ResolveResult` the unified resolver
-    // returns: they map the `User` arm to `Ok(name)` and the `Refuse` arm to
-    // the `SocialRefuse` (which the refuse tests assert directly). Both
-    // delegate to `resolve_or_onboard_social` — sign-in and sign-up are the
-    // same path, chosen by whether the username already exists.
+    // Test shim over the credential-first resolver: call sites name the
+    // provider ("mockp") while the lib API keys on `SocialProvider.id`.
+    // Sign-in and sign-up are the same path — the `(provider, subject)`
+    // binding decides which.
     /// Resolves a seeded provider's name to its UUID row id. Test call sites
     /// name providers ("mockp"); the lib API keys on `SocialProvider.id`.
     async fn provider_id(tenant: &mut Tenant, name: &str) -> uuid::Uuid {
@@ -2695,38 +2586,16 @@ mod tests {
             .id
     }
 
-    async fn onboard_user(
+    /// One resolve: bound subject → sign in as its owner; unbound → provision
+    /// a nameless account and bind. Returns the resolved user.
+    async fn resolve_social(
         tenant: &mut Tenant,
         provider: &str,
         subject: &str,
         email: Option<&str>,
-        name: &str,
-    ) -> Result<String, SocialRefuse> {
+    ) -> Result<User> {
         let id = provider_id(tenant, provider).await;
-        match resolve_or_onboard_social(tenant, &id, subject, email, Some(name))
-            .await
-            .expect("onboard")
-        {
-            ResolveResult::User(u) => Ok(u),
-            ResolveResult::Refuse(f) => Err(f),
-        }
-    }
-
-    async fn login_user(
-        tenant: &mut Tenant,
-        provider: &str,
-        subject: &str,
-        email: Option<&str>,
-        name: &str,
-    ) -> Result<String, SocialRefuse> {
-        let id = provider_id(tenant, provider).await;
-        match resolve_or_onboard_social(tenant, &id, subject, email, Some(name))
-            .await
-            .expect("login")
-        {
-            ResolveResult::User(u) => Ok(u),
-            ResolveResult::Refuse(f) => Err(f),
-        }
+        resolve_or_onboard_social(tenant, &id, subject, email).await
     }
 
     /// The revocation store is a process-wide singleton, so all tests share
@@ -2934,7 +2803,6 @@ mod tests {
             oidc_client_id: Some("rp-1".to_string()),
             oidc_state: Some("parked state/&x".to_string()),
             redirect_uri: Some("https://app.example/after?x=1".to_string()),
-            name: None,
             link_user: None,
             bind: None,
             lifetime_min: None,
@@ -2951,7 +2819,6 @@ mod tests {
             oidc_client_id: None,
             oidc_state: None,
             redirect_uri: None,
-            name: None,
             link_user: None,
             bind: None,
             lifetime_min: None,
@@ -3550,33 +3417,24 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid = onboard_user(
-            &mut tenant,
-            "mockp",
-            "sub-1",
-            Some("alice@example.com"),
-            "alice",
-        )
-        .await
-        .expect("onboard user");
+        let user = resolve_social(&mut tenant, "mockp", "sub-1", Some("alice@example.com"))
+            .await
+            .expect("onboard user");
 
         let by_email = tenant
             .user_by_email("alice@example.com")
             .await
             .expect("email must resolve to a user");
-        assert_eq!(by_email.name.as_deref().unwrap_or(""), uid);
-        assert!(tenant.user("mockp").await.is_err());
+        assert_eq!(by_email.id, user.id);
+        assert!(
+            user.name.is_none(),
+            "social signup provisions a nameless identity"
+        );
 
-        let again = login_user(
-            &mut tenant,
-            "mockp",
-            "sub-1",
-            Some("alice@example.com"),
-            "alice",
-        )
-        .await
-        .expect("second login with same subject");
-        assert_eq!(again, uid);
+        let again = resolve_social(&mut tenant, "mockp", "sub-1", Some("alice@example.com"))
+            .await
+            .expect("second login with same subject");
+        assert_eq!(again.id, user.id);
     }
 
     // ── regression tests ─────────────────────────────────────────────
@@ -3590,26 +3448,14 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid = onboard_user(
-            &mut tenant,
-            "mockp",
-            "sub-1",
-            Some("alice@example.com"),
-            "alice",
-        )
-        .await
-        .expect("first login");
+        let user = resolve_social(&mut tenant, "mockp", "sub-1", Some("alice@example.com"))
+            .await
+            .expect("first login");
 
-        let again = login_user(
-            &mut tenant,
-            "mockp",
-            "sub-1",
-            Some("other@example.com"),
-            "alice",
-        )
-        .await
-        .expect("repeat login, changed email");
-        assert_eq!(again, uid, "subject binding must win over email");
+        let again = resolve_social(&mut tenant, "mockp", "sub-1", Some("other@example.com"))
+            .await
+            .expect("repeat login, changed email");
+        assert_eq!(again.id, user.id, "subject binding must win over email");
         assert!(
             tenant.user_by_email("other@example.com").await.is_err(),
             "a changed IdP email must not be attached on signin"
@@ -3627,42 +3473,30 @@ mod tests {
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
         // bob owns the email via a different factor.
-        tenant.user_create("bob").await.expect("bob");
+        let bob = tenant.user_create("bob").await.expect("bob");
         tenant
             .email_create("bob", "bob@example.com")
             .await
             .expect("bob email");
 
-        let uid = onboard_user(
-            &mut tenant,
-            "mockp",
-            "sub-9",
-            Some("bob@example.com"),
-            "carol",
-        )
-        .await
-        .expect("social login");
-        assert_ne!(uid, "bob", "must not merge into the email owner's account");
+        let user = resolve_social(&mut tenant, "mockp", "sub-9", Some("bob@example.com"))
+            .await
+            .expect("social login");
+        assert_ne!(user.id, bob.id, "must not merge into the email owner's account");
         assert_eq!(
             tenant
                 .user_by_email("bob@example.com")
                 .await
                 .expect("bob keeps his email")
-                .name.as_deref().unwrap_or(""),
-            "bob"
+                .id,
+            bob.id
         );
 
         // The binding makes the new account stable across logins.
-        let again = login_user(
-            &mut tenant,
-            "mockp",
-            "sub-9",
-            Some("bob@example.com"),
-            "carol",
-        )
-        .await
-        .expect("repeat login");
-        assert_eq!(again, uid);
+        let again = resolve_social(&mut tenant, "mockp", "sub-9", Some("bob@example.com"))
+            .await
+            .expect("repeat login");
+        assert_eq!(again.id, user.id);
     }
 
     /// Logins without a verified email are stable: the subject binding
@@ -3673,13 +3507,13 @@ mod tests {
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid = onboard_user(&mut tenant, "mockp", "sub-2", None, "dave")
+        let user = resolve_social(&mut tenant, "mockp", "sub-2", None)
             .await
             .expect("first onboard without email");
-        let again = login_user(&mut tenant, "mockp", "sub-2", None, "dave")
+        let again = resolve_social(&mut tenant, "mockp", "sub-2", None)
             .await
             .expect("second login without email");
-        assert_eq!(again, uid, "subject binding must prevent throwaway users");
+        assert_eq!(again.id, user.id, "subject binding must prevent throwaway users");
     }
 
     /// Different providers isolating the same subject: the same subject
@@ -3702,140 +3536,94 @@ mod tests {
             .await
             .expect("second provider");
 
-        let uid_a = onboard_user(&mut tenant, "mockp", "sub-1", None, "user-a")
+        let user_a = resolve_social(&mut tenant, "mockp", "sub-1", None)
             .await
             .expect("provider A onboard");
-        let uid_b = onboard_user(&mut tenant, "otherp", "sub-1", None, "user-b")
+        let user_b = resolve_social(&mut tenant, "otherp", "sub-1", None)
             .await
             .expect("provider B onboard");
-        assert_ne!(uid_a, uid_b, "subjects must not collide across providers");
+        assert_ne!(user_a.id, user_b.id, "subjects must not collide across providers");
     }
 
-    // ── regression tests (username-driven: sign-in or sign-up by name) ──
+    // ── regression tests (credential-first: the binding is the identity) ──
 
-    /// Q1: signing in as an *existing* user that holds no credential for the
-    /// provider is refused, never provisioned — an existing account is reached
-    /// only through a credential it already holds (mirrors `totp`/`passkey`
-    /// `verify`). A brand-new username is not refused here: it is signed up.
+    /// Q1 holds structurally: the only route to an account is the credential
+    /// bound to it. An unbound subject provisions a NEW nameless account and
+    /// leaves every existing account untouched — an unrelated named fixture
+    /// (no binding for the subject) is never signed into or taken over.
     #[tokio::test]
-    async fn login_refuses_unbound_subject() {
+    async fn social_signup_never_touches_an_unrelated_existing_account() {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        tenant.user_create("lonely").await.expect("lonely");
+        let lonely = tenant.user_create("lonely").await.expect("lonely");
         let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-x", None, Some("lonely"))
+
+        let user = resolve_or_onboard_social(&mut tenant, &mockp, "sub-x", None)
             .await
             .expect("resolve");
-        assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
-        // Nothing was provisioned: the binding and any new account are absent.
-        assert!(tenant.oauth2_by_subject(&mockp, "sub-x").await.is_err());
-        assert!(tenant.user("sub-x").await.is_err());
+        assert_ne!(user.id, lonely.id);
+        assert!(user.name.is_none(), "the provisioned identity is nameless");
+        // The existing account is untouched: still there, still holds no
+        // binding for the new subject.
+        assert!(tenant.user("lonely").await.is_ok());
+        assert!(
+            tenant.all_oauth2(Some("lonely")).await.expect("list").is_empty(),
+            "the existing account gains no binding"
+        );
     }
 
-    /// Q2: onboarding names the new account after the login-form username
-    /// (no opaque UUID) and a repeat login with the same subject resolves to
-    /// it.
+    /// Onboarding provisions a NAMELESS identity (D1: names are derived,
+    /// never stored) and the binding makes repeat logins resolve to the same
+    /// user.
     #[tokio::test]
-    async fn onboard_creates_named_user() {
+    async fn social_signup_provisions_nameless_user_and_binds() {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
 
-        let uid = onboard_user(&mut tenant, "mockp", "sub-new", None, "newbie")
+        let user = resolve_social(&mut tenant, "mockp", "sub-new", None)
             .await
             .expect("onboard");
-        assert_eq!(
-            uid, "newbie",
-            "onboard names the account after the typed name"
+        assert!(
+            user.name.is_none(),
+            "the account is nameless — names are derived"
         );
         let mockp = provider_id(&mut tenant, "mockp").await;
         let binding = tenant
             .oauth2_by_subject(&mockp, "sub-new")
             .await
             .expect("binding");
-        assert_eq!(
-            tenant
-                .user_by_id(binding.user_id)
-                .await
-                .expect("user")
-                .name
-                .as_deref()
-                .unwrap_or(""),
-            "newbie"
-        );
+        assert_eq!(binding.user_id, user.id);
         // A repeat login with the same subject resolves to the same user.
-        assert_eq!(
-            login_user(&mut tenant, "mockp", "sub-new", None, "newbie")
-                .await
-                .expect("login"),
-            "newbie"
-        );
-    }
-
-    /// Signing in with an *existing* username that holds no credential for the
-    /// provider is refused — onboarding never collides with or takes over an
-    /// existing account (Q1). The existing account is left untouched and no new
-    /// binding is attached.
-    #[tokio::test]
-    async fn signin_refuses_existing_user_without_credential() {
-        let issuer = spawn_mock_issuer().await;
-        let (state, _tmp) = social_test_env(&issuer).await;
-        let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        tenant.user_create("taken").await.expect("taken");
-
-        let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-y", None, Some("taken"))
+        let again = resolve_social(&mut tenant, "mockp", "sub-new", None)
             .await
-            .expect("resolve");
-        assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::NoBinding));
-        assert!(
-            tenant.oauth2_by_subject(&mockp, "sub-y").await.is_err(),
-            "no binding is attached on a refuse"
-        );
+            .expect("login");
+        assert_eq!(again.id, user.id);
     }
 
-    /// Sign-up refuses a subject already bound to another account — a social
-    /// subject is tenant-unique, so a second account cannot bind it
-    /// (`link`/sign-in handle the re-attach, not a second provisioning).
+    /// A subject already bound signs in its OWNER — sign-up never provisions
+    /// a second account for the same `(provider, subject)`; the subject is
+    /// tenant-unique, so there is exactly one route (and one owner).
     #[tokio::test]
-    async fn onboard_refuses_bound_subject() {
+    async fn bound_subject_signs_in_its_owner_no_second_account() {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        let _ = onboard_user(&mut tenant, "mockp", "sub-bound", None, "first")
+        let first = resolve_social(&mut tenant, "mockp", "sub-bound", None)
             .await
             .expect("first onboard");
 
         let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome =
-            resolve_or_onboard_social(&mut tenant, &mockp, "sub-bound", None, Some("second"))
-                .await
-                .expect("resolve");
-        assert_eq!(
-            outcome,
-            ResolveResult::Refuse(SocialRefuse::LinkedElsewhere)
-        );
-        assert!(
-            tenant.user("second").await.is_err(),
-            "no second account created"
-        );
-    }
-
-    /// A nameless dance is refused rather than provisioning an opaque UUID
-    /// (the exact Q2 regression this change fixes).
-    #[tokio::test]
-    async fn onboard_refuses_missing_name() {
-        let issuer = spawn_mock_issuer().await;
-        let (state, _tmp) = social_test_env(&issuer).await;
-        let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-
-        let mockp = provider_id(&mut tenant, "mockp").await;
-        let outcome = resolve_or_onboard_social(&mut tenant, &mockp, "sub-z", None, None)
+        let second = resolve_or_onboard_social(&mut tenant, &mockp, "sub-bound", None)
             .await
             .expect("resolve");
-        assert_eq!(outcome, ResolveResult::Refuse(SocialRefuse::MissingName));
-        assert!(tenant.oauth2_by_subject(&mockp, "sub-z").await.is_err());
+        assert_eq!(second.id, first.id, "the bound owner signs in");
+        let binding = tenant
+            .oauth2_by_subject(&mockp, "sub-bound")
+            .await
+            .expect("binding");
+        assert_eq!(binding.user_id, first.id, "no re-binding, no second owner");
     }
 
     // ── regression tests (explicit identity link) ─────────────────────
@@ -3848,18 +3636,17 @@ mod tests {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        tenant.user_create("alice").await.expect("alice");
+        let alice = tenant.user_create("alice").await.expect("alice");
         let mockp = provider_id(&mut tenant, "mockp").await;
         link_user_from_social(
             &mut tenant,
-            "alice",
+            alice.id,
             &mockp,
             "sub-link",
             Some("alice@example.com"),
         )
         .await
         .expect("link");
-        let alice = tenant.user("alice").await.expect("alice");
         assert_eq!(
             tenant
                 .oauth2_by_subject(&mockp, "sub-link")
@@ -3873,21 +3660,21 @@ mod tests {
                 .user_by_email("alice@example.com")
                 .await
                 .expect("email attached")
-                .name.as_deref().unwrap_or(""),
-            "alice"
+                .id,
+            alice.id
         );
 
         // Idempotent re-link.
-        link_user_from_social(&mut tenant, "alice", &mockp, "sub-link", None)
+        link_user_from_social(&mut tenant, alice.id, &mockp, "sub-link", None)
             .await
             .expect("re-link");
 
         // A social login with the linked subject lands on alice — no
         // duplicate account.
-        let uid = login_user(&mut tenant, "mockp", "sub-link", None, "alice")
+        let user = resolve_social(&mut tenant, "mockp", "sub-link", None)
             .await
             .expect("login");
-        assert_eq!(uid, "alice");
+        assert_eq!(user.id, alice.id);
     }
 
     /// Linking never steals a binding that belongs to another user, and
@@ -3897,8 +3684,8 @@ mod tests {
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env(&issuer).await;
         let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-        tenant.user_create("alice").await.expect("alice");
-        tenant.user_create("bob").await.expect("bob");
+        let alice = tenant.user_create("alice").await.expect("alice");
+        let bob = tenant.user_create("bob").await.expect("bob");
         tenant
             .email_create("bob", "bob@example.com")
             .await
@@ -3906,11 +3693,11 @@ mod tests {
         let mockp = provider_id(&mut tenant, "mockp").await;
 
         // bob's identity cannot be re-linked to alice.
-        link_user_from_social(&mut tenant, "bob", &mockp, "sub-bob", None)
+        link_user_from_social(&mut tenant, bob.id, &mockp, "sub-bob", None)
             .await
             .expect("bob links");
         assert!(
-            link_user_from_social(&mut tenant, "alice", &mockp, "sub-bob", None)
+            link_user_from_social(&mut tenant, alice.id, &mockp, "sub-bob", None)
                 .await
                 .is_err(),
             "a binding owned by another user must be refused"
@@ -3920,7 +3707,7 @@ mod tests {
         // leaves the email with bob.
         link_user_from_social(
             &mut tenant,
-            "alice",
+            alice.id,
             &mockp,
             "sub-a2",
             Some("bob@example.com"),
@@ -3932,10 +3719,18 @@ mod tests {
                 .user_by_email("bob@example.com")
                 .await
                 .expect("email still owned")
-                .name.as_deref().unwrap_or(""),
-            "bob",
+                .id,
+            bob.id,
             "linking must never move email ownership"
         );
+    }
+
+    /// The synthetic user id the session injectors present. The `link`
+    /// handler never resolves it against the DB — it only parks the dance
+    /// target — so a fixed UUID suffices; callback-side tests that need a
+    /// real user create one explicitly.
+    fn inject_alice_id() -> uuid::Uuid {
+        uuid::Uuid::from_u128(0xa11ce000_0000_0000_0000_0000_0000_0001)
     }
 
     #[handler]
@@ -3945,11 +3740,12 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let uid = inject_alice_id().to_string();
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
-                username: "alice".to_string(),
+                user: uid.clone(),
+                username: String::new(),
                 domain: DOMAIN.to_string(),
                 mfa: std::collections::HashSet::new(),
                 roles: std::collections::HashSet::new(),
@@ -3972,11 +3768,12 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let uid = inject_alice_id().to_string();
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
-                username: "alice".to_string(),
+                user: uid,
+                username: String::new(),
                 domain: DOMAIN.to_string(),
                 mfa: std::collections::HashSet::new(),
                 roles: std::collections::HashSet::new(),
@@ -4125,8 +3922,8 @@ mod tests {
             .await
             .expect("cached session");
         assert_eq!(
-            session.link_user.as_deref(),
-            Some("alice"),
+            session.link_user,
+            Some(inject_alice_id()),
             "the dance must carry the session user as link target"
         );
         assert!(session.oidc_client_id.is_none());
@@ -4215,7 +4012,7 @@ mod tests {
             .expect("cookie value")
             .to_string();
         assert_eq!(session.bind.as_deref(), Some(cookie_val.as_str()));
-        assert_eq!(session.link_user.as_deref(), Some("alice"));
+        assert_eq!(session.link_user, Some(inject_alice_id()));
     }
 
     /// Link-dance browser binding, callback side: the callback is refused
@@ -4232,9 +4029,12 @@ mod tests {
         const CB_DOMAIN: &str = "bind-cb.test";
         let issuer = spawn_mock_issuer().await;
         let (state, _tmp) = social_test_env_for(&issuer, CB_DOMAIN).await;
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            tenant.user_create("alice").await.expect("alice").id
+        };
         let mockp = {
             let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
-            tenant.user_create("alice").await.expect("alice");
             provider_id(&mut tenant, "mockp").await
         };
         let service = Service::new(
@@ -4254,8 +4054,7 @@ mod tests {
                 oidc_client_id: None,
                 oidc_state: None,
                 redirect_uri: Some("/admin".to_string()),
-                name: None,
-                link_user: Some("alice".to_string()),
+                link_user: Some(alice_id),
                 bind: Some("b1nd-secret".to_string()),
                 lifetime_min: Some(15),
             };

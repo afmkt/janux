@@ -213,7 +213,7 @@ impl Tenant {
     /// + trim; the ceremony already proved deliverability, so there is no
     /// syntax policing here. Nameless signup passes a freshly-provisioned
     /// identity's id directly, with no name to resolve.
-    async fn email_create_for_user(
+    pub async fn email_create_for_user(
         &mut self,
         user_id: uuid::Uuid,
         email: &str,
@@ -295,6 +295,24 @@ impl Tenant {
                 .id()
                 .eq(email)
                 .and(Email::fields().user_id().eq(user.id)),
+        )
+        .delete()
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// UUID-keyed delete (credential-first): removes the row only when
+    /// `user_id` owns it — the rollback path for a failed social provisioning
+    /// never touches another user's address, and works for nameless accounts.
+    pub async fn email_delete_for_user(&mut self, user_id: uuid::Uuid, email: &str) -> Result<()> {
+        let email = email.trim().to_lowercase(); // G-105
+        Email::filter(
+            Email::fields()
+                .id()
+                .eq(email)
+                .and(Email::fields().user_id().eq(user_id)),
         )
         .delete()
         .exec(&mut self.database)

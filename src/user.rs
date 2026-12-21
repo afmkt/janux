@@ -390,7 +390,6 @@ impl Tenant {
     /// Unlike [`signup_provision`](Self::signup_provision) this takes no login
     /// name — the account is anchored by the credentials attached after
     /// provisioning, never by a stored name.
-    #[allow(dead_code)] // wired into the ceremonies in Step 2b
     pub async fn signup_provision_nameless(&mut self) -> Result<User> {
         let user = toasty::create!(User {
             name: None,
