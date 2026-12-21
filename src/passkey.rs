@@ -63,6 +63,10 @@ impl Passkey {
 
 impl Tenant {
     /// Create a passkey credential record.
+    ///
+    /// Legacy name-based entry: resolve, then attach by id. Credential-first
+    /// callers hold the user already (a fresh nameless signup or a session's
+    /// own user) and call [`passkey_create_for_user`] directly.
     pub async fn passkey_create(
         &mut self,
         user: &str,
@@ -71,9 +75,24 @@ impl Tenant {
         public_key_str: String,
     ) -> Result<Passkey> {
         let user = self.user(user).await?;
+        self.passkey_create_for_user(user.id, domain, credential, public_key_str)
+            .await
+    }
+
+    /// UUID-keyed core (credential-first): attaches the credential to the
+    /// user with the given id. The `cred_id` PK is the duplicate guard —
+    /// with stored names gone, a re-registered credential fails here instead
+    /// of on a name-uniqueness constraint.
+    pub async fn passkey_create_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        credential: Vec<u8>,
+        public_key_str: String,
+    ) -> Result<Passkey> {
         toasty::create!(Passkey {
             id: Passkey::cred_id(&credential)?,
-            user_id: user.id,
+            user_id,
             domain_id: domain.to_string(),
             active: true,
             credential,
@@ -371,7 +390,7 @@ async fn render_passkey_auth_success(
     tenant: &mut Tenant,
     issuer: &str,
     domain: &str,
-    username: &str,
+    user_id: uuid::Uuid,
     previous_fa: &HashSet<String>,
     cookie_name: Option<String>,
     // G-90: session lifetime in minutes, already clamped by the caller.
@@ -382,8 +401,10 @@ async fn render_passkey_auth_success(
     // prior factors forward instead of collapsing to passkey-only.
     let mut fa = previous_fa.clone();
     fa.insert(AuthType::PassKey.as_str().to_string());
+    // Credential-first (D3): the ceremony resolved the user already — mint
+    // by id, never re-resolve from a name.
     if let Ok(jwt) = tenant
-        .authenticate_jwt(&fa, issuer, domain, username, lifetime_min)
+        .authenticate_jwt_by_id(&fa, issuer, domain, user_id, lifetime_min)
         .await
     {
         if let Some(cookie_name) = cookie_name {
@@ -490,14 +511,14 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             // WebAuthn matches it against the browser's collected origin.
             let origin = crate::utils::get_issuer(req, state).unwrap_or_default();
 
-            // Collect the stored credentials and whether the user exists,
+            // Collect the stored credentials and the target user's id,
             // and release the tenant borrow before touching the depot again
             // (session validation below).
-            let (user_exists, active_creds, all_creds) =
+            let (user_id, active_creds, all_creds) =
                 match state.storage.tenant_by_domain(&domain) {
                     Some(mut tenant) => {
-                        let user_exists = tenant.user(&passkey_req.0).await.is_ok();
-                        let active_creds: Vec<pk::Passkey> = if user_exists {
+                        let user_id = tenant.user(&passkey_req.0).await.ok().map(|u| u.id);
+                        let active_creds: Vec<pk::Passkey> = if user_id.is_some() {
                             tenant
                                 .active_passkey(Some(&passkey_req.0), Some(&domain))
                                 .await
@@ -510,7 +531,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         };
                         // Deactivated credentials still live in authenticators,
                         // so a registration must exclude every stored one.
-                        let all_creds: Vec<pk::Passkey> = if user_exists {
+                        let all_creds: Vec<pk::Passkey> = if user_id.is_some() {
                             tenant
                                 .passkey(Some(&passkey_req.0), Some(&domain))
                                 .await
@@ -521,27 +542,30 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         } else {
                             Vec::new()
                         };
-                        (user_exists, active_creds, all_creds)
+                        (user_id, active_creds, all_creds)
                     }
-                    None => (false, Vec::new(), Vec::new()),
+                    None => (None, Vec::new(), Vec::new()),
                 };
 
             if !active_creds.is_empty() {
                 return login(&domain, &origin, &passkey_req.0, &active_creds, res).await;
             }
-            if !user_exists {
+            if user_id.is_none() {
                 // No such user — a sign-up. A brand-new user has no stored
                 // credentials (empty exclude set) and nothing to gate a
-                // session on; the create-or-refuse happens at `verify` under
-                // the tenant write guard.
+                // session on; the NAMELESS provisioning happens at `verify`
+                // under the tenant write guard, anchored by the credential
+                // itself (the `cred_id` PK is the duplicate guard).
                 return register(&domain, &origin, &passkey_req, &[], res).await;
             }
             // Existing user with no active passkey — a registration that
             // attaches a credential. It requires a valid session for exactly
-            // this user, validated without the policy engine so MFA step-up
-            // is not circular.
+            // this user — compared BY ID (credential-first: the session's
+            // UUID is the identity, never a name) — validated without the
+            // policy engine so MFA step-up is not circular.
+            let uid = user_id.expect("user_id.is_none() returned above");
             match crate::utils::validate_session(req, depot).await {
-                Some(session) if session.jwt_data.username == passkey_req.0 => {
+                Some(session) if session.jwt_data.user == uid.to_string() => {
                     // G-132 sudo mode: registering a passkey attaches a
                     // login credential — require a freshly AUTHENTICATED
                     // session, not a merely rotated one.
@@ -616,35 +640,53 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             serde_json::from_value::<pk::RegisterPublicKeyCredential>(rqst.credential_json.clone())
         {
             // A registration completed inside a session attaches a credential
-            // to that session's own user. With no session it is a sign-up: the
-            // user must not already exist (create-or-refuse below). Either way
-            // the flow token is bound to `rqst.username` (enforced in
-            // `finish_passkey_registration`), so a ceremony started for one
-            // identity can never be cashed in under another.
-            let session_username = session.as_ref().map(|s| s.jwt_data.username.as_str());
-            if let Some(su) = session_username
-                && su != rqst.username.as_str()
-            {
-                res.status_code(StatusCode::UNAUTHORIZED);
-                res.render(Json(ApiProblem::unauthorized()));
-                return;
+            // to that session's OWN user (resolved and compared BY ID —
+            // credential-first). With no session it is a sign-up: a NAMELESS
+            // identity is provisioned and the credential itself anchors it
+            // (the `cred_id` PK is the duplicate guard — no name is claimed).
+            // Either way the flow token is bound to `rqst.username` (enforced
+            // in `finish_passkey_registration`), so a ceremony started for
+            // one identity can never be cashed in under another.
+            let session_uid = session.as_ref().map(|s| s.jwt_data.user.clone());
+            if let Some(su) = session_uid.as_deref() {
+                // The requested name must resolve to the session's own user —
+                // a session may never attach a credential to another account.
+                let session_user = match uuid::Uuid::parse_str(su) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        res.status_code(StatusCode::UNAUTHORIZED);
+                        res.render(Json(ApiProblem::unauthorized()));
+                        return;
+                    }
+                };
+                match tenant.user(&rqst.username).await {
+                    Ok(u) if u.id == session_user => {}
+                    _ => {
+                        res.status_code(StatusCode::UNAUTHORIZED);
+                        res.render(Json(ApiProblem::unauthorized()));
+                        return;
+                    }
+                }
             }
             match finish_passkey_registration(&domain, &issuer, rqst.token, &rqst.username, &x)
                 .await
             {
                 Ok(passkey) => {
-                    // Sign-up: provision the new user first. The unique `name`
-                    // constraint makes this all-or-nothing even under a race —
-                    // a username taken between `request` and here is a 409.
-                    if session_username.is_none()
-                        && tenant.signup_provision(&rqst.username).await.is_err()
-                    {
-                        res.status_code(StatusCode::CONFLICT);
-                        res.render(Json(ApiProblem::conflict(
-                            "User already exists; sign in to register a passkey",
-                        )));
-                        return;
-                    }
+                    // The account the credential attaches to: the session's
+                    // own user (validated above), or — sign-up — a freshly
+                    // provisioned NAMELESS identity.
+                    let attach_uid = match session_uid.as_deref() {
+                        Some(su) => uuid::Uuid::parse_str(su).expect("validated above"),
+                        None => match tenant.signup_provision_nameless().await {
+                            Ok(u) => u.id,
+                            Err(_) => {
+                                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                                let err = ApiProblem::server_error("Failed to provision account");
+                                res.render(Json(err));
+                                return;
+                            }
+                        },
+                    };
                     let credential_bytes = match serde_json::to_vec(&passkey) {
                         Ok(b) => b,
                         Err(_e) => {
@@ -664,7 +706,12 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         }
                     };
                     if tenant
-                        .passkey_create(&rqst.username, &domain, credential_bytes, public_key_str)
+                        .passkey_create_for_user(
+                            attach_uid,
+                            &domain,
+                            credential_bytes,
+                            public_key_str,
+                        )
                         .await
                         .is_err()
                     {
@@ -685,7 +732,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         &mut tenant,
                         &issuer,
                         &domain,
-                        &rqst.username,
+                        attach_uid,
                         &previous_fa,
                         rqst.cookie.clone(),
                         crate::utils::clamped_token_lifetime_minutes(rqst.lifetime, 15),
@@ -732,10 +779,18 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     }
                     // A login completed while already holding a session
                     // for the same user accumulates factors; an unrelated
-                    // or absent session contributes none.
+                    // or absent session contributes none. The name only
+                    // selected the challenge — issuance resolves the
+                    // credential's owner and mints BY ID (credential-first).
+                    let Ok(user) = tenant.user(&rqst.username).await else {
+                        res.status_code(StatusCode::UNAUTHORIZED);
+                        res.render(Json(ApiProblem::unauthorized()));
+                        return;
+                    };
+                    let uid = user.id.to_string();
                     let previous_fa = session
                         .as_ref()
-                        .filter(|s| s.jwt_data.username == rqst.username)
+                        .filter(|s| s.jwt_data.user == uid)
                         .map(|s| s.jwt_data.mfa.clone())
                         .unwrap_or_default();
                     render_passkey_auth_success(
@@ -743,7 +798,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         &mut tenant,
                         &issuer,
                         &domain,
-                        &rqst.username,
+                        user.id,
                         &previous_fa,
                         rqst.cookie.clone(),
                         crate::utils::clamped_token_lifetime_minutes(rqst.lifetime, 15),
@@ -982,23 +1037,28 @@ mod tests {
     /// A real session for `alice` whose AUTHENTICATION is older than the
     /// sudo window (G-132): minted directly with an aged `auth_time` — the
     /// shape a stolen-and-rotated chain presents (`refresh_jwt` preserves
-    /// the original `auth_time`).
+    /// the original `auth_time`). The subject is the user's UUID
+    /// (credential-first): the passkey gates compare BY ID, so a stale
+    /// session must carry the real id to be recognized as alice's at all.
     async fn stale_alice_token(state: &crate::server::ServerState) -> String {
-        let tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
         let key = tenant.current_key(DOMAIN).expect("key");
         let old = (jiff::Timestamp::now().as_second() - crate::verify::SUDO_WINDOW_SEC as i64 - 60)
             .max(0) as usize;
+        let uid = alice.id.to_string();
+        let data = crate::db::JwtData {
+            user: uid.clone(),
+            username: "alice".to_string(),
+            domain: DOMAIN.to_string(),
+            mfa: HashSet::new(),
+            roles: HashSet::new(),
+            typ: None,
+        };
         crate::jwt::jwt_authenticate(
             TEST_ISSUER,
-            "alice",
-            &crate::db::JwtData {
-                user: "alice".to_string(),
-                username: "alice".to_string(),
-                domain: DOMAIN.to_string(),
-                mfa: HashSet::new(),
-                roles: HashSet::new(),
-                typ: None,
-            },
+            &uid,
+            &data,
             &key,
             15,
             crate::jwt::JwtOidcParams {
@@ -1243,6 +1303,59 @@ mod tests {
         let (status, body) = post_request(&service, &serde_json::json!("newbie"), None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body["publicKey"].is_object());
+    }
+
+    /// Sign-up provisions a NAMELESS identity anchored by the credential
+    /// (D1): the requested name is never stored, the session is minted BY
+    /// ID, and the `cred_id` PK — not a name-uniqueness constraint — is the
+    /// duplicate guard. Completes the whole ceremony over HTTP with a soft
+    /// authenticator: request → verify → session.
+    #[tokio::test]
+    async fn passkey_signup_provisions_nameless_user() {
+        let (state, _tmp) = passkey_test_env().await;
+        let service = passkey_service(state.clone());
+        let auth = SoftAuthenticator::new();
+
+        // An unknown name gets the sign-up challenge with no session.
+        let (status, body) = post_request(&service, &serde_json::json!("newbie"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = body["token"].as_str().expect("flow token").to_string();
+        let challenge = URL_SAFE_NO_PAD
+            .decode(
+                body["publicKey"]["publicKey"]["challenge"]
+                    .as_str()
+                    .expect("challenge"),
+            )
+            .expect("challenge bytes");
+
+        // The real registration ceremony completes: the account is
+        // provisioned and the credential attached, all-or-nothing.
+        let (status, body) = post_verify(
+            &service,
+            &serde_json::json!({
+                "username": "newbie",
+                "credential": auth.registration_credential(&challenge),
+                "token": uuid::Uuid::parse_str(&token).expect("uuid"),
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "sign-up must complete");
+        let jwt = body["data"].as_str().expect("session jwt");
+        let payload = jwt.split('.').nth(1).expect("jwt payload segment");
+        let claims: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("payload b64"))
+                .expect("claims json");
+        let sub = uuid::Uuid::parse_str(claims["sub"].as_str().expect("sub")).expect("sub uuid");
+
+        // The account exists, is NAMELESS, and holds exactly the credential.
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let user = tenant.user_by_id(sub).await.expect("user");
+        assert!(user.name.is_none(), "the signup account is nameless");
+        let creds = tenant.passkeys_for_user_id(sub).await.expect("passkeys");
+        assert_eq!(creds.len(), 1);
+        // The transitional username claim is empty for a nameless account.
+        assert_eq!(claims["username"].as_str(), Some(""));
     }
 
     // ── regression: registration is session-gated ──────────────────────
@@ -1597,13 +1710,19 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
 
-        // The minted session must belong to alice (claims are flattened
-        // into the JWT payload).
+        // The minted session must belong to alice: `sub` is her UUID
+        // (credential-first issuance by id) and the transitional
+        // `username` claim carries the legacy stored name.
         let jwt = body["data"].as_str().expect("session jwt");
         let payload = jwt.split('.').nth(1).expect("jwt payload segment");
         let claims: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("payload b64"))
                 .expect("claims json");
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user("alice").await.expect("alice").id
+        };
+        assert_eq!(claims["sub"].as_str(), Some(alice_id.to_string().as_str()));
         assert_eq!(claims["username"].as_str(), Some("alice"));
     }
 
