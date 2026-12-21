@@ -475,31 +475,48 @@ impl Tenant {
     /// Actor-level audit of who flipped whom now exists at the HTTP layer
     /// (G-89: `target=user:<name>`, `detail=active=<bool>`, `actor=<who>`).
     pub async fn user_activate(&mut self, caller: &crate::role::Caller, name: &str) -> Result<()> {
+        // Legacy name-based entry: resolve, then act by id.
         let user = self.user(name).await?;
-        self.require_above_user(caller, user.id).await?;
-        User::update_by_id(user.id)
+        self.user_activate_by_id(caller, user.id).await
+    }
+
+    /// UUID-keyed core (credential-first): activates by id with the same
+    /// H3 gate — works for nameless accounts (SCIM-provisioned identities).
+    pub async fn user_activate_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        self.require_above_user(caller, user_id).await?;
+        User::update_by_id(user_id)
             .active(true)
             .exec(&mut self.database)
             .await
             .map(|_| ())
             .map_err(Into::into)
     }
+
     /// gate: same as `user_activate`.
     pub async fn user_deactivate(
         &mut self,
         caller: &crate::role::Caller,
         name: &str,
     ) -> Result<()> {
+        // Legacy name-based entry: resolve, then act by id.
         let user = self.user(name).await?;
-        self.require_above_user(caller, user.id).await?;
-        // API-key cascade: an API key never refreshes, so unlike sessions it
-        // would not drain at `active = false` — poison the live keys BEFORE
-        // the flip (a poisoning failure aborts the deactivation rather than
-        // leaving a deactivated account with working bearer credentials).
-        // Reactivation does NOT resurrect them: the blacklist is permanent;
-        // the owner mints fresh keys.
-        self.retire_user_api_keys(user.id).await?;
-        User::update_by_id(user.id)
+        self.user_deactivate_by_id(caller, user.id).await
+    }
+
+    /// UUID-keyed core (credential-first): deactivates by id. The API-key
+    /// cascade is unchanged (a key must never outlive its owner).
+    pub async fn user_deactivate_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        self.require_above_user(caller, user_id).await?;
+        self.retire_user_api_keys(user_id).await?;
+        User::update_by_id(user_id)
             .active(false)
             .exec(&mut self.database)
             .await
@@ -542,6 +559,11 @@ impl Tenant {
     /// Rename a user (SCIM `userName` update). gate: the caller must
     /// outrank the target. The surrogate `id` and every FK are untouched,
     /// so tokens, grants and credentials survive the rename.
+    ///
+    /// Transitional: SCIM `userName` is now a DERIVED view (D5) — the
+    /// rename path has no production caller left; retained (and still
+    /// exercised by tests) until the name column is dropped in Phase 7.
+    #[allow(dead_code)]
     pub async fn user_rename(
         &mut self,
         caller: &crate::role::Caller,
@@ -810,7 +832,6 @@ impl Tenant {
     /// email/mobile/UUID charsets are disjoint, the derived label is
     /// collision-free without any uniqueness index. A query failure degrades
     /// gracefully to the UUID rather than failing the surface.
-    #[allow(dead_code)] // wired into display surfaces in a later phase
     pub async fn get_username(&mut self, user: &User) -> String {
         let mut emails = self.user_email(user.id).await.unwrap_or_default();
         emails.sort_by_key(|e| e.created_at);

@@ -81,7 +81,11 @@ def test_user_crud_lifecycle(scim, janux_env):
     uid = user["id"]
     assert user["userName"] == name
     assert user["externalId"] == "ext-crud"
-    assert user["emails"][0]["value"] == email_a
+    # D6: the email-shaped userName is attached as a verified anchor
+    # credential, so it appears in `emails` alongside the listed address.
+    email_values = {e["value"] for e in user.get("emails", [])}
+    assert email_a in email_values, "the listed address must be present"
+    assert name in email_values, "the userName anchor is attached (D6)"
     assert user["meta"]["resourceType"] == "User"
     assert user["meta"]["location"].endswith(f"/scim/v2/Users/{uid}")
 
@@ -115,7 +119,7 @@ def test_user_crud_lifecycle(scim, janux_env):
     )
     assert r.status_code == 200, r.text
     emails = {e["value"] for e in scim.get(f"Users/{uid}").json().get("emails", [])}
-    assert emails == {email_a, email_b}, "add must append, not replace"
+    assert {email_a, email_b} <= emails, "add must append, not replace"
 
     # G-146: PATCH remove with a value filter drops just that value.
     r = scim.patch(
@@ -127,7 +131,7 @@ def test_user_crud_lifecycle(scim, janux_env):
     )
     assert r.status_code == 200, r.text
     emails = {e["value"] for e in scim.get(f"Users/{uid}").json().get("emails", [])}
-    assert emails == {email_a}
+    assert email_a in emails and email_b not in emails, "remove drops just the filtered value"
 
     # PUT replaces the resource.
     r = scim.put(

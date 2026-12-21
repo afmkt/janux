@@ -5,8 +5,9 @@
 //! the `client_credentials` grant. The token carries the builtin `scim`
 //! role only when the `scim` scope was requested (or defaults from the
 //! registration) AND an admin registered that scope for the client. The
-//! surrogate `User.id` is the SCIM resource id; `User.name` is
-//! `userName`; `User.external_id` persists the IdP join key.
+//! surrogate `User.id` is the SCIM resource id; `userName` is a DERIVED
+//! view (D5: email → mobile → UUID — no stored column); `User.external_id`
+//! persists the IdP join key.
 
 use crate::db::Tenant;
 use crate::role::Caller;
@@ -193,7 +194,10 @@ async fn to_scim_user(tenant: &mut Tenant, user: &User) -> ScimUser {
     ScimUser {
         schemas: vec![USER_SCHEMA.to_string()],
         id: user.id.to_string(),
-        user_name: user.name.clone().unwrap_or_default(),
+        // D5: `userName` is a DERIVED view (email → mobile → UUID) — the
+        // RFC-required wire attribute is satisfied by the derivation, with
+        // no stored column behind it. `externalId` remains the join key.
+        user_name: tenant.get_username(user).await,
         active: user.active,
         external_id: user.external_id.clone(),
         emails,
@@ -206,8 +210,10 @@ async fn to_scim_user(tenant: &mut Tenant, user: &User) -> ScimUser {
     }
 }
 
-/// Resolve the `{id}` path segment: surrogate key first, login name as a
-/// fallback (IdPs send the id they received; humans may send a userName).
+/// Resolve the `{id}` path segment: surrogate key first, then the
+/// credential chain as a fallback — IdPs send the id they received; a
+/// human (or an IdP whose `userName` is an address) may send any
+/// credential the account holds.
 async fn resolve_path_user(tenant: &mut Tenant, id: &str) -> Option<User> {
     if let Ok(uuid) = uuid::Uuid::try_parse(id)
         && let Ok(user) = tenant.user_by_id(uuid).await
@@ -287,7 +293,7 @@ pub async fn schemas(res: &mut Response) {
                 "id": USER_SCHEMA,
                 "name": "User",
                 "attributes": [
-                    { "name": "userName", "type": "string", "mutability": "readWrite", "required": true, "uniqueness": "server" },
+                    { "name": "userName", "type": "string", "mutability": "readOnly", "required": true, "uniqueness": "server" },
                     { "name": "active", "type": "boolean", "mutability": "readWrite", "required": false },
                     { "name": "externalId", "type": "string", "mutability": "readWrite", "required": false, "uniqueness": "server" },
                     { "name": "emails", "type": "complex", "multiValued": true, "mutability": "readWrite", "required": false }
@@ -347,16 +353,14 @@ fn parse_user_name_filter(filter: &str) -> Result<Option<String>, ()> {
     }
 }
 
-/// RFC 7644 §7.8: `userName` matching is case-insensitive:
-/// canonicalization now lives at the store
-/// choke points (`Tenant::user_create`/`user_rename` fold, G-145) and
-/// `Tenant::user` folds its query, so ONE lookup resolves regardless
-/// of case for BOTH admin-created and IdP-synced users. The earlier
-/// residual — admin-created mixed-case names reachable only by their
-/// exact spelling, tracked for a cross-surface `name_lower` index —
-/// is now CLOSED: one canonical spelling serves every surface.
+/// RFC 7644 §7.8: `userName` matching is case-insensitive — and now also
+/// CREDENTIAL-permissive (D5): the value resolves through the chain
+/// (email → mobile → UUID), so ANY credential the account holds matches,
+/// where the old single-stored-name lookup matched only one. Email
+/// lookup folds case (G-105); mobile is digits; UUID is canonical — the
+/// three charsets are disjoint, so one indexed lookup resolves.
 async fn resolve_user_ci(tenant: &mut Tenant, name: &str) -> Option<User> {
-    tenant.user(name).await.ok()
+    tenant.resolve(name).await.ok()
 }
 
 #[handler]
@@ -448,27 +452,21 @@ pub async fn get_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 }
 
 /// Apply the shared create/update attribute set. Returns the (possibly
-/// renamed) user; email attaches are best-effort — an email already claimed
-/// by another account is skipped, matching the social-provisioning rule.
+/// re-fetched) user; email attaches are best-effort — an email already
+/// claimed by another account is skipped, matching the social-provisioning
+/// rule. `userName` is a derived view (D5): replaces are no-ops.
 async fn apply_attrs(
     tenant: &mut Tenant,
     caller: &Caller,
     mut user: User,
     body: &ScimUserRequest,
 ) -> anyhow::Result<User> {
-    if let Some(new_name) = &body.user_name
-        && !new_name.is_empty()
-    {
-        // G-145: userName is case-insensitive and `Tenant::user_rename`
-        // folds to the canonical form, so a PUT/PATCH cannot
-        // reintroduce a case-split identity; this fold is at the boundary.
-        let folded = new_name.to_lowercase();
-        if folded != user.name.clone().unwrap_or_default() {
-            user = tenant
-                .user_rename(caller, user.name.as_deref().unwrap_or(""), &folded)
-                .await?;
-        }
-    }
+    // D5: `userName` is a DERIVED view (email → mobile → UUID), never a
+    // stored attribute — a PUT/PATCH replace is accepted as a NO-OP so IdP
+    // syncs stay green; the emitted value tracks the credential chain. The
+    // schema declares it readOnly for the same reason. (The old rename path
+    // stored a name and split the wire from the store; there is no column
+    // to rename any more.)
 
     if let Some(external_id) = &body.external_id {
         let value = if external_id.is_empty() {
@@ -486,29 +484,29 @@ async fn apply_attrs(
         }
     }
     match body.active {
+        // Id-keyed (credential-first): SCIM-provisioned accounts are
+        // nameless, so the name-based entries cannot address them.
         Some(true) if !user.active => {
-            tenant
-                .user_activate(caller, user.name.as_deref().unwrap_or(""))
-                .await?;
+            tenant.user_activate_by_id(caller, user.id).await?;
             user.active = true;
         }
         Some(false) if user.active => {
-            tenant
-                .user_deactivate(caller, user.name.as_deref().unwrap_or(""))
-                .await?;
+            tenant.user_deactivate_by_id(caller, user.id).await?;
             user.active = false;
         }
         _ => {}
     }
     for email in &body.emails {
         if !email.value.is_empty() {
-            // Deliberately `email_create` (unverified): SCIM-provisioned
-            // addresses are admin-asserted, never proven by a ceremony here,
-            // so `/userinfo` must report `email_verified: false` for them
-            // (M3). Ownership converges to verified on the user's next
-            // magic-link signin or email-add ceremony.
+            // Deliberately `email_create_for_user(..., false)` (unverified):
+            // SCIM-provisioned addresses are admin-asserted, never proven by
+            // a ceremony here, so `/userinfo` must report `email_verified:
+            // false` for them (M3). Ownership converges to verified on the
+            // user's next magic-link signin or email-add ceremony. UUID-keyed:
+            // works for nameless accounts, and a re-attach of an address the
+            // user already owns never downgrades a verified row.
             tenant
-                .email_create(user.name.as_deref().unwrap_or(""), &email.value)
+                .email_create_for_user(user.id, &email.value, false)
                 .await
                 .ok();
         }
@@ -530,16 +528,7 @@ pub async fn create_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         );
         return;
     };
-    let Some(name) = body
-        .user_name
-        .as_deref()
-        .filter(|n| !n.is_empty())
-        // G-145: RFC 7644 §7.8 treats userName as case-insensitive.
-        // The store is now authoritative — `Tenant::user_create` folds
-        // every surface to the canonical lowercase form — so this SCIM
-        // boundary fold is a defensive duplicate, not the mechanism.
-        .map(|n| n.to_lowercase())
-    else {
+    let Some(name) = body.user_name.as_deref().filter(|n| !n.is_empty()) else {
         scim_error(
             res,
             StatusCode::BAD_REQUEST,
@@ -558,19 +547,49 @@ pub async fn create_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         return;
     };
 
-    let user = match tenant.user_create(&name).await {
+    // D6: `userName` is REQUIRED on the wire but never stored — the account
+    // is provisioned NAMELESS, and an email-shaped userName attaches a
+    // VERIFIED email credential (the SCIM machine token is admin-trusted, so
+    // a provisioned user can immediately magic-link into their UPN). A
+    // non-email-shaped userName yields a UUID-only account until a real
+    // credential attaches. The credential PK — not a name-uniqueness
+    // constraint — is the duplicate guard.
+    let new_user = match tenant.signup_provision_nameless().await {
         Ok(u) => u,
         Err(e) => {
             render_tenant_error(res, &e);
             return;
         }
     };
-    let user = match apply_attrs(&mut tenant, &caller, user, &body).await {
+    // Captured BEFORE the move into `apply_attrs`: the rollback paths below
+    // need the fresh identity's id even when the attribute pass fails.
+    let new_uid = new_user.id;
+    if name.contains('@')
+        && let Err(e) = tenant.email_create_for_user(new_uid, &name, true).await
+    {
+        // The address belongs to another account: roll the fresh identity
+        // back and surface the uniqueness conflict.
+        tenant
+            .user_delete_by_id(&Caller::Bootstrap, new_uid)
+            .await
+            .ok();
+        scim_error(
+            res,
+            StatusCode::CONFLICT,
+            Some("uniqueness"),
+            &format!("userName is already in use: {e}"),
+        );
+        return;
+    }
+    let user = match apply_attrs(&mut tenant, &caller, new_user, &body).await {
         Ok(u) => u,
         Err(e) => {
             // Roll back the just-created account so a conflicting attribute
-            // (e.g. a taken externalId) does not burn the username.
-            tenant.user_delete(&Caller::Bootstrap, &name).await.ok();
+            // (e.g. a taken externalId) does not burn the credential.
+            tenant
+                .user_delete_by_id(&Caller::Bootstrap, new_uid)
+                .await
+                .ok();
             render_tenant_error(res, &e);
             return;
         }
@@ -619,7 +638,7 @@ pub async fn put_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     let current = tenant.user_email(user.id).await.unwrap_or_default();
     for email in current {
         if !keep.contains(email.id.as_str()) {
-            tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
+            tenant.email_delete_for_user(user.id, &email.id).await.ok();
         }
     }
 
@@ -805,7 +824,7 @@ pub async fn patch_user(req: &mut Request, depot: &mut Depot, res: &mut Response
                             let current = tenant.user_email(user.id).await.unwrap_or_default();
                             for email in current {
                                 if !keep.contains(email.id.as_str()) {
-                                    tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
+                                    tenant.email_delete_for_user(user.id, &email.id).await.ok();
                                 }
                             }
                             single.emails = parsed;
@@ -816,14 +835,14 @@ pub async fn patch_user(req: &mut Request, depot: &mut Depot, res: &mut Response
                             let current = tenant.user_email(user.id).await.unwrap_or_default();
                             if parsed.is_empty() {
                                 for email in current {
-                                    tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
+                                    tenant.email_delete_for_user(user.id, &email.id).await.ok();
                                 }
                             } else {
                                 let drop: std::collections::HashSet<&str> =
                                     parsed.iter().map(|e| e.value.as_str()).collect();
                                 for email in current {
                                     if drop.contains(email.id.as_str()) {
-                                        tenant.email_delete(user.name.as_deref().unwrap_or(""), &email.id).await.ok();
+                                        tenant.email_delete_for_user(user.id, &email.id).await.ok();
                                     }
                                 }
                             }
@@ -873,7 +892,8 @@ pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
         scim_error(res, StatusCode::NOT_FOUND, None, "Resource not found");
         return;
     };
-    match tenant.user_delete(&caller, user.name.as_deref().unwrap_or("")).await {
+    // Id-keyed (credential-first): SCIM-provisioned accounts are nameless.
+    match tenant.user_delete_by_id(&caller, user.id).await {
         Ok(()) => {
             res.status_code(StatusCode::NO_CONTENT);
         }
@@ -1099,12 +1119,12 @@ mod tests {
         serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap()
     }
 
-    /// G-145: `userName` is case-insensitive end-to-end (RFC 7644 §5,
-    /// §7.8). Canonicalization lives at the store choke point, not at the
-    /// boundary; create folds to lowercase and the filter parser matches the
-    /// folded store — so `eq "Admin"` resolves the `admin` user
-    /// (historic bug: the old parser lowercased the filter VALUE and matched
-    /// case-sensitively, which never found anything).
+    /// G-145 + D5/D6: `userName` is case-insensitive end-to-end (RFC 7644
+    /// §5, §7.8). The email-shaped userName attaches as the folded anchor
+    /// credential (G-105 case-fold), the emitted label is the derivation, and
+    /// the filter resolves through the chain — so `eq "Admin"` finds the
+    /// `admin` user in any case (historic bug: the old parser lowercased the
+    /// filter VALUE and matched case-sensitively, which never found anything).
     #[tokio::test]
     async fn scim_user_name_is_case_insensitive() {
         let (state, _tmp) = scim_test_env().await;
@@ -1128,7 +1148,7 @@ mod tests {
         let created = scim_json(&mut res).await;
         assert_eq!(
             created["userName"], "mixedcase@example.com",
-            "create canonicalizes the stored userName via user_create"
+            "create attaches the folded userName as the verified anchor (D6) — the derived label is the folded form"
         );
 
         for queried in [
@@ -1398,6 +1418,12 @@ mod tests {
         assert_eq!(res.status_code, Some(StatusCode::UNAUTHORIZED));
     }
 
+    /// End-to-end lifecycle against the DERIVED identity (D5/D6): the wire
+    /// `userName` is required and emitted as a derived view — an email-shaped
+    /// userName attaches a VERIFIED anchor credential (the label the oldest-
+    /// credential derivation picks), the credential PK (not a name constraint)
+    /// is the duplicate guard, filters resolve through the chain in any case,
+    /// and a userName replace is a no-op.
     #[tokio::test]
     async fn scim_user_lifecycle_end_to_end() {
         let (state, _tmp) = scim_test_env().await;
@@ -1406,7 +1432,8 @@ mod tests {
         let token = machine_token(&service).await;
         let bearer = Some(token.as_str());
 
-        // Create.
+        // Create: an email-shaped userName attaches a VERIFIED anchor
+        // credential (D6); the body's extra address stays unverified (M3).
         let mut res = service
             .handle(build(
                 salvo::http::Method::POST,
@@ -1414,10 +1441,10 @@ mod tests {
                 bearer,
                 Some(serde_json::json!({
                     "schemas": [USER_SCHEMA],
-                    "userName": "jdoe",
+                    "userName": "jdoe@example.com",
                     "active": true,
                     "externalId": "ext-1",
-                    "emails": [{"value": "jdoe@example.com", "primary": true}]
+                    "emails": [{"value": "jdoe-work@example.com", "primary": true}]
                 })),
             ))
             .await;
@@ -1425,30 +1452,60 @@ mod tests {
         let created = scim_json(&mut res).await;
         let id = created["id"].as_str().expect("id").to_string();
         assert!(uuid::Uuid::try_parse(&id).is_ok(), "SCIM id is the uuid");
-        assert_eq!(created["userName"], "jdoe");
+        // D5: the emitted userName is the DERIVED label — the anchor (the
+        // oldest credential) equals the requested userName.
+        assert_eq!(created["userName"], "jdoe@example.com");
         assert_eq!(created["externalId"], "ext-1");
-        assert_eq!(created["emails"][0]["value"], "jdoe@example.com");
+        let emitted: Vec<&str> = created["emails"]
+            .as_array()
+            .expect("emails")
+            .iter()
+            .filter_map(|e| e["value"].as_str())
+            .collect();
+        assert!(
+            emitted.contains(&"jdoe@example.com")
+                && emitted.contains(&"jdoe-work@example.com"),
+            "both the anchor and the listed address are present: {emitted:?}"
+        );
 
-        // M3: a SCIM-provisioned email is admin-asserted, never proven by a
-        // ceremony — the row must stay unverified so `/userinfo` reports
-        // `email_verified: false` until the user completes one.
+        // Provenance (D6 + M3): the anchor is VERIFIED — the admin-trusted
+        // machine token vouches for it — while the list-supplied address is
+        // admin-asserted and stays unverified until a ceremony converges it.
+        // The account itself is NAMELESS: userName lives only in the derivation.
         {
             let mut tenant = probe.storage.tenant_by_domain(DOMAIN).expect("tenant");
-            let emails = tenant.all_emails(Some("jdoe")).await.expect("emails");
-            assert_eq!(emails.len(), 1);
+            let user = tenant
+                .user_by_id(uuid::Uuid::parse_str(&id).expect("id uuid"))
+                .await
+                .expect("user");
+            assert!(user.name.is_none(), "the account is nameless");
+            let emails = tenant.all_emails_for_user(user.id).await.expect("emails");
+            let anchor = emails
+                .iter()
+                .find(|e| e.id == "jdoe@example.com")
+                .expect("anchor email");
             assert!(
-                !emails[0].verified,
-                "SCIM-provisioned emails must not assert verification"
+                anchor.verified,
+                "the D6 anchor is proven by the admin-trusted machine token"
+            );
+            let work = emails
+                .iter()
+                .find(|e| e.id == "jdoe-work@example.com")
+                .expect("listed email");
+            assert!(
+                !work.verified,
+                "SCIM-listed emails must not assert verification"
             );
         }
 
-        // Duplicate userName -> 409 uniqueness.
+        // Duplicate userName -> 409 uniqueness: the credential PK is the
+        // duplicate guard, and the fresh identity is rolled back with it.
         let mut res = service
             .handle(build(
                 salvo::http::Method::POST,
                 "http://localhost/scim/v2/Users",
                 bearer,
-                Some(serde_json::json!({ "userName": "jdoe" })),
+                Some(serde_json::json!({ "userName": "jdoe@example.com" })),
             ))
             .await;
         assert_eq!(res.status_code, Some(StatusCode::CONFLICT));
@@ -1464,21 +1521,25 @@ mod tests {
             ))
             .await;
         assert_eq!(res.status_code, Some(StatusCode::OK));
-        assert_eq!(scim_json(&mut res).await["userName"], "jdoe");
+        assert_eq!(scim_json(&mut res).await["userName"], "jdoe@example.com");
 
-        // Filter.
-        let mut res = service
-            .handle(build(
-                salvo::http::Method::GET,
-                "http://localhost/scim/v2/Users?filter=userName%20eq%20%22jdoe%22",
-                bearer,
-                None,
-            ))
-            .await;
-        assert_eq!(res.status_code, Some(StatusCode::OK));
-        let list = scim_json(&mut res).await;
-        assert_eq!(list["totalResults"], 1);
-        assert_eq!(list["Resources"][0]["userName"], "jdoe");
+        // Filter resolves through the credential chain (D5) — in ANY case.
+        for queried in ["jdoe@example.com", "JDOE@EXAMPLE.COM"] {
+            let raw_filter = format!("userName eq \"{queried}\"");
+            let filter = urlencoding::encode(&raw_filter);
+            let mut res = service
+                .handle(build(
+                    salvo::http::Method::GET,
+                    &format!("http://localhost/scim/v2/Users?filter={filter}"),
+                    bearer,
+                    None,
+                ))
+                .await;
+            assert_eq!(res.status_code, Some(StatusCode::OK), "{queried}");
+            let list = scim_json(&mut res).await;
+            assert_eq!(list["totalResults"], 1, "filter {queried}: {list}");
+            assert_eq!(list["Resources"][0]["userName"], "jdoe@example.com");
+        }
 
         // Unsupported filter -> 400 invalidFilter.
         let mut res = service
@@ -1492,7 +1553,7 @@ mod tests {
         assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
         assert_eq!(scim_json(&mut res).await["scimType"], "invalidFilter");
 
-        // PATCH deactivate.
+        // PATCH deactivate — id-keyed: the account is nameless.
         let mut res = service
             .handle(build(
                 salvo::http::Method::PATCH,
@@ -1507,7 +1568,9 @@ mod tests {
         assert_eq!(res.status_code, Some(StatusCode::OK));
         assert_eq!(scim_json(&mut res).await["active"], false);
 
-        // PATCH rename (SCIM userName update — IdP UPN change).
+        // PATCH userName replace is a NO-OP (D5: derived view, readOnly on
+        // the wire) — the emitted label tracks the credential chain, and the
+        // resource id survives untouched.
         let mut res = service
             .handle(build(
                 salvo::http::Method::PATCH,
@@ -1521,8 +1584,12 @@ mod tests {
             .await;
         assert_eq!(res.status_code, Some(StatusCode::OK));
         let renamed = scim_json(&mut res).await;
-        assert_eq!(renamed["userName"], "jdorian");
-        assert_eq!(renamed["id"], id, "the resource id survives a rename");
+        assert_eq!(
+            renamed["userName"],
+            "jdoe@example.com",
+            "userName is derived — a replace cannot rename it"
+        );
+        assert_eq!(renamed["id"], id);
 
         // Delete -> 204, then 404.
         let res = service
@@ -1543,6 +1610,68 @@ mod tests {
             ))
             .await;
         assert_eq!(res.status_code, Some(StatusCode::NOT_FOUND));
+    }
+
+    /// D6: a NON-email-shaped userName yields a UUID-only account — the
+    /// emitted label is the UUID until a real credential attaches; attaching
+    /// one through the emails list moves the derived label to it. There is
+    /// no name-uniqueness guard any more: the credential PK is the guard.
+    #[tokio::test]
+    async fn scim_non_email_user_name_is_uuid_anchored() {
+        let (state, _tmp) = scim_test_env().await;
+        let service = scim_service(state);
+        let token = machine_token(&service).await;
+        let bearer = Some(token.as_str());
+
+        let mut res = service
+            .handle(build(
+                salvo::http::Method::POST,
+                "http://localhost/scim/v2/Users",
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "jdoe",
+                    "active": true
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::CREATED));
+        let created = scim_json(&mut res).await;
+        let id = created["id"].as_str().expect("id").to_string();
+        let label = created["userName"].as_str().expect("userName").to_string();
+        assert_ne!(label, "jdoe", "the wire name is never stored");
+        assert!(
+            uuid::Uuid::parse_str(&label).is_ok(),
+            "a credential-less account is UUID-anchored: {label}"
+        );
+
+        // Attach a real credential: the derived label follows the chain.
+        let res = service
+            .handle(build(
+                salvo::http::Method::PATCH,
+                &format!("http://localhost/scim/v2/Users/{id}"),
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [PATCH_OP_SCHEMA],
+                    "Operations": [{"op": "add", "path": "emails", "value": [{"value": "jdoe2@example.com"}]}]
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        let mut res = service
+            .handle(build(
+                salvo::http::Method::GET,
+                &format!("http://localhost/scim/v2/Users/{id}"),
+                bearer,
+                None,
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        assert_eq!(
+            scim_json(&mut res).await["userName"],
+            "jdoe2@example.com",
+            "the derived label tracks the attached credential"
+        );
     }
 
     /// RBAC: a session without the `scim` role gets default-deny, even on
