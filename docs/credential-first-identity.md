@@ -356,6 +356,80 @@ the column. This is the safe strangler order, not a big-bang.
   (already the PK) → `user_id`. The data model supports it today; only the
   ceremony scoping changes.
 
+### Phase 9 assessment — discoverable passkeys (2026-12-22)
+
+Assessed against the code as it stands after Phases 1–8. Verdict: the data
+model and the security boundary are ready; **two wire-level gaps in the
+ceremony and one library limitation** stand between here and keyboard-free
+login. None of them is architectural; all three are enumerable.
+
+**What is already in place**
+
+- `Passkey`'s PK **is** the `cred_id`, with `user_id` + `domain_id` + `active`
+  on the row — the handle → cred_id → user_id mapping the plan describes needs
+  no schema change.
+- Both ceremony shapes already run `UserVerificationPolicy::Required` (hardcoded
+  in webauthn-rs 0.5.5's passkey APIs), and the RP id / origin scoping is
+  exact (`WebauthnBuilder::new(domain, origin)`).
+- The login-flow cache (`LOGIN_CACHE`) binds the resolved account UUID and
+  `verify` cross-checks the returned `cred_id` against the account's realm rows
+  — the security boundary a discoverable flow keeps verbatim.
+- webauthn-rs itself anticipates the flow: `AuthenticationState::
+  set_allowed_credentials` exists for "resident key authentication flows where
+  we need to inject the set of viable credentials **after** the client has sent
+  us their public key credential and we identify the user" — exactly the
+  discoverable shape.
+
+**Gap 1 — the login challenge cannot express "no allow-list" today.**
+`PublicKeyCredentialRequestOptions.allow_credentials` serializes unconditionally
+(a plain `Vec`, no skip attribute), so `start_passkey_authentication(&[])` puts
+`"allowCredentials": []` on the wire — which the WebAuthn spec reads as "no
+credential acceptable", i.e. a rejection. Discoverable login needs the key
+**absent**. Mitigation is small: janux already converts the challenge options to
+JSON for the response, so dropping the key in a discoverable flow is surgery on
+our own serialization, not the library's state machine (verification is driven
+by the injected credential set, never by the wire list). The frontend's
+`runLoginChallenge` must likewise omit the field instead of sending `[]`.
+
+**Gap 2 — today's registrations are NOT discoverable.**
+`start_passkey_registration` hardcodes `require_resident_key(false)`. Three
+paths out: (a) the `resident-key-support` feature's
+`start_attested_resident_key_registration` (upstream labels it "still in
+development"); (b) driving the core builder directly with
+`require_resident_key(true)` (the crate's Google-passkey variant does exactly
+this, behind a feature gate); (c) **measure first** — the registration already
+sets `cred_protect: UserVerificationRequired`, and some platform authenticators
+create syncable/resident passkeys regardless of the policy. Step zero of any
+implementation is an empirical spike: register through today's flow on macOS /
+Windows / iOS / Android and inspect what the device stores.
+
+**Gap 3 — the user handle.** Registration derives the RP user handle as
+UUIDv5(identifier). A nameless, identifier-free signup needs a random UUIDv4
+handle instead; the account remains anchored by the `cred_id` PK at `verify`
+(the duplicate guard is unchanged).
+
+**Migration & UX decisions (product, not code)**
+
+- Existing credentials are server-scoped, so a discoverable-only login cannot
+  find them: affected users must re-register, or both modes ship side by side
+  (identifier-scoped login stays available — it is the secure, working default
+  today).
+- Discoverable credentials are bounded by authenticator storage (upstream's own
+  docs warn about resident-key storage limits), and a device that lists the
+  passkey learns an account exists for the RP — inherent to the UX, worth
+  stating.
+
+**Effort & recommendation.** Backend ~150–250 lines (request: optional
+identifier + option-stripping discoverable challenge; verify: cred_id → row →
+inject → finish; registration: resident-key path + UUIDv4 handle), frontend
+~30 lines (optional subject, omitted allow-list), plus e2e coverage. The real
+costs are the registration-side library decision and cross-platform empirical
+validation — not the ceremony rewrite. Recommend splitting: **9a** = the
+measurement spike (what do today's registrations produce? what does a stripped
+challenge do in each browser?), **9b** = implementation + the migration call.
+No earlier phase is blocked on any of it: the credential-first redesign is
+complete and secure without discoverable login.
+
 ## Non-goals
 
 - Auto-merging accounts by name or any other hint (invariant; hard problem 1).
