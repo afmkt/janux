@@ -323,11 +323,12 @@ async fn finish_passkey_registration(
 #[derive(Clone)]
 struct PasskeyCacheRequestValue {
     state: pk::PasskeyAuthentication,
-    /// The username this challenge was issued for. `verify` must present the
-    /// same username: without this binding an attacker can complete a ceremony
+    /// The user id this challenge was issued FOR (resolved from the claimed
+    /// identifier through the credential chain). `verify` must resolve to
+    /// the SAME id: without this binding an attacker can complete a ceremony
     /// with their own authenticator and cash the flow token in for a session
     /// belonging to any other user (full account takeover).
-    username: String,
+    uid: String,
 }
 
 static LOGIN_CACHE: LazyLock<EphemCache<PasskeyCacheKey, PasskeyCacheRequestValue>> =
@@ -337,7 +338,7 @@ async fn start_passkey_login(
     creds: &[pk::Passkey],
     domain: &str,
     origin: &str,
-    username: &str,
+    uid: &str,
 ) -> Result<(RequestChallengeResponse, uuid::Uuid)> {
     let webauthn = build_webauthn(domain, origin).await?;
     let token = uuid::Uuid::new_v4();
@@ -352,7 +353,7 @@ async fn start_passkey_login(
                     key,
                     PasskeyCacheRequestValue {
                         state: auth_state,
-                        username: username.to_string(),
+                        uid: uid.to_string(),
                     },
                 )
                 .await
@@ -368,7 +369,7 @@ async fn finish_passkey_login(
     domain: &str,
     origin: &str,
     token: uuid::Uuid,
-    username: &str,
+    uid: &str,
     credential: &pk::PublicKeyCredential,
 ) -> Result<pk::AuthenticationResult> {
     let webauthn = build_webauthn(domain, origin).await?;
@@ -377,12 +378,10 @@ async fn finish_passkey_login(
         token,
     };
 
-    if let Some(PasskeyCacheRequestValue {
-        state,
-        username: challenge_username,
-    }) = LOGIN_CACHE.get_one_shot(&key).await
+    if let Some(PasskeyCacheRequestValue { state, uid: challenge_uid }) =
+        LOGIN_CACHE.get_one_shot(&key).await
     {
-        if challenge_username != username {
+        if challenge_uid != uid {
             return Err(anyhow::anyhow!(
                 "Passkey login token was issued for a different user"
             ));
@@ -446,11 +445,11 @@ pub struct PasskeyRequest(String);
 async fn login(
     domain: &str,
     origin: &str,
-    username: &str,
+    uid: &str,
     creds: &[pk::Passkey],
     res: &mut Response,
 ) {
-    match start_passkey_login(creds, domain, origin, username).await {
+    match start_passkey_login(creds, domain, origin, uid).await {
         Ok((challenge_opts, token)) => {
             res.status_code(StatusCode::OK);
             res.render(Json(PasskeyResponse {
@@ -528,38 +527,47 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             let (user_id, active_creds, all_creds) =
                 match state.storage.tenant_by_domain(&domain) {
                     Some(mut tenant) => {
-                        let user_id = tenant.user(&passkey_req.0).await.ok().map(|u| u.id);
-                        let active_creds: Vec<pk::Passkey> = if user_id.is_some() {
-                            tenant
-                                .active_passkey(Some(&passkey_req.0), Some(&domain))
+                        // The subject is an IDENTIFIER (D8-consistent): any
+                        // credential the account holds — email, mobile, or
+                        // the UUID — resolves through the chain. (Phase 9
+                        // removes the subject entirely: discoverable
+                        // ceremonies need no identifier at all.)
+                        let user_id = tenant
+                            .resolve(&passkey_req.0)
+                            .await
+                            .ok()
+                            .map(|u| u.id);
+                        // The realm's stored rows: the ACTIVE ones scope the
+                        // login challenge, ALL of them exclude re-registration
+                        // (deactivated credentials still live in
+                        // authenticators, so they must not be re-registered).
+                        let realm_rows: Vec<Passkey> = match user_id {
+                            Some(uid) => tenant
+                                .passkeys_for_user_id(uid)
                                 .await
                                 .unwrap_or_default()
                                 .into_iter()
-                                .filter_map(|s| s.get_passkey().ok())
-                                .collect()
-                        } else {
-                            Vec::new()
+                                .filter(|p| p.domain_id == domain)
+                                .collect(),
+                            None => Vec::new(),
                         };
-                        // Deactivated credentials still live in authenticators,
-                        // so a registration must exclude every stored one.
-                        let all_creds: Vec<pk::Passkey> = if user_id.is_some() {
-                            tenant
-                                .passkey(Some(&passkey_req.0), Some(&domain))
-                                .await
-                                .unwrap_or_default()
-                                .into_iter()
-                                .filter_map(|s| s.get_passkey().ok())
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
+                        let active_creds: Vec<pk::Passkey> = realm_rows
+                            .iter()
+                            .filter(|p| p.active)
+                            .filter_map(|s| s.get_passkey().ok())
+                            .collect();
+                        let all_creds: Vec<pk::Passkey> = realm_rows
+                            .iter()
+                            .filter_map(|s| s.get_passkey().ok())
+                            .collect();
                         (user_id, active_creds, all_creds)
                     }
                     None => (None, Vec::new(), Vec::new()),
                 };
 
             if !active_creds.is_empty() {
-                return login(&domain, &origin, &passkey_req.0, &active_creds, res).await;
+                let uid = user_id.expect("active credentials imply a user").to_string();
+                return login(&domain, &origin, &uid, &active_creds, res).await;
             }
             if user_id.is_none() {
                 // No such user — a sign-up. A brand-new user has no stored
@@ -670,7 +678,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         return;
                     }
                 };
-                match tenant.user(&rqst.username).await {
+                match tenant.resolve(&rqst.username).await {
                     Ok(u) if u.id == session_user => {}
                     _ => {
                         res.status_code(StatusCode::UNAUTHORIZED);
@@ -760,18 +768,28 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }
         }
         if let Ok(x) = serde_json::from_value::<pk::PublicKeyCredential>(rqst.credential_json) {
-            match finish_passkey_login(&domain, &issuer, rqst.token, &rqst.username, &x).await {
+            // The subject is an identifier (D8-consistent): resolve it through
+            // the credential chain. The flow token was bound to THIS user's
+            // id at request time, so a mismatch is a substituted ceremony.
+            let Ok(user) = tenant.resolve(&rqst.username).await else {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            };
+            let uid = user.id.to_string();
+            match finish_passkey_login(&domain, &issuer, rqst.token, &uid, &x).await {
                 Ok(auth_result) => {
-                    // The ceremony proved possession of *a* credential bound to
-                    // this flow's username; prove it is one of `rqst.username`'s
-                    // stored credentials before minting a session.
+                    // The ceremony proved possession of *a* credential bound
+                    // to this flow's user; prove it is one of THEIR stored
+                    // credentials in this realm before minting a session.
                     let asserted_id = base64::engine::general_purpose::URL_SAFE_NO_PAD
                         .encode(auth_result.cred_id());
                     let stored = tenant
-                        .active_passkey(Some(&rqst.username), Some(&domain))
+                        .passkeys_for_user_id(user.id)
                         .await
                         .unwrap_or_default()
                         .into_iter()
+                        .filter(|p| p.domain_id == domain && p.active)
                         .find(|p| p.id == asserted_id);
                     let Some(stored) = stored else {
                         res.status_code(StatusCode::UNAUTHORIZED);
@@ -783,22 +801,15 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         && let Ok(updated_bytes) = serde_json::to_vec(&passkey)
                     {
                         let _ = toasty::update!(
-                                        Passkey::filter(Passkey::fields().id().eq(stored.id))
-                                    { credential: updated_bytes })
+                            Passkey::filter(Passkey::fields().id().eq(stored.id))
+                        { credential: updated_bytes })
                         .exec(&mut tenant.database)
                         .await;
                     }
-                    // A login completed while already holding a session
-                    // for the same user accumulates factors; an unrelated
-                    // or absent session contributes none. The name only
-                    // selected the challenge — issuance resolves the
-                    // credential's owner and mints BY ID (credential-first).
-                    let Ok(user) = tenant.user(&rqst.username).await else {
-                        res.status_code(StatusCode::UNAUTHORIZED);
-                        res.render(Json(ApiProblem::unauthorized()));
-                        return;
-                    };
-                    let uid = user.id.to_string();
+                    // A login completed while already holding a session for
+                    // the same user accumulates factors; an unrelated or
+                    // absent session contributes none. Issuance is BY ID
+                    // (credential-first).
                     let previous_fa = session
                         .as_ref()
                         .filter(|s| s.jwt_data.user == uid)
@@ -819,7 +830,8 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 }
                 Err(_) => {
                     res.status_code(StatusCode::UNAUTHORIZED);
-                    res.render(Json(ApiProblem::unauthorized()));
+                    let err = ApiProblem::unauthorized();
+                    res.render(Json(err));
                     return;
                 }
             }
@@ -1029,6 +1041,17 @@ mod tests {
                 .expect("signing key");
             tenant.user_create("alice").await.expect("user");
             tenant.user_create("bob").await.expect("user");
+            // The ceremony subjects are IDENTIFIERS (D8-consistent): give the
+            // fixture accounts an email so the chain resolves them — a bare
+            // name no longer resolves anywhere.
+            tenant
+                .email_create("alice", "alice@example.com")
+                .await
+                .expect("alice email");
+            tenant
+                .email_create("bob", "bob@example.com")
+                .await
+                .expect("bob email");
         }
         let state = crate::server::ServerState::create_with(storage, false, false, &crate::server::JanuxConfig::default())
             .await
@@ -1106,7 +1129,7 @@ mod tests {
         let res = salvo::test::TestClient::post(format!("http://{DOMAIN}/passkey/request"))
             .add_header("Host", DOMAIN, true)
             .add_header("Authorization", format!("Bearer {stale}"), true)
-            .json(&serde_json::json!("alice"))
+            .json(&serde_json::json!("alice@example.com"))
             .send(&service)
             .await;
         assert_eq!(res.status_code.expect("status"), StatusCode::FORBIDDEN);
@@ -1122,7 +1145,7 @@ mod tests {
         // registration challenge.
         let fresh = alice_token(&state).await;
         let (status, _body) =
-            post_request(&service, &serde_json::json!("alice"), Some(&fresh)).await;
+            post_request(&service, &serde_json::json!("alice@example.com"), Some(&fresh)).await;
         assert_eq!(status, StatusCode::OK, "a fresh session may register");
     }
 
@@ -1316,7 +1339,7 @@ mod tests {
         // "alice" is the fixture user — registering for her without a session
         // is refused (attaching a credential to an existing user is
         // session-gated).
-        let (status, _body) = post_request(&service, &serde_json::json!("alice"), None).await;
+        let (status, _body) = post_request(&service, &serde_json::json!("alice@example.com"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         // A brand-new user gets the WebAuthn sign-up challenge with no
         // session — the same `request` an existing user calls, decided by
@@ -1388,7 +1411,7 @@ mod tests {
         let (state, _tmp) = passkey_test_env().await;
         let service = passkey_service(state.clone());
 
-        let (status, _body) = post_request(&service, &serde_json::json!("alice"), None).await;
+        let (status, _body) = post_request(&service, &serde_json::json!("alice@example.com"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1399,7 +1422,7 @@ mod tests {
         let token = alice_token(&state).await;
 
         // Alice's session cannot start a registration for bob.
-        let (status, _body) = post_request(&service, &serde_json::json!("bob"), Some(&token)).await;
+        let (status, _body) = post_request(&service, &serde_json::json!("bob@example.com"), Some(&token)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1410,7 +1433,7 @@ mod tests {
         let token = alice_token(&state).await;
 
         let (status, body) =
-            post_request(&service, &serde_json::json!("alice"), Some(&token)).await;
+            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body["publicKey"].is_object());
         assert!(
@@ -1430,9 +1453,9 @@ mod tests {
         // The old scheme keyed the challenge cache by uuid_v5(username) and
         // rejected duplicates, so a second flow within the 600 s TTL failed.
         let (status1, body1) =
-            post_request(&service, &serde_json::json!("alice"), Some(&token)).await;
+            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
         let (status2, body2) =
-            post_request(&service, &serde_json::json!("alice"), Some(&token)).await;
+            post_request(&service, &serde_json::json!("alice@example.com"), Some(&token)).await;
         assert_eq!(status1, StatusCode::OK);
         assert_eq!(status2, StatusCode::OK, "a second flow must not be blocked");
         assert_ne!(
@@ -1450,7 +1473,7 @@ mod tests {
         let (status, _body) = post_verify(
             &service,
             &serde_json::json!({
-                "username": "alice",
+                "username": "alice@example.com",
                 "credential": registration_credential(),
                 "token": uuid::Uuid::new_v4(),
             }),
@@ -1469,7 +1492,7 @@ mod tests {
         let (status, _body) = post_verify(
             &service,
             &serde_json::json!({
-                "username": "alice",
+                "username": "alice@example.com",
                 "credential": registration_credential(),
             }),
             Some(&token),
@@ -1488,7 +1511,7 @@ mod tests {
         let (status, _body) = post_verify(
             &service,
             &serde_json::json!({
-                "username": "alice",
+                "username": "alice@example.com",
                 "credential": registration_credential(),
                 "token": uuid::Uuid::new_v4(),
             }),
@@ -1693,7 +1716,7 @@ mod tests {
         let alice_auth = SoftAuthenticator::new();
         seed_passkey(&state, "alice", &alice_auth).await;
 
-        let (token, challenge) = login_challenge(&service, "alice").await;
+        let (token, challenge) = login_challenge(&service, "alice@example.com").await;
         let credential = alice_auth.assertion_credential(&challenge);
 
         // A fully valid ceremony by alice's authenticator must never cash in
@@ -1701,7 +1724,7 @@ mod tests {
         let (status, _body) = post_verify(
             &service,
             &serde_json::json!({
-                "username": "bob",
+                "username": "bob@example.com",
                 "credential": credential,
                 "token": token,
             }),
@@ -1718,13 +1741,13 @@ mod tests {
         let alice_auth = SoftAuthenticator::new();
         seed_passkey(&state, "alice", &alice_auth).await;
 
-        let (token, challenge) = login_challenge(&service, "alice").await;
+        let (token, challenge) = login_challenge(&service, "alice@example.com").await;
         let credential = alice_auth.assertion_credential(&challenge);
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
-                "username": "alice",
+                "username": "alice@example.com",
                 "credential": credential,
                 "token": token,
             }),
@@ -1735,8 +1758,7 @@ mod tests {
 
         // The minted session must belong to alice: `sub` is her UUID
         // (credential-first issuance by id) and the `username` claim carries
-        // the DERIVED label (D2) — alice holds no email/mobile in this env,
-        // so the derivation falls back to her UUID.
+        // the DERIVED label (D2) — the fixture's email for her account.
         let jwt = body["data"].as_str().expect("session jwt");
         let payload = jwt.split('.').nth(1).expect("jwt payload segment");
         let claims: serde_json::Value =
@@ -1747,10 +1769,7 @@ mod tests {
             tenant.user("alice").await.expect("alice").id
         };
         assert_eq!(claims["sub"].as_str(), Some(alice_id.to_string().as_str()));
-        assert_eq!(
-            claims["username"].as_str(),
-            Some(alice_id.to_string().as_str())
-        );
+        assert_eq!(claims["username"].as_str(), Some("alice@example.com"));
     }
 
     #[tokio::test]
@@ -1760,10 +1779,10 @@ mod tests {
         let alice_auth = SoftAuthenticator::new();
         seed_passkey(&state, "alice", &alice_auth).await;
 
-        let (token, challenge) = login_challenge(&service, "alice").await;
+        let (token, challenge) = login_challenge(&service, "alice@example.com").await;
         let credential = alice_auth.assertion_credential(&challenge);
         let body = serde_json::json!({
-            "username": "alice",
+            "username": "alice@example.com",
             "credential": credential,
             "token": token,
         });
