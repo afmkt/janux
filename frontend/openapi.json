@@ -2341,12 +2341,21 @@
           "domain": {
             "type": "string"
           },
+          "factor_count": {
+            "description": "How many login factors the account holds RIGHT NOW (email, mobile,\nactive passkey, active TOTP, social binding) — the account-level\nanti-lockout inventory behind the two-factor nudge (D9).",
+            "minimum": 0,
+            "type": "integer"
+          },
           "mfa": {
             "description": "Factors proven at `auth_time` (feeds amr/acr and the policy\nengine's MFA gate).",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "needs_second_factor": {
+            "description": "`factor_count < 2`: the console surfaces a non-blocking reminder to\nadd a second factor. A decoration — any lookup failure reports\nzero factors and no nudge rather than failing the session read.",
+            "type": "boolean"
           },
           "roles": {
             "items": {
@@ -2366,7 +2375,9 @@
           "user",
           "domain",
           "roles",
-          "mfa"
+          "mfa",
+          "factor_count",
+          "needs_second_factor"
         ],
         "type": "object"
       }

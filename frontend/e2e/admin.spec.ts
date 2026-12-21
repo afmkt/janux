@@ -88,6 +88,17 @@ test.describe('admin SPA', () => {
       await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
       // The default landing (empty hash) is the account page for every role.
       await expect(page.getByText(/^My account$/).first()).toBeVisible()
+      // The two-factor nudge (credential-first D9): the magic-link login
+      // leaves the account with exactly ONE factor — its verified email —
+      // so the non-blocking anti-lockout reminder must surface, and its
+      // dismissal must stick across a reload.
+      const nudge = page.getByText(/Add a second sign-in method/i)
+      await expect(nudge).toBeVisible()
+      await expect(page.getByText(/sign in with 1 method/)).toBeVisible()
+      await page.getByRole('button', { name: /^dismiss$/i }).click()
+      await expect(nudge).toHaveCount(0)
+      await page.reload()
+      await expect(nudge).toHaveCount(0)
       // An admin can still open the users directory; it loads the seeded admin
       // from the real API — assert the row itself (not a bare /admin/ match,
       // which also hits the "First admin" label and the roles column).
@@ -118,4 +129,5 @@ test.describe('admin SPA', () => {
       // The admin-only Users directory must not render for this session.
       await expect(page.getByText(/^Users$/)).toHaveCount(0)
    })
- })
+
+})

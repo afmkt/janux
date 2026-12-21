@@ -1027,10 +1027,22 @@ export type OpenapiVerifySessionInfo = {
     auth_time?: number | null;
     domain: string;
     /**
+     * How many login factors the account holds RIGHT NOW (email, mobile,
+     * active passkey, active TOTP, social binding) — the account-level
+     * anti-lockout inventory behind the two-factor nudge (D9).
+     */
+    factor_count: number;
+    /**
      * Factors proven at `auth_time` (feeds amr/acr and the policy
      * engine's MFA gate).
      */
     mfa: Array<string>;
+    /**
+     * `factor_count < 2`: the console surfaces a non-blocking reminder to
+     * add a second factor. A decoration — any lookup failure reports
+     * zero factors and no nudge rather than failing the session read.
+     */
+    needs_second_factor: boolean;
     roles: Array<string>;
     user: string;
     username: string;

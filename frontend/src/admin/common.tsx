@@ -30,8 +30,14 @@ export interface RunResult {
 // consumer updates from the shared value.
 export interface SessionMe {
   username: string
+  /** The account's UUID — the `sub` of the session. */
+  user: string
   roles: string[]
   mfa: string[]
+  /** Login factors the account holds right now (D9 nudge inventory). */
+  factor_count: number
+  /** `factor_count < 2` — surface the non-blocking second-factor reminder. */
+  needs_second_factor: boolean
 }
 
 export async function whoami(): Promise<SessionMe | null> {

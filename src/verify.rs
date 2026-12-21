@@ -317,6 +317,14 @@ pub struct SessionInfo {
     /// engine's MFA gate).
     pub mfa: Vec<String>,
     pub auth_time: Option<usize>,
+    /// How many login factors the account holds RIGHT NOW (email, mobile,
+    /// active passkey, active TOTP, social binding) — the account-level
+    /// anti-lockout inventory behind the two-factor nudge (D9).
+    pub factor_count: usize,
+    /// `factor_count < 2`: the console surfaces a non-blocking reminder to
+    /// add a second factor. A decoration — any lookup failure reports
+    /// zero factors and no nudge rather than failing the session read.
+    pub needs_second_factor: bool,
 }
 
 #[endpoint(
@@ -333,6 +341,22 @@ pub async fn session_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
             roles.sort();
             let mut mfa: Vec<String> = v.jwt_data.mfa.into_iter().collect();
             mfa.sort();
+            // The two-factor nudge (D9): count the account's login factors
+            // (email, mobile, active passkey, active TOTP, social binding)
+            // so the console can surface a non-blocking "add a second
+            // factor" reminder below two. A decoration — any lookup
+            // failure degrades silently to zero factors and no nudge
+            // rather than failing the session read.
+            let mut factor_count = 0usize;
+            let mut needs_second_factor = false;
+            if let Ok(uid) = uuid::Uuid::parse_str(&v.jwt_data.user)
+                && let Ok(state) = depot.get_typed_mut::<crate::server::ServerState>()
+                && let Some(mut tenant) = state.storage.tenant_by_domain(&v.domain)
+                && let Ok(count) = tenant.login_factor_count_for_user(uid, &v.domain).await
+            {
+                factor_count = count;
+                needs_second_factor = count < 2;
+            }
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(SessionInfo {
                 username: v.jwt_data.username,
@@ -341,6 +365,8 @@ pub async fn session_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 roles,
                 mfa,
                 auth_time: v.auth_time,
+                factor_count,
+                needs_second_factor,
             })));
         }
         None => {
