@@ -133,11 +133,9 @@ impl Tenant {
 
     pub async fn all_emails(&mut self, username: Option<&str>) -> Result<Vec<Email>> {
         if let Some(user_name) = username {
+            // Legacy name-based entry: resolve, then list by id.
             let user = self.user(user_name).await?;
-            Email::filter(Email::fields().user_id().eq(user.id))
-                .exec(&mut self.database)
-                .await
-                .map_err(Into::into)
+            self.all_emails_for_user(user.id).await
         } else {
             // Shared-DB scoping: an unscoped `Email::all()` lists every
             // tenant's addresses from the one shared database.
@@ -146,6 +144,15 @@ impl Tenant {
                 .await
                 .map_err(Into::into)
         }
+    }
+
+    /// UUID-keyed core (credential-first): lists one user's addresses by id —
+    /// no name resolution, so a nameless account lists too.
+    pub async fn all_emails_for_user(&mut self, user_id: uuid::Uuid) -> Result<Vec<Email>> {
+        Email::filter(Email::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err(Into::into)
     }
 
     /// Paginated email list for a user (or every user when `username` is
@@ -1447,7 +1454,9 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 .emails_page_for_user(target.id, limit, offset)
                 .await
             {
-                let owner = target.name.clone().unwrap_or_default();
+                // D2: the entry's owner label is DERIVED (email → mobile →
+                // UUID), never the going-away stored name.
+                let owner = tenant.get_username(&target).await;
                 let page = page.map(|a| EmailEntry {
                     email: a.id.clone(),
                     name: owner.clone(),

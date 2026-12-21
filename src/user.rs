@@ -915,9 +915,21 @@ pub async fn all_users(req: &mut Request, depot: &mut Depot, res: &mut Response)
     if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
         && let Ok(page) = tenant.users_page(limit, offset).await
     {
-        let page = page.map(|u| u.name);
+        // D2: the admin console lists DERIVED labels (email → mobile →
+        // UUID), never the going-away stored name. One derivation per row;
+        // pages are small and every query is indexed.
+        let mut items = Vec::with_capacity(page.items.len());
+        for u in &page.items {
+            items.push(tenant.get_username(u).await);
+        }
+        let out = Page {
+            items,
+            limit: page.limit,
+            offset: page.offset,
+            next_offset: page.next_offset,
+        };
         res.status_code(StatusCode::OK);
-        res.render(Json(ApiResponse::ok(page)));
+        res.render(Json(ApiResponse::ok(out)));
         return;
     }
 

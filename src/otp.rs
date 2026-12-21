@@ -953,7 +953,9 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 .mobiles_page_for_user(target.id, limit, offset)
                 .await
             {
-                let owner = target.name.clone().unwrap_or_default();
+                // D2: the entry's owner label is DERIVED (email → mobile →
+                // UUID), never the going-away stored name.
+                let owner = tenant.get_username(&target).await;
                 let page = page.map(|a| MobileEntry {
                     mobile: a.id.clone(),
                     name: owner.clone(),

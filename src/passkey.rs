@@ -1375,8 +1375,10 @@ mod tests {
         assert!(user.name.is_none(), "the signup account is nameless");
         let creds = tenant.passkeys_for_user_id(sub).await.expect("passkeys");
         assert_eq!(creds.len(), 1);
-        // The transitional username claim is empty for a nameless account.
-        assert_eq!(claims["username"].as_str(), Some(""));
+        // The derived label for a credential-less (nameless, no email/mobile)
+        // account is its UUID (D2) — the claim tracks the credential chain.
+        let sub_str = sub.to_string();
+        assert_eq!(claims["username"].as_str(), Some(sub_str.as_str()));
     }
 
     // ── regression: registration is session-gated ──────────────────────
@@ -1732,8 +1734,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
 
         // The minted session must belong to alice: `sub` is her UUID
-        // (credential-first issuance by id) and the transitional
-        // `username` claim carries the legacy stored name.
+        // (credential-first issuance by id) and the `username` claim carries
+        // the DERIVED label (D2) — alice holds no email/mobile in this env,
+        // so the derivation falls back to her UUID.
         let jwt = body["data"].as_str().expect("session jwt");
         let payload = jwt.split('.').nth(1).expect("jwt payload segment");
         let claims: serde_json::Value =
@@ -1744,7 +1747,10 @@ mod tests {
             tenant.user("alice").await.expect("alice").id
         };
         assert_eq!(claims["sub"].as_str(), Some(alice_id.to_string().as_str()));
-        assert_eq!(claims["username"].as_str(), Some("alice"));
+        assert_eq!(
+            claims["username"].as_str(),
+            Some(alice_id.to_string().as_str())
+        );
     }
 
     #[tokio::test]

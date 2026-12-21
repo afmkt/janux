@@ -3410,28 +3410,36 @@ pub async fn userinfo(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     // IdP assertion via social provisioning. SCIM/admin-provisioned addresses
     // report false until the user completes a ceremony.
     let sub = decision.claims.sub.clone();
-    // sub is the user's surrogate key (UUID); resolve it for name-based
-    // claims and the email lookup.
-    let username = match uuid::Uuid::try_parse(&sub) {
-        Ok(id) => match tenant.user_by_id(id).await {
-            Ok(u) => u.name.unwrap_or(sub.clone()),
-            Err(_) => sub.clone(),
-        },
-        Err(_) => sub.clone(),
+    // sub is the user's surrogate key (UUID). Resolve it ONCE: the label is
+    // DERIVED from the credential chain (D2 — never the going-away stored
+    // name), and the email lookup runs BY ID, so a nameless account is
+    // served correctly too.
+    let resolved = match uuid::Uuid::try_parse(&sub) {
+        Ok(id) => tenant.user_by_id(id).await.ok(),
+        Err(_) => None,
     };
+
     let has_profile = scope.split_whitespace().any(|s| s == "profile");
     let has_email = scope.split_whitespace().any(|s| s == "email");
 
+    let username = match &resolved {
+        Some(u) => tenant.get_username(u).await,
+        None => sub.clone(),
+    };
+
     let (email, email_verified) = if has_email {
-        match tenant.all_emails(Some(&username)).await {
-            Ok(mut emails) => {
-                emails.sort_by_key(|e| e.created_at);
-                match emails.first() {
-                    Some(e) => (Some(e.id.clone()), Some(e.verified)),
-                    None => (None, None),
+        match resolved.as_ref() {
+            Some(u) => match tenant.all_emails_for_user(u.id).await {
+                Ok(mut emails) => {
+                    emails.sort_by_key(|e| e.created_at);
+                    match emails.first() {
+                        Some(e) => (Some(e.id.clone()), Some(e.verified)),
+                        None => (None, None),
+                    }
                 }
-            }
-            Err(_) => (None, None),
+                Err(_) => (None, None),
+            },
+            None => (None, None),
         }
     } else {
         (None, None)

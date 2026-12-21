@@ -339,6 +339,10 @@ impl Tenant {
     ) -> Result<String> {
         let ekey = self.current_key(domain)?;
         let user = self.user_by_id(user_id).await?;
+        // D2: the transitional `username` claim carries the DERIVED label
+        // (email → mobile → UUID) — never a stored name, which is going away.
+        // `sub` (the UUID) remains the only security input.
+        let label = self.get_username(&user).await;
         // boundary: login is a central round-trip, so a deactivated user
         // cannot start a NEW session through any factor (email/OTP/TOTP/
         // passkey/social all mint through here). Already-issued tokens are
@@ -346,16 +350,12 @@ impl Tenant {
         // design; deactivation propagates within one token lifetime because
         // refresh (the only extension point) re-checks the user too.
         if !user.active {
-            let label = user.name.clone().unwrap_or_else(|| user.id.to_string());
             return Err(anyhow::anyhow!("user '{label}' is deactivated"));
         }
         let roles = self.user_roles(user.id).await?;
         let data = JwtData {
             user: user.id.to_string(),
-            // Transitional: the stored name is being removed in favor of a
-            // derived label; until `get_username` is wired here, fall back to
-            // the legacy name (empty for nameless accounts).
-            username: user.name.clone().unwrap_or_default(),
+            username: label,
             mfa: mfa.clone(),
             domain: domain.to_string(),
             roles: HashSet::from_iter(roles.into_iter().map(|a| a.id)),
@@ -535,7 +535,9 @@ impl Tenant {
         // not the current credential inventory.
         let roles = self.user_roles(user.id).await?;
         let mut d = decision.claims.data;
-        d.username = user.name.clone().unwrap_or_default();
+        // Re-derive the label on rotation (D2) — the claim tracks the
+        // credential chain, not a stored name.
+        d.username = self.get_username(&user).await;
         d.roles = HashSet::from_iter(roles.into_iter().map(|a| a.id));
         // G-90: a client-shortened session stays shortened across
         // rotation — re-mint with the lifetime the presented token

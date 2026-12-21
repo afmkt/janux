@@ -104,18 +104,27 @@ fn audit_target(res: &Response) -> (String, String, String) {
 /// The actor/tenant context for an audit line (G-89). Read AFTER the
 /// handler runs, so the `protect`/`session` hoop's injection is visible:
 /// this upgrades the trail from a pure access log (method/URI/status) to
-/// actor-attributed lines — who (username), as which principal (sub), on
-/// which tenant (domain). Routes that ran without a session (public
-/// mutations recorded via [`record_target`] with a subject in the target,
-/// unauthenticated refusals) report "-".
-fn audit_actor(depot: &Depot) -> (String, String, String) {
+/// actor-attributed lines — who (the user UUID, D11), as which principal
+/// (sub), under which derived label (the claim), on which tenant (domain).
+/// Routes that ran without a session (public mutations recorded via
+/// [`record_target`] with a subject in the target, unauthenticated refusals)
+/// report "-".
+fn audit_actor(depot: &Depot) -> (String, String, String, String) {
     match depot.get_typed::<crate::db::JwtVerify>() {
         Ok(v) => (
+            // D11: the actor is the immutable UUID — the derived label
+            // (the claim) rides alongside as the human adjunct.
+            v.jwt_data.user.clone(),
             v.jwt_data.username.clone(),
             v.jwt_data.user.clone(),
             v.domain.clone(),
         ),
-        Err(_) => ("-".to_string(), "-".to_string(), "-".to_string()),
+        Err(_) => (
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+        ),
     }
 }
 
@@ -224,8 +233,8 @@ pub fn audit_chain_next(line: &str) -> AuditChain {
 /// adds (timestamps, level) does, so a verifier recomputing from the
 /// persisted message reaches the same `prev` regardless of how the sink
 /// formats it.
-/// One material field per audit line; the ten-arg shape is the audit schema
-/// itself, so the function is allowed over the arg-count heuristic.
+/// One material field per audit line; the eleven-arg shape is the audit
+/// schema itself, so the function is allowed over the arg-count heuristic.
 #[allow(clippy::too_many_arguments)]
 fn line_material(
     verdict: &str,
@@ -234,13 +243,14 @@ fn line_material(
     status: &str,
     actor: &str,
     sub: &str,
+    label: &str,
     domain: &str,
     target: &str,
     detail: &str,
     diff: &str,
 ) -> String {
     format!(
-        "{verdict} {method} {uri} {status} actor={actor} sub={sub} domain={domain} target={target} detail={detail} diff={diff}"
+        "{verdict} {method} {uri} {status} actor={actor} sub={sub} label={label} domain={domain} target={target} detail={detail} diff={diff}"
     )
 }
 
@@ -308,7 +318,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
     let request_id = crate::ops::request_id_of(depot)
         .cloned()
         .unwrap_or_default();
-    let (actor, sub, domain) = audit_actor(depot);
+    let (actor, label, sub, domain) = audit_actor(depot);
     let (target, detail, diff) = audit_target(res);
 
     // Tamper-evident chain advance (G-166): the canonical material becomes
@@ -328,6 +338,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
                 status_str.as_deref().unwrap_or_default(),
                 &actor,
                 &sub,
+                &label,
                 &domain,
                 &target,
                 &detail,
@@ -345,6 +356,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
                     prev = %chain.prev,
                     actor = %actor,
                     sub = %sub,
+                    label = %label,
                     domain = %domain,
                     target = %target,
                     detail = %detail,
@@ -362,6 +374,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
                     prev = %chain.prev,
                     actor = %actor,
                     sub = %sub,
+                    label = %label,
                     domain = %domain,
                     target = %target,
                     detail = %detail,
@@ -382,6 +395,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
                 "0",
                 &actor,
                 &sub,
+                &label,
                 &domain,
                 &target,
                 &detail,
@@ -394,6 +408,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
                 prev = %chain.prev,
                 actor = %actor,
                 sub = %sub,
+                label = %label,
                 domain = %domain,
                 target = %target,
                 detail = %detail,
@@ -499,8 +514,10 @@ mod tests {
         drop(guard);
 
         let logged = String::from_utf8(buf.0.lock().unwrap().clone()).expect("utf8 log");
-        assert!(logged.contains("actor=alice"), "{logged}");
+        assert!(logged.contains("actor=uuid-1"), "{logged}");
         assert!(logged.contains("sub=uuid-1"), "{logged}");
+        // D11: the derived label rides as the human adjunct.
+        assert!(logged.contains("label=alice"), "{logged}");
         assert!(logged.contains("domain=example.com"), "{logged}");
         assert!(logged.contains("target=user:alice"), "{logged}");
         assert!(logged.contains("detail=active=false"), "{logged}");
@@ -563,7 +580,12 @@ mod tests {
         let mut depot = Depot::new();
         assert_eq!(
             audit_actor(&depot),
-            ("-".into(), "-".into(), "-".into()),
+            (
+                "-".into(),
+                "-".into(),
+                "-".into(),
+                "-".into(),
+            ),
             "no session → placeholder actor"
         );
 
@@ -583,7 +605,13 @@ mod tests {
         });
         assert_eq!(
             audit_actor(&depot),
-            ("alice".into(), "uuid-1".into(), "api.example.com".into())
+            // D11: actor = the UUID; the derived label is the adjunct.
+            (
+                "uuid-1".into(),
+                "alice".into(),
+                "uuid-1".into(),
+                "api.example.com".into(),
+            )
         );
     }
 

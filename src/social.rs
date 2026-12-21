@@ -2368,12 +2368,15 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
                 return;
             }
             if let Ok(data) = tenant.all_oauth2_for_user(target.id).await {
+                // D2: the entry's owner label is DERIVED (email → mobile →
+                // UUID), never the going-away stored name.
+                let owner = tenant.get_username(&target).await;
                 let tmp: Vec<IdentityEntry> = data
                     .iter()
                     .map(|a| IdentityEntry {
                         provider: a.provider_id,
                         provider_user_id: a.provider_user_id.clone(),
-                        name: target.name.clone().unwrap_or_default(),
+                        name: owner.clone(),
                     })
                     .collect();
                 res.status_code(StatusCode::OK);
