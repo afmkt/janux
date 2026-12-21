@@ -94,26 +94,20 @@ jobs:
       #   run: cargo fmt -- --check
 
       - name: Clippy lint check
-        # TEMPORARY DIAGNOSTIC (revert after): mirror the findings into
-        # workflow annotations so they are readable via the public Checks
-        # API while the run is being diagnosed.
+        # TEMPORARY DIAGNOSTIC (revert after): stream the raw clippy log into
+        # workflow annotations — no format assumptions — so the findings are
+        # readable via the public Checks API while diagnosing.
         run: |
           set +e
-          cargo clippy --all-targets --all-features --message-format=short -- -D warnings 2>&1 | tee /tmp/clippy.log
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee /tmp/clippy.log
           status=${PIPESTATUS[0]}
           set -e
-          grep -E "^.+\.rs:[0-9]+:[0-9]+: (error|warning)" /tmp/clippy.log | head -30 | while IFS= read -r line; do
-            file="${line%%:*}"
-            rest="${line#*:}"
-            ln="${rest%%:*}"
-            rest="${rest#*:}"
-            col="${rest%%:*}"
-            msg="${rest#*: }"
-            echo "::error file=$file,line=$ln,col=$col::$msg"
+          echo "::error ::clippy exit status $status; log size $(wc -c < /tmp/clippy.log) bytes; $(wc -l < /tmp/clippy.log) lines"
+          head -20 /tmp/clippy.log | while IFS= read -r line; do
+            echo "::warning ::HEAD| $line"
           done
-          # The lint identifiers themselves (from the = note: lines).
-          grep -oE "clippy::[a-z_0-9]+" /tmp/clippy.log | sort -u | head -20 | while IFS= read -r lint; do
-            echo "::warning::$lint flagged by this run"
+          tail -30 /tmp/clippy.log | while IFS= read -r line; do
+            echo "::warning ::TAIL| $line"
           done
           exit $status
 
