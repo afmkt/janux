@@ -618,6 +618,53 @@ impl Tenant {
             + social.len())
     }
 
+    /// UUID-keyed variant of [`login_factor_count`] (credential-first):
+    /// counts the login factors of the user with the given id via direct
+    /// `user_id` filters — no name resolution, so a nameless account is
+    /// countable too. Same semantics: emails/mobiles/bindings count every
+    /// row; passkeys/TOTPs count active rows only. Used by the self-service
+    /// last-factor guards.
+    pub async fn login_factor_count_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+    ) -> Result<usize> {
+        use crate::email::Email;
+        use crate::otp::OTP;
+        use crate::passkey::Passkey;
+        use crate::social::OAuth2;
+        use crate::totp::Totp;
+
+        let emails = Email::filter(Email::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await?;
+        let mobiles = OTP::filter(OTP::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await?;
+        let passkeys = Passkey::filter(
+            Passkey::fields()
+                .user_id()
+                .eq(user_id)
+                .and(Passkey::fields().domain_id().eq(domain))
+                .and(Passkey::fields().active().eq(true)),
+        )
+        .exec(&mut self.database)
+        .await?;
+        let totps = Totp::filter(
+            Totp::fields()
+                .user_id()
+                .eq(user_id)
+                .and(Totp::fields().domain_id().eq(domain))
+                .and(Totp::fields().active().eq(true)),
+        )
+        .exec(&mut self.database)
+        .await?;
+        let social = OAuth2::filter(OAuth2::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await?;
+        Ok(emails.len() + mobiles.len() + passkeys.len() + totps.len() + social.len())
+    }
+
     pub async fn new(name: &str, db: toasty::Db) -> Result<Tenant> {
         let mut ret = Tenant {
             name: name.to_string(),

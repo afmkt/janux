@@ -626,11 +626,9 @@ impl Tenant {
 
     pub async fn all_oauth2(&mut self, username: Option<&str>) -> Result<Vec<OAuth2>> {
         if let Some(user_name) = username {
+            // Legacy name-based entry: resolve, then list by id.
             let user = self.user(user_name).await?;
-            OAuth2::filter(OAuth2::fields().user_id().eq(user.id))
-                .exec(&mut self.database)
-                .await
-                .map_err(Into::into)
+            self.all_oauth2_for_user(user.id).await
         } else {
             // Shared-DB scoping: OAuth2 carries no tenant_id column, so a
             // tenant's bindings are those whose PROVIDER belongs to it
@@ -653,6 +651,15 @@ impl Tenant {
             .await
             .map_err(Into::into)
         }
+    }
+
+    /// UUID-keyed core (credential-first): lists one user's bindings by id —
+    /// no name resolution, so a nameless account lists too.
+    pub async fn all_oauth2_for_user(&mut self, user_id: uuid::Uuid) -> Result<Vec<OAuth2>> {
+        OAuth2::filter(OAuth2::fields().user_id().eq(user_id))
+            .exec(&mut self.database)
+            .await
+            .map_err(Into::into)
     }
 
     /// Look up the user an IdP identity is bound to: the
@@ -732,17 +739,34 @@ impl Tenant {
     /// Remove every binding of one provider for a user (self-service unlink:
     /// the holder knows the provider, not the IdP subject). Mirrors
     /// [`oauth2_delete`], which keys on the `(provider, subject)` pair.
+    ///
+    /// Transitional: superseded by [`oauth2_delete_by_provider_for_user`]
+    /// for the session-scoped handler; retained until the name-based flows
+    /// are removed wholesale.
+    #[allow(dead_code)]
     pub async fn oauth2_delete_by_provider(
         &mut self,
         user_name: &str,
         provider: &uuid::Uuid,
     ) -> Result<()> {
+        // Legacy name-based entry: resolve, then delete by id.
         let user = self.user(user_name).await?;
+        self.oauth2_delete_by_provider_for_user(user.id, provider)
+            .await
+    }
+
+    /// UUID-keyed core (credential-first): removes the bindings by id —
+    /// works for nameless accounts, never touches another user's bindings.
+    pub async fn oauth2_delete_by_provider_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        provider: &uuid::Uuid,
+    ) -> Result<()> {
         OAuth2::filter(
             OAuth2::fields()
                 .provider_id()
                 .eq(provider)
-                .and(OAuth2::fields().user_id().eq(user.id)),
+                .and(OAuth2::fields().user_id().eq(user_id)),
         )
         .delete()
         .exec(&mut self.database)
@@ -2192,19 +2216,29 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     // Sudo gate (G-132): stripping a login factor needs a freshly
     // authenticated session — a stolen-and-rotated session must not be able
     // to lock the victim out.
+    // Credential-first: the session's own UUID is the actor — the
+    // transitional username claim is empty for nameless accounts.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         Ok(v) if !crate::verify::session_is_fresh(v) => {
             crate::verify::mark_reauth_required(res);
             res.render(Json(ApiProblem::forbidden()));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -2227,12 +2261,17 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     // Last-factor guard: refuse a removal that would leave no login factor.
     // Fail closed — an uncomputable count refuses rather than risk a lockout.
-    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+    if tenant
+        .login_factor_count_for_user(user, &domain)
+        .await
+        .unwrap_or(0)
+        <= 1
+    {
         crate::audit::record_target_detail(
             res,
             "credential",
             &format!("social:{provider}"),
-            &format!("user={user},flow=unlink-self,refused=last-factor"),
+            &format!("user={uid},flow=unlink-self,refused=last-factor"),
         );
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(
@@ -2244,9 +2283,9 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         res,
         "credential",
         &format!("social:{provider}"),
-        &format!("user={user},flow=unlink-self"),
+        &format!("user={uid},flow=unlink-self"),
     );
-    match tenant.oauth2_delete_by_provider(&user, &provider).await {
+    match tenant.oauth2_delete_by_provider_for_user(user, &provider).await {
         Ok(()) => {
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(())));
@@ -2301,25 +2340,34 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
     if let Some(req_request) = crate::utils::extract::<AllIdentityRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name`, else the caller's own user.
-        let target_name = match &caller {
-            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
-            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        // Resolve the target: an explicit `name` (admin naming a target),
+        // else the caller's OWN user via the session UUID (credential-first
+        // — the transitional username claim is empty for nameless accounts).
+        let explicit = req_request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let target = match (&caller, explicit) {
+            (crate::role::Caller::Jwt(d), None) => match uuid::Uuid::parse_str(&d.user) {
+                Ok(id) => tenant.user_by_id(id).await.ok(),
+                Err(_) => None,
+            },
+            (_, Some(n)) => tenant.user(n).await.ok(),
+            _ => None,
         };
-        crate::audit::record_target_detail(
-            res,
-            "credential",
-            "list",
-            &format!("user={},flow=list", target_name),
-        );
-        if !target_name.is_empty()
-            && let Ok(target) = tenant.user(&target_name).await
-        {
+        if let Some(target) = target {
+            crate::audit::record_target_detail(
+                res,
+                "credential",
+                "list",
+                &format!("user={},flow=list", target.id),
+            );
             if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
                 crate::utils::render_admin_error(res, e);
                 return;
             }
-            if let Ok(data) = tenant.all_oauth2(Some(target_name.as_str())).await {
+            if let Ok(data) = tenant.all_oauth2_for_user(target.id).await {
                 let tmp: Vec<IdentityEntry> = data
                     .iter()
                     .map(|a| IdentityEntry {

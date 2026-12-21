@@ -584,12 +584,28 @@ impl Tenant {
         }
     }
 
+    /// Transitional: superseded by [`user_activate_self_by_id`] for the
+    /// session-scoped handlers; retained until the name-based flows are
+    /// removed wholesale.
+    #[allow(dead_code)]
     pub async fn user_activate_self(
         &mut self,
         caller: &crate::role::Caller,
         name: &str,
     ) -> Result<()> {
+        // Legacy name-based entry: resolve, then act by id.
         let user = self.user(name).await?;
+        self.user_activate_self_by_id(caller, user.id).await
+    }
+    /// UUID-keyed core (credential-first): self-activation by id, so a
+    /// nameless account can manage its own state. Identity is checked BY ID
+    /// (`require_self`), never by name.
+    pub async fn user_activate_self_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        let user = self.user_by_id(user_id).await?;
         Self::require_self(caller, &user)?;
         User::update_by_id(user.id)
             .active(true)
@@ -599,16 +615,29 @@ impl Tenant {
             .map_err(Into::into)
     }
 
+    /// Transitional: superseded by [`user_deactivate_self_by_id`] for the
+    /// session-scoped handlers; retained until the name-based flows are
+    /// removed wholesale.
+    #[allow(dead_code)]
     pub async fn user_deactivate_self(
         &mut self,
         caller: &crate::role::Caller,
         name: &str,
     ) -> Result<()> {
         let user = self.user(name).await?;
+        self.user_deactivate_self_by_id(caller, user.id).await
+    }
+
+    /// UUID-keyed core (credential-first): self-deactivation by id. The
+    /// API-key cascade is unchanged (a key must never outlive its owner).
+    pub async fn user_deactivate_self_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        let user = self.user_by_id(user_id).await?;
         Self::require_self(caller, &user)?;
-        // Same API-key cascade as `user_deactivate`: self-deactivation takes
-        // the user's long-lived keys with it (they cannot drain on their own).
-        self.retire_user_api_keys(user.id).await?;
+        self.retire_user_api_keys(user_id).await?;
         User::update_by_id(user.id)
             .active(false)
             .exec(&mut self.database)
@@ -617,17 +646,30 @@ impl Tenant {
             .map_err(Into::into)
     }
 
+    /// Transitional: superseded by [`user_delete_self_by_id`] for the
+    /// session-scoped handlers; retained until the name-based flows are
+    /// removed wholesale.
+    #[allow(dead_code)]
     pub async fn user_delete_self(
         &mut self,
         caller: &crate::role::Caller,
         name: &str,
     ) -> Result<()> {
         let user = self.user(name).await?;
+        self.user_delete_self_by_id(caller, user.id).await
+    }
+
+    /// UUID-keyed core (credential-first): self-deletion by id. Same owned-
+    /// client and API-key cascades as the name-based entry — required
+    /// references must never dangle, and a key must never outlive its owner.
+    pub async fn user_delete_self_by_id(
+        &mut self,
+        caller: &crate::role::Caller,
+        user_id: uuid::Uuid,
+    ) -> Result<()> {
+        let user = self.user_by_id(user_id).await?;
         Self::require_self(caller, &user)?;
-        // Same owned-client cascade as `user_delete`: self-deletion takes the
-        // user's clients with it — required references must never dangle.
         self.oauth2client_cascade_delete_owned(user.id).await?;
-        // …and the same API-key cascade: a key must never outlive its owner.
         self.revoke_user_api_keys(user.id).await?;
         User::delete_by_id(&mut self.database, user.id)
             .await
@@ -982,20 +1024,29 @@ pub async fn delete_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
             return;
         }
     };
-    let user_name = match &caller {
-        crate::role::Caller::Jwt(data) => data.username.clone(),
+    // Credential-first: the session's own UUID identifies the caller — the
+    // transitional username claim is empty for nameless accounts.
+    let user_id = match &caller {
+        crate::role::Caller::Jwt(data) => match uuid::Uuid::parse_str(&data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         _ => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
-    crate::audit::record_target_detail(res, "user", &user_name, "self delete");
+    crate::audit::record_target_detail(res, "user", &user_id.to_string(), "self delete");
     let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state).unwrap_or("");
     if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
         // self-deletion is identity-checked, not level-gated.
-        match tenant.user_delete_self(&caller, &user_name).await {
+        match tenant.user_delete_self_by_id(&caller, user_id).await {
             Ok(_) => {
                 let resp = ApiResponse::ok(());
                 res.status_code(StatusCode::OK);
@@ -1108,8 +1159,17 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    let user_name = match &caller {
-        crate::role::Caller::Jwt(data) => data.username.clone(),
+    // Credential-first: the session's own UUID identifies the caller — the
+    // transitional username claim is empty for nameless accounts.
+    let user_id = match &caller {
+        crate::role::Caller::Jwt(data) => match uuid::Uuid::parse_str(&data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         _ => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
@@ -1122,7 +1182,7 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
             crate::audit::record_target_detail(
                 res,
                 "user",
-                &user_name,
+                &user_id.to_string(),
                 &format!("self active={}", body.active),
             );
             let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
@@ -1137,7 +1197,7 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
                     // stays allowed. Reading the user record here is fine:
                     // this endpoint is the central authority, unlike the
                     // distributed token-verification path.
-                    if let Ok(user) = tenant.user(&user_name).await
+                    if let Ok(user) = tenant.user_by_id(user_id).await
                         && !user.active
                     {
                         let err = ApiProblem::validation_error("Account is deactivated");
@@ -1147,7 +1207,11 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
                     }
                     // self-activation is identity-checked, not
                     // level-gated.
-                    if tenant.user_activate_self(&caller, &user_name).await.is_ok() {
+                    if tenant
+                        .user_activate_self_by_id(&caller, user_id)
+                        .await
+                        .is_ok()
+                    {
                         let resp = ApiResponse::ok(());
                         res.status_code(StatusCode::OK);
                         res.render(Json(resp));
@@ -1155,7 +1219,7 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
                     }
                 } else {
                     if tenant
-                        .user_deactivate_self(&caller, &user_name)
+                        .user_deactivate_self_by_id(&caller, user_id)
                         .await
                         .is_ok()
                     {

@@ -164,11 +164,22 @@ impl Tenant {
 
     /// Deactivate all passkeys for a user in a realm.
     pub async fn deactivate_passkeys(&mut self, user: &str, domain: &str) -> Result<()> {
+        // Legacy name-based entry: resolve, then act by id.
         let user = self.user(user).await?;
+        self.deactivate_passkeys_for_user_id(user.id, domain).await
+    }
+
+    /// UUID-keyed core (credential-first): deactivates by id — works for
+    /// nameless accounts, never touches another user's credentials.
+    pub async fn deactivate_passkeys_for_user_id(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+    ) -> Result<()> {
         toasty::update!(Passkey::filter(
             Passkey::fields()
                 .user_id()
-                .eq(user.id)
+                .eq(user_id)
                 .and(Passkey::fields().domain_id().eq(domain))
         ) { active: false })
         .exec(&mut self.database)
@@ -907,6 +918,8 @@ pub async fn deactivate(req: &mut Request, depot: &mut Depot, res: &mut Response
     )
 )]
 pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Credential-first: the session's own UUID is the actor — the
+    // transitional username claim is empty for nameless accounts.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         // G-132 sudo mode: wiping every passkey of an account requires a
         // freshly AUTHENTICATED session — a stolen-and-rotated session
@@ -916,13 +929,21 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             res.render(Json(ApiProblem::forbidden()));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -931,10 +952,10 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         res,
         "credential",
         "passkey",
-        &format!("user={user},flow=remove-all"),
+        &format!("user={uid},flow=remove-all"),
     );
     if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
-        && tenant.deactivate_passkeys(&user, &domain).await.is_ok()
+        && tenant.deactivate_passkeys_for_user_id(user, &domain).await.is_ok()
     {
         res.status_code(StatusCode::OK);
         res.render(Json(ApiResponse::ok(String::new())));

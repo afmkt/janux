@@ -146,17 +146,38 @@ impl Tenant {
         limit: usize,
         offset: usize,
     ) -> Result<Page<OTP>> {
+        // Legacy name-based entry: resolve, then page by id. Session-scoped
+        // handlers hold the session's UUID and call the `_for_user` core.
+        match user {
+            Some(name) => {
+                let uid = self.user(name).await?.id;
+                self.mobiles_page_for_user(uid, limit, offset).await
+            }
+            None => {
+                // Shared-DB scoping: never list every tenant's mobiles.
+                let (fetch, offset) = crate::utils::page_bounds(limit, offset);
+                let rows = OTP::filter(OTP::fields().tenant_id().eq(&self.name))
+                    .order_by(OTP::fields().id().asc())
+                    .limit(fetch)
+                    .offset(offset)
+                    .exec(&mut self.database)
+                    .await
+                    .map_err::<anyhow::Error, _>(Into::into)?;
+                Ok(Page::from_rows(rows, limit, offset))
+            }
+        }
+    }
+
+    /// UUID-keyed core (credential-first): pages one user's mobiles by id —
+    /// no name resolution, so a nameless account lists too.
+    pub async fn mobiles_page_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<OTP>> {
         let (fetch, offset) = crate::utils::page_bounds(limit, offset);
-        let uid = match user {
-            Some(name) => Some(self.user(name).await?.id),
-            None => None,
-        };
-        let query = match uid {
-            Some(user_id) => OTP::filter(OTP::fields().user_id().eq(user_id)),
-            // Shared-DB scoping: never list every tenant's mobiles.
-            None => OTP::filter(OTP::fields().tenant_id().eq(&self.name)),
-        };
-        let rows = query
+        let rows = OTP::filter(OTP::fields().user_id().eq(user_id))
             .order_by(OTP::fields().id().asc())
             .limit(fetch)
             .offset(offset)
@@ -205,15 +226,26 @@ impl Tenant {
         }
     }
     pub async fn mobile_delete(&mut self, user_name: &str, mobile: &str) -> Result<()> {
-        // G-105: fold the input so any spelling of a stored number works.
+        // Legacy name-based entry: resolve, then delete by id.
+        let user = self.user(user_name).await?;
+        self.mobile_delete_for_user(user.id, mobile).await
+    }
+
+    /// UUID-keyed delete (credential-first): removes the row only when
+    /// `user_id` owns it — works for nameless accounts, never touches
+    /// another user's number. G-105 canonicalization lives here.
+    pub async fn mobile_delete_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        mobile: &str,
+    ) -> Result<()> {
         let mobile =
             canonical_mobile(mobile).ok_or_else(|| anyhow::anyhow!("invalid mobile number"))?;
-        let user = self.user(user_name).await?;
         OTP::filter(
             OTP::fields()
                 .id()
                 .eq(mobile)
-                .and(OTP::fields().user_id().eq(user.id)),
+                .and(OTP::fields().user_id().eq(user_id)),
         )
         .delete()
         .exec(&mut self.database)
@@ -756,19 +788,29 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     // Sudo gate (G-132): stripping a login factor needs a freshly
     // authenticated session — a stolen-and-rotated session must not be able
     // to lock the victim out.
+    // Credential-first: the session's own UUID is the actor — the
+    // transitional username claim is empty for nameless accounts.
     let user = match depot.get_typed_mut::<JwtVerify>() {
         Ok(v) if !crate::verify::session_is_fresh(v) => {
             crate::verify::mark_reauth_required(res);
             res.render(Json(ApiProblem::forbidden()));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(ApiProblem::unauthorized()));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(ApiProblem::unauthorized()));
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -791,12 +833,17 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     };
     // Last-factor guard: refuse a removal that would leave no login factor.
     // Fail closed — an uncomputable count refuses rather than risk a lockout.
-    if tenant.login_factor_count(&user, &domain).await.unwrap_or(0) <= 1 {
+    if tenant
+        .login_factor_count_for_user(user, &domain)
+        .await
+        .unwrap_or(0)
+        <= 1
+    {
         crate::audit::record_target_detail(
             res,
             "credential",
             &format!("mobile:{mobile}"),
-            &format!("user={user},flow=remove-self,refused=last-factor"),
+            &format!("user={uid},flow=remove-self,refused=last-factor"),
         );
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(
@@ -808,9 +855,9 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
         res,
         "credential",
         &format!("mobile:{mobile}"),
-        &format!("user={user},flow=remove-self"),
+        &format!("user={uid},flow=remove-self"),
     );
-    match tenant.mobile_delete(&user, &mobile).await {
+    match tenant.mobile_delete_for_user(user, &mobile).await {
         Ok(()) => {
             res.status_code(StatusCode::OK);
             res.render(Json(ApiResponse::ok(())));
@@ -871,30 +918,39 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
     if let Some(req_request) = crate::utils::extract::<AllMobileRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name`, else the caller's own user.
-        let target_name = match &caller {
-            crate::role::Caller::Jwt(d) => req_request.name.clone().unwrap_or(d.username.clone()),
-            crate::role::Caller::Bootstrap => req_request.name.clone().unwrap_or_default(),
+        // Resolve the target: an explicit `name` (admin naming a target),
+        // else the caller's OWN user via the session UUID (credential-first
+        // — the transitional username claim is empty for nameless accounts).
+        let explicit = req_request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let target = match (&caller, explicit) {
+            (crate::role::Caller::Jwt(d), None) => match uuid::Uuid::parse_str(&d.user) {
+                Ok(id) => tenant.user_by_id(id).await.ok(),
+                Err(_) => None,
+            },
+            (_, Some(n)) => tenant.user(n).await.ok(),
+            _ => None,
         };
-        crate::audit::record_target_detail(
-            res,
-            "credential",
-            "list",
-            &format!("user={},flow=list", target_name),
-        );
-        // Gate: a non-admin may name only its own user; an admin any user. The
-        // target is always resolved, so the page is single-owner and the
-        // entry's owner comes from the resolved target, not the (unloaded)
-        // deferred `OTP.user` join.
-        if !target_name.is_empty()
-            && let Ok(target) = tenant.user(&target_name).await
-        {
+        if let Some(target) = target {
+            crate::audit::record_target_detail(
+                res,
+                "credential",
+                "list",
+                &format!("user={},flow=list", target.id),
+            );
+            // Gate: a non-admin may name only its own user; an admin any user. The
+            // target is always resolved, so the page is single-owner and the
+            // entry's owner comes from the resolved target, not the (unloaded)
+            // deferred `OTP.user` join.
             if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
                 crate::utils::render_admin_error(res, e);
                 return;
             }
             if let Ok(page) = tenant
-                .mobiles_page(Some(target_name.as_str()), limit, offset)
+                .mobiles_page_for_user(target.id, limit, offset)
                 .await
             {
                 let owner = target.name.clone().unwrap_or_default();
@@ -1017,7 +1073,9 @@ fn generate_otp_code() -> String {
 pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let err_msg: String;
     // session-gated — the identity comes from the validated session
-    // (hoop), never from the request body.
+    // (hoop), never from the request body. Credential-first: the session's
+    // own UUID anchors the ceremony (the transitional username claim is
+    // empty for nameless accounts).
     let user = match depot.get_typed_mut::<JwtVerify>() {
         // G-132 sudo mode: attaching a login credential requires a freshly
         // AUTHENTICATED session, not a merely rotated one — a stolen
@@ -1032,7 +1090,19 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         }
-        Ok(v) => v.jwt_data.username.clone(),
+        Ok(v) => match uuid::Uuid::parse_str(&v.jwt_data.user) {
+            Ok(id) => id,
+            Err(_) => {
+                res.status_code(StatusCode::UNAUTHORIZED);
+                res.render(Json(MobileResponse {
+                    ok: false,
+                    code: StatusCode::UNAUTHORIZED.as_u16(),
+                    msg: "Unauthorized: no valid session".to_string(),
+                    jwt: None,
+                }));
+                return;
+            }
+        },
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(MobileResponse {
@@ -1044,6 +1114,7 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
     };
+    let uid = user.to_string();
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
@@ -1054,7 +1125,7 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             res,
             "credential",
             &format!("mobile:{}", req_request.mobile),
-            &format!("user={user},flow=add"),
+            &format!("user={uid},flow=add"),
         );
         // G-105: canonicalize at the boundary (see the request flow) —
         // the ceremony token, throttle key and storage all carry one
@@ -1112,7 +1183,10 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         .jwt_authenticate(
                             issuer.as_str(),
                             domain.as_str(),
-                            &user,
+                            // Credential-first: the ceremony's sub is the
+                            // session user's UUID — the binding `add_verify`
+                            // checks, never a name.
+                            &uid,
                             &OtpAddData {
                                 mobile: mobile.clone(),
                             },
@@ -1176,8 +1250,10 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 )]
 pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let err_msg: String;
-    let user = match depot.get_typed_mut::<JwtVerify>() {
-        Ok(v) => v.jwt_data.username.clone(),
+    // Credential-first: the session's own UUID is the actor and the
+    // ceremony binding — no name resolution anywhere in this flow.
+    let uid = match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) => v.jwt_data.user.clone(),
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(MobileResponse {
@@ -1189,24 +1265,38 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
+    let Ok(user_id) = uuid::Uuid::parse_str(&uid) else {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        res.render(Json(MobileResponse {
+            ok: false,
+            code: StatusCode::UNAUTHORIZED.as_u16(),
+            msg: "Unauthorized: no valid session".to_string(),
+            jwt: None,
+        }));
+        return;
+    };
     let state = depot.get_typed_mut::<ServerState>().unwrap();
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
     if let Some(verify_request) = crate::utils::extract::<MobileAddVerifyRequest>(req, None).await {
-        crate::audit::record_target_detail(res, "auth", &user, "factor=otp,flow=add");
+        crate::audit::record_target_detail(res, "auth", &uid, "factor=otp,flow=add");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
             let stored = OTP_CODE_CACHE
                 .get_one_shot(&format!("otp_add:{}:{}", domain, verify_request.token))
                 .await;
             if let Some(stored_code) = stored
                 && let Ok(data) = tenant
-                    .jwt_verify::<OtpAddData>(&issuer, &user, &verify_request.token)
+                    .jwt_verify::<OtpAddData>(&issuer, &uid, &verify_request.token)
                     .await
                 && stored_code == verify_request.code
             {
-                if tenant.mobile_create(&user, &data.mobile).await.is_ok() {
+                if tenant
+                    .mobile_create_for_user(user_id, &data.mobile)
+                    .await
+                    .is_ok()
+                {
                     res.status_code(StatusCode::OK);
                     res.render(Json(MobileResponse {
                         ok: true,
@@ -2179,6 +2269,15 @@ mod tests {
         assert!(tenant.user_by_mobile("13911112222").await.is_err());
     }
 
+    /// Resolve a fixture user's UUID from the live tenant — session
+    /// injectors must present the REAL id: credential-first handlers parse
+    /// `jwt_data.user` by id, never by name. The tenant guard is scoped so
+    /// it drops before the handler re-acquires it.
+    async fn session_user_id(state: &crate::server::ServerState, name: &str) -> String {
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        tenant.user(name).await.expect(name).id.to_string()
+    }
+
     /// Stands in for a session whose authentication is OLDER than the sudo
     /// window (G-132) — the shape a stolen-and-rotated chain presents
     /// (`refresh_jwt` preserves the original `auth_time`).
@@ -2189,10 +2288,12 @@ mod tests {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
+                user: uid,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::new(),
@@ -2460,10 +2561,12 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
+                user: uid,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::OTP.as_str().to_string()]),
@@ -2484,10 +2587,12 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = session_user_id(state, "bob").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "bob".to_string(),
+                user: uid,
                 username: "bob".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::OTP.as_str().to_string()]),
@@ -2511,10 +2616,12 @@ endpoint = "127.0.0.1:9"
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        let state = depot.get_typed::<crate::server::ServerState>().expect("state");
+        let uid = session_user_id(state, "alice").await;
         depot.insert_typed(JwtVerify {
             can_access: true,
             jwt_data: crate::db::JwtData {
-                user: "alice".to_string(),
+                user: uid,
                 username: "alice".to_string(),
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::from([AuthType::OTP.as_str().to_string()]),
@@ -2547,6 +2654,12 @@ endpoint = "127.0.0.1:9"
     async fn add_refuses_an_owned_mobile() {
         use salvo::test::ResponseExt;
         let (state, _tmp) = otp_test_env().await;
+        {
+            // The session injector presents bob's REAL id (credential-first
+            // handlers parse `jwt_data.user` by id), so bob must exist.
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            tenant.user_create("bob").await.expect("bob");
+        }
         let service = otp_add_service(state, inject_bob_session);
 
         // alice owns MOBILE (seeded by otp_test_env).
@@ -2564,7 +2677,9 @@ endpoint = "127.0.0.1:9"
     }
 
     /// Mint an add-ceremony token the way `add` does (minus the SMS hop)
-    /// and register its code under the `otp_add:` namespace.
+    /// and register its code under the `otp_add:` namespace. Credential-first:
+    /// the ceremony's `sub` is the user's UUID — the binding `add_verify`
+    /// checks against the completing session.
     async fn issue_add_ceremony(
         state: &crate::server::ServerState,
         user: &str,
@@ -2572,11 +2687,12 @@ endpoint = "127.0.0.1:9"
         code: &str,
     ) -> String {
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let uid = tenant.user(user).await.expect("user").id.to_string();
         let token = tenant
             .jwt_authenticate(
                 TEST_ISSUER,
                 DOMAIN,
-                user,
+                &uid,
                 &OtpAddData {
                     mobile: mobile.to_string(),
                 },

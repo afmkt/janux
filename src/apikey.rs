@@ -776,25 +776,23 @@ async fn gate_target_user(
             return None;
         }
     };
-    // A named target must be non-blank; absent that, fall back to the caller's
-    // own user. `Bootstrap` (the seed path, never an HTTP caller) has no self,
-    // so it requires an explicit name.
-    let target_name = match (&caller, &body_name) {
-        (_, Some(n)) if !n.trim().is_empty() => n.trim().to_string(),
-        (Caller::Jwt(d), _) => d.username.clone(),
-        _ => {
-            res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::bad_request("no target user named")));
-            return None;
-        }
+    // A named target must be non-blank; absent that, fall back to the
+    // caller's OWN user — resolved BY ID (credential-first; the transitional
+    // username claim is empty for nameless accounts). `Bootstrap` (the seed
+    // path, never an HTTP caller) has no self, so it requires an explicit
+    // name.
+    let target = match (&caller, &body_name) {
+        (_, Some(n)) if !n.trim().is_empty() => tenant.user(n.trim()).await.ok(),
+        (Caller::Jwt(d), _) => match uuid::Uuid::parse_str(&d.user) {
+            Ok(id) => tenant.user_by_id(id).await.ok(),
+            Err(_) => None,
+        },
+        _ => None,
     };
-    let target = match tenant.user(&target_name).await {
-        Ok(u) => u,
-        Err(_) => {
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(Json(ApiProblem::not_found("unknown user")));
-            return None;
-        }
+    let Some(target) = target else {
+        res.status_code(StatusCode::NOT_FOUND);
+        res.render(Json(ApiProblem::not_found("unknown user")));
+        return None;
     };
     if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
         crate::utils::render_admin_error(res, e);
