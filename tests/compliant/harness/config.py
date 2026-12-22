@@ -37,8 +37,8 @@ name = "{tenant}"
 domains = [{{ id = "{domain}", cors = [] }}]
 roles = ["root", "admin", "scim", "dcr", "user", "guest"]
 users = [
-    {{ name = "admin@{domain}", active = true, roles = ["admin", "dcr"], email = "admin@{domain}" }},
-    {{ name = "user@{domain}", active = true, roles = ["user"] }},
+    {{ external_id = "admin@{domain}", active = true, roles = ["admin", "dcr"], email = "admin@{domain}" }},
+    {{ external_id = "user@{domain}", active = true, roles = ["user"] }},
 ]
 {policies}
 [seed.resend]

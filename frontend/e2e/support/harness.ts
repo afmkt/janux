@@ -218,14 +218,14 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
         ...rows,
         ']',
         'users = [',
-        '     { name = "admin", active = true, roles = ["root","admin","user"], email = "admin@example.com" },',
-        '     { name = "user", active = true, roles = ["user"], email = "user@example.com" },',
+        '     { external_id = "admin", active = true, roles = ["root","admin","user"], email = "admin@example.com" },',
+        '     { external_id = "user", active = true, roles = ["user"], email = "user@example.com" },',
         // Dedicated admin identity for the captcha spec: the magic-link
         // mailbox budget is 3 sends / 60 s per RECIPIENT, and admin.spec /
         // clients.spec / login.spec already spend admin@example.com's window
         // — a fourth sign-in through that mailbox would 429 the suite.
         // secadmin@example.com keeps the captcha test off that budget.
-        '     { name = "secadmin", active = true, roles = ["admin"], email = "secadmin@example.com" }',
+        '     { external_id = "secadmin", active = true, roles = ["admin"], email = "secadmin@example.com" }',
         ']',
         '',
         '[seed.resend]',
