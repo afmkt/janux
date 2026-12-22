@@ -68,7 +68,7 @@ janux resolves every configuration item from janux.toml once at boot:
   `[seed.smtp]` `template` names the body template. Resolution per send: the
   same `pages_dir` chain as the pages (`{root}/{domain-id}/{template}` →
   `{root}/{template}` → embedded under the configured name), then embedded
-  `verify.html` as the last-resort default. At render time the
+  `email-template.html` as the last-resort default. At render time the
   domain-resolved `brand.css` (`--janux-*` literal tokens, scanned generically)
   and `brand.json` (name; logo → absolute `logo_url`) are injected as the Tera
   `brand` object, so email and pages re-brand from one place. Operations guide:

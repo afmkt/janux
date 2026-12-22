@@ -82,7 +82,7 @@ mail_backend = "smtp"
 host = "mailpit"              # the Mailpit container, on the compose network
 port = 1025                  # Mailpit SMTP (plain, no TLS)
 from = "noreply@example.com"
-template = "verify.html"
+template = "email-template.html"
 # Where B's magic link lands: B's own hosted login, on B's own hostname.
 verify_url = "https://app.local/login"
 tls = "plain"

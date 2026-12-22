@@ -444,7 +444,7 @@ fn scan_janux_tokens(css: &str, into: &mut BTreeMap<String, String>) {
 
 /// Bundled-default fallbacks for a chain read: the frontend embed serves the
 /// shipped slot defaults (`brand.css`, `brand.json`, `i18n/*.json`) AND the
-/// shipped email template (`verify.html`) — one embed for every slot, the
+/// shipped email template (`email-template.html`) — one embed for every slot, the
 /// frontend dist copied verbatim from `frontend/public/` at build time.
 fn embedded_slots(rel: &str) -> Vec<Vec<u8>> {
     Assets::get(rel)
@@ -476,8 +476,8 @@ fn resolve_brand(pages: Option<&DomainPages>) -> BrandContext {
 /// Resolve the email template for `lang`: the configured `template` name
 /// goes through the SAME chain as every other slot — domain subdir, tenant
 /// root, embedded — per candidate name: the language VARIANT
-/// (`verify.de.html` from a `verify.html` base), the base name, and finally
-/// the embedded `verify.html` as the last-resort default. Language variants
+/// (`email-template.de.html` from an `email-template.html` base), the base name, and finally
+/// the embedded `email-template.html` as the last-resort default. Language variants
 /// are whole-template forks: email copy is markup-bound
 /// ("…expire in `<strong>15 minutes</strong>`…"), so unlike UI strings it is
 /// not extracted into flat locale keys (docs/customization.md, #6). The old
@@ -492,8 +492,8 @@ fn read_template_lang(base: &str, lang: &str, pages: Option<&DomainPages>) -> Op
         names.push(format!("{stem}.{lang}.html"));
     }
     names.push(base.to_string());
-    if !names.iter().any(|n| n == "verify.html") {
-        names.push("verify.html".to_string());
+    if !names.iter().any(|n| n == "email-template.html") {
+        names.push("email-template.html".to_string());
     }
     for name in &names {
         if let Some(data) = crate::pages::read_chain(pages, name, &embedded_slots(name))
@@ -508,7 +508,7 @@ fn read_template_lang(base: &str, lang: &str, pages: Option<&DomainPages>) -> Op
 /// Boot-time validation (#7): parse whatever `base` resolves to with Tera —
 /// a SYNTAX error fails the boot fail-closed, exactly like `cookie_scope`.
 /// An unresolvable name is not an error (the chain's last-resort embedded
-/// `verify.html` always resolves); the missing-`{{ link }}` check is
+/// `email-template.html` always resolves); the missing-`{{ link }}` check is
 /// send-time and WARNS instead — a heuristic must not brick a boot.
 pub fn validate_template(base: &str, pages: Option<&DomainPages>) -> Result<()> {
     let Some(html) = read_template_lang(base, "en", pages) else {
@@ -770,7 +770,7 @@ async fn prepare_magic_link<'a>(
     .map_err(|e| format!("Invalid verify_url in email config: {e}"))?;
     let brand = resolve_brand(pages);
     let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
-        "No email template resolvable — check the `template` config and the embedded verify.html",
+        "No email template resolvable — check the `template` config and the embedded email-template.html",
     )?;
     let content = render_email(
         mailer.common(),
@@ -1571,7 +1571,7 @@ async fn prepare_add_email_ceremony(
     .map_err(|e| format!("Invalid verify_url in email config: {e}"))?;
     let brand = resolve_brand(pages);
     let template = read_template_lang(mailer.common().template.as_str(), lang, pages).ok_or(
-        "No email template resolvable — check the `template` config and the embedded verify.html",
+        "No email template resolvable — check the `template` config and the embedded email-template.html",
     )?;
     let content = render_email(
         mailer.common(),
@@ -3418,7 +3418,7 @@ base_url = "{base_url}"
     fn shipped_template_renders_with_seeded_brand() {
         let cfg = MailCommon {
             from: "noreply@example.com".into(),
-            template: "verify.html".into(),
+            template: "email-template.html".into(),
             verify_url: "http://localhost/email/verify".into(),
         };
         let html = render_email(
@@ -3426,7 +3426,7 @@ base_url = "{base_url}"
             "alice@example.com",
             "Janux login",
             "http://localhost/l?token=t",
-            &read_template_lang("verify.html", "en", None).expect("embedded template"),
+            &read_template_lang("email-template.html", "en", None).expect("embedded template"),
             &BrandContext::seeded(),
         )
         .expect("render");
@@ -3444,34 +3444,34 @@ base_url = "{base_url}"
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         // base fork at the root tier
-        std::fs::write(root.join("verify.html"), b"BASE-FORK").expect("write");
+        std::fs::write(root.join("email-template.html"), b"BASE-FORK").expect("write");
         let pages = crate::pages::DomainPages {
             root: root.to_path_buf(),
             domain: root.join("nope"),
         };
         assert_eq!(
-            read_template_lang("verify.html", "de", Some(&pages)).as_deref(),
+            read_template_lang("email-template.html", "de", Some(&pages)).as_deref(),
             Some("BASE-FORK"),
             "no variant anywhere: the base fork wins"
         );
         // domain-tier variant beats the base fork
         std::fs::create_dir_all(root.join("app.test")).expect("mkdir");
-        std::fs::write(root.join("app.test/verify.de.html"), b"VARIANT").expect("write");
+        std::fs::write(root.join("app.test/email-template.de.html"), b"VARIANT").expect("write");
         let pages = crate::pages::DomainPages {
             root: root.to_path_buf(),
             domain: root.join("app.test"),
         };
         assert_eq!(
-            read_template_lang("verify.html", "de", Some(&pages)).as_deref(),
+            read_template_lang("email-template.html", "de", Some(&pages)).as_deref(),
             Some("VARIANT")
         );
         // en never takes the variant
         assert_eq!(
-            read_template_lang("verify.html", "en", Some(&pages)).as_deref(),
+            read_template_lang("email-template.html", "en", Some(&pages)).as_deref(),
             Some("BASE-FORK")
         );
         // nothing on disk: the embedded template is the last resort
-        let html = read_template_lang("verify.html", "de", None).expect("embedded");
+        let html = read_template_lang("email-template.html", "de", None).expect("embedded");
         assert!(html.contains("Verify &amp; Sign In"), "embedded template");
     }
 
@@ -3539,13 +3539,13 @@ base_url = "{base_url}"
     #[test]
     fn validate_template_fails_on_syntax_error() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("verify.html"), b"{% endif %}").expect("write");
+        std::fs::write(dir.path().join("email-template.html"), b"{% endif %}").expect("write");
         let pages = crate::pages::DomainPages {
             root: dir.path().to_path_buf(),
             domain: dir.path().join("nope"),
         };
-        assert!(validate_template("verify.html", Some(&pages)).is_err());
-        assert!(validate_template("verify.html", None).is_ok());
+        assert!(validate_template("email-template.html", Some(&pages)).is_err());
+        assert!(validate_template("email-template.html", None).is_ok());
     }
 
     /// The shipped brand files seed the context even with no `pages_dir`:

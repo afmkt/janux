@@ -62,7 +62,7 @@ pub fn version() -> &'static str {
 /// with [`VERSION_MARKER`]. Returns the number of assets written. ONE embed
 /// carries everything the dump starts from: the frontend dist (`frontend/dist`
 /// — HTML entries, hashed bundles, the shipped `brand.css`/`brand.json`
-/// defaults) AND the email template (`verify.html`, copied verbatim from
+/// defaults) AND the email template (`email-template.html`, copied verbatim from
 /// `frontend/public/` at build time) — the dump is the operator's starting
 /// point for every override slot, templates included.
 ///
@@ -532,7 +532,7 @@ mod tests {
         // The email template rides the SAME embed (it ships in the frontend
         // dist via frontend/public/): it lands beside the frontend files as
         // the operator's starting point for the email slot.
-        assert!(target.join("verify.html").is_file());
+        assert!(target.join("email-template.html").is_file());
         // Re-dump over an existing scaffold is a refresh, not an error.
         dump_frontend(&target).expect("re-dump");
     }

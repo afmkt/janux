@@ -580,8 +580,8 @@ impl ServerState {
         // shipped template fails the boot fail-closed, exactly like
         // cookie_scope. Per-domain configured templates are validated in
         // the seed loop below (through each domain's chain).
-        crate::email::validate_template("verify.html", None)
-            .map_err(|e| anyhow::anyhow!("embedded verify.html does not parse: {e}"))?;
+        crate::email::validate_template("email-template.html", None)
+            .map_err(|e| anyhow::anyhow!("embedded email-template.html does not parse: {e}"))?;
         // File-based per-domain config, resolved once here. Mail/SMS/presets
         // are tenant-level in the seed file but keyed by domain below: every
         // request path resolves domain → tenant anyway, and a tenant whose
@@ -813,7 +813,7 @@ domains = [{ id = "app.boot.test", cors = [], redirect_url = "https://auth.boot.
 [smtp]
 host = "mail.boot.test"
 from = "noreply@boot.test"
-template = "verify.html"
+template = "email-template.html"
 verify_url = "https://boot.test/login"
 
 [alisms]

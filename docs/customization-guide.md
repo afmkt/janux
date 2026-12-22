@@ -24,7 +24,7 @@ never a broken page.
 | `brand.json` | product name + logo reference in the page chrome | fetched by the shell at boot |
 | `logo.svg` / `logo.png` | the logo asset itself | page chrome `<img>`, email `{{ brand.logo_url }}` |
 | `i18n/<locale>.json` | UI strings per language, plus email subjects | SPA fetch at boot; email subject lookup |
-| `verify.html` (+ `verify.<lang>.html`) | email body template | Tera render at send time |
+| `email-template.html` (+ `email-template.<lang>.html`) | email body template | Tera render at send time |
 | `favicon.svg` | browser-tab icon | static asset chain |
 | any other frontend file | full escape hatch — see [Overriding arbitrary files](#overriding-arbitrary-files) | static catch-all |
 
@@ -78,7 +78,7 @@ of one tenant.
 
    This writes the embedded frontend — HTML entries, hashed bundles, and the
    readable slot defaults (`brand.css`, `brand.json`, `i18n/en.json`,
-   `verify.html`, `favicon.svg`) — plus a `.janux-version` marker stamping the
+   `email-template.html`, `favicon.svg`) — plus a `.janux-version` marker stamping the
    binary version that produced them.
 
 2. **Prune to what you override.** The chain falls back per file, so a
@@ -90,7 +90,7 @@ of one tenant.
         ./pages/admin.html ./pages/editor.html
    ```
 
-   Keep `brand.css`, `brand.json`, `verify.html`, `i18n/`. (Deleting the HTML
+   Keep `brand.css`, `brand.json`, `email-template.html`, `i18n/`. (Deleting the HTML
    entries is optional — they only matter if you intend to override them.)
 
 3. **Edit the theme.** In `pages/brand.css`, change one line:
@@ -135,7 +135,7 @@ pages/                        ← pages_dir (tenant root)
   brand.css                   # tenant-wide theme — inherited by every domain
   brand.json                  # tenant-wide identity
   logo.svg
-  verify.html                 # tenant-wide email body
+  email-template.html                 # tenant-wide email body
   i18n/                       # RESERVED name — locale files live here,
     en.json                     # never treat i18n/ as a domain dir
     de.json
@@ -300,7 +300,7 @@ The mail backend's `template` key names the body template:
 host = "smtp.example.com"
 port = 587
 from = "noreply@acme.test"
-template = "verify.html"
+template = "email-template.html"
 verify_url = "https://auth.acme.test/login"
 tls = "required"    # plain | opportunistic | required (default) | implicit (SMTPS, :465)
 ```
@@ -308,7 +308,7 @@ tls = "required"    # plain | opportunistic | required (default) | implicit (SMT
 The name resolves through the same chain as every slot, per send:
 
 ```
-{pages_dir}/{domain-id}/verify.html → {pages_dir}/verify.html → embedded verify.html
+{pages_dir}/{domain-id}/email-template.html → {pages_dir}/email-template.html → embedded email-template.html
 ```
 
 Email is **domain-scoped** while mail *delivery* (relay, `from`) stays
@@ -317,7 +317,7 @@ both template and brand resolve for the same domain.
 
 ### Customizing the body
 
-Fork the dumped `verify.html` and edit it. It is Tera; the context is:
+Fork the dumped `email-template.html` and edit it. It is Tera; the context is:
 
 | Variable | Value |
 |---|---|
@@ -355,11 +355,11 @@ and needs the `fillcolor`/`strokecolor` attributes.
 Subjects are flat strings from the locale files
 (`email.subjectLogin` / `email.subjectConfirm` — see
 [Languages](#languages-i18n)); the body forks whole template **variants**:
-`verify.de.html` → `verify.html` → embedded, through the same chain. The
+`email-template.de.html` → `email-template.html` → embedded, through the same chain. The
 language for a send is the SPA's active locale (sent with the request), falling
 back to the browser's `Accept-Language`, validated against the locales you
 actually ship (file presence). Nothing is persisted. So a German user with
-`pages/i18n/de.json` and `pages/verify.de.html` gets a German subject and a
+`pages/i18n/de.json` and `pages/email-template.de.html` gets a German subject and a
 German body; a domain shipping neither gets the English defaults.
 
 ## Languages: i18n

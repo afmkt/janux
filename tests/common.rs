@@ -441,7 +441,7 @@ users = [
 [seed.resend]
 from = "test@test.com"
 resend_key = "test-key"
-template = "./email/verify.html"
+template = "./email/email-template.html"
 verify_url = "http://localhost/login"
 # Dead address: email ceremonies fail closed and FAST in tests instead of
 # calling the real Resend API with a dummy key.

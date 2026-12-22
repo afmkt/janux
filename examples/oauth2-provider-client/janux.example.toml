@@ -216,10 +216,10 @@ mail_backend = "smtp"
 host = "mailpit"              # the Mailpit container, on the compose network
 port = 1025                  # Mailpit SMTP (plain, no TLS)
 from = "noreply@example.com"
-# Resolved through the pages_dir chain ({root}/{domain-id}/verify.html ->
-# {root}/verify.html -> embedded); with no override file, janux uses its
-# embedded verify.html. See docs/config.md.
-template = "verify.html"
+# Resolved through the pages_dir chain ({root}/{domain-id}/email-template.html ->
+# {root}/email-template.html -> embedded); with no override file, janux uses its
+# embedded email-template.html. See docs/config.md.
+template = "email-template.html"
 # Where the magic link lands: the hosted login SPA auto-verifies on load.
 # Only the PATH is honored — the origin (scheme/host/port) follows the host
 # the auth request came from, so this one URL serves every registered domain
@@ -235,14 +235,14 @@ tls = "plain"
 # [seed.resend]
 # from = "noreply@example.com"
 # resend_key = "your-resend-api-key"
-# template = "verify.html"
+# template = "email-template.html"
 # verify_url = "http://localhost/login"
 #
 # Zonemail — a self-hosted DNS+SMTP stack (github.com/afmkt/zonemail):
 # [seed.zonemail]
 # base_url = "http://localhost:8787"   # the Zonemail HTTP API
 # from = "noreply@example.com"
-# template = "verify.html"
+# template = "email-template.html"
 # verify_url = "http://localhost/login"
 # api_token = "..."                     # only when Zonemail's API auth is on
 #
@@ -251,7 +251,7 @@ tls = "plain"
 # host = "smtp.example.com"
 # port = 587                           # STARTTLS submission port
 # from = "noreply@example.com"
-# template = "verify.html"
+# template = "email-template.html"
 # verify_url = "http://localhost/login"
 # user = "you@example.com"             # optional relay auth
 # password = "app-password"

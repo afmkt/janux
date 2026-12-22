@@ -511,7 +511,7 @@ mod tests {
         ZonemailMailer {
             common: MailCommon {
                 from: "noreply@example.com".to_string(),
-                template: "verify.html".to_string(),
+                template: "email-template.html".to_string(),
                 verify_url: "http://localhost/login".to_string(),
             },
             base_url: base_url.to_string(),

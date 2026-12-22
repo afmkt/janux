@@ -18,7 +18,7 @@ for the settled scope — phases 1–7 landed (overnight + morning session):
    `brand-css-last` Vite plugin (functionally required: the Mantine core
    bundle defines conflicting blue defaults, last-wins is what makes the
    mapping hold); `dump-frontend` pulls the embedded dist — email templates
-   merged into it (`frontend/public/verify.html` rides the build like
+   merged into it (`frontend/public/email-template.html` rides the build like
    `brand.css`), so ONE embed feeds the whole scaffold.
 3. Shell chrome — `BrandMount`/`BrandName` (collapse-when-empty, manifest-
    driven) across all five SPAs; the admin "Janux" hardcode is gone.
@@ -26,10 +26,10 @@ for the settled scope — phases 1–7 landed (overnight + morning session):
    TOKEN-DRIVEN (`--janux-primary` is the single knob, verified by screenshot:
    default renders grape-identical, a one-token fork re-brands everything);
    `theme.ts` documented as the JS-side half, brand.css the CSS-side truth.
-5. Email — `verify.html` tokenized (grape-canonical per #3; hardcoded indigo
+5. Email — `email-template.html` tokenized (grape-canonical per #3; hardcoded indigo
    gone), brand context (`--janux-*` scan + `brand.json` identity + absolute
    `logo_url`) injected per send through the same chain (`read_chain` /
-   `read_template`); the legacy hardcoded `verify.html` fallback quirk fixed.
+   `read_template`); the legacy hardcoded `email-template.html` fallback quirk fixed.
    Verified live: a real request renders the tokenized email (screenshot).
 6. i18n (phase 1 surface: login/consent/device) — `initI18n` gates first
    paint; `/i18n/index.json` generated per request from the chain + embed
@@ -45,7 +45,7 @@ for the settled scope — phases 1–7 landed (overnight + morning session):
    signal (`email/request` + `email/add` carry the SPA's active locale;
    `Accept-Language` fallback; validated against `locale_index` — the same
    availability source as the dropdown; nothing persisted); body language =
-   **template variants** (`verify.de.html` → `verify.html` through the same
+   **template variants** (`email-template.de.html` → `email-template.html` through the same
    chain — email copy is markup-bound, so it forks whole templates instead of
    flattening into locale keys); subjects = flat strings from the locale
    files (`email.subjectLogin`/`subjectConfirm`, seeded from `en.json`);
@@ -178,8 +178,9 @@ domains = [{ id = "app.acme.test", cors = [] }, { id = "www.acme.test", cors = [
 pages/
   brand.css            # tenant-wide defaults, inherited by every domain
   brand.json
-  email.html
-  i18n.de.json
+  email-template.html
+  i18n/
+    de.json
   app.acme.test/
     brand.css          # overrides the root's file for this domain only
   www.acme.test/       # absent subdir = fully inherits the root
@@ -209,7 +210,7 @@ by one tier; every slot and every arbitrary override file rides it:
   file in the chain overrides the embedded asset, exactly as today. Slots are
   additive convention layered on the mechanism, never a replacement.
 - **Upgrade-proof by construction**: slot files contain no content hashes;
-  `brand.css`/`i18n.*.json`/`email.html` survive janux upgrades untouched. The
+  `brand.css`/`i18n/*.json`/`email-template.html` survive janux upgrades untouched. The
   only remaining drift is the i18n *key set* growing, which degrades to English
   fallback (see [Bootstrap and sync](#bootstrap-and-sync)).
 - Cost: at most one extra `stat()` per request on a miss.
@@ -221,8 +222,8 @@ by one tier; every slot and every arbitrary override file rides it:
 | `brand.css` | colors, fonts, radius via documented variables — the single theming entry | the complete real grape theme (shipped with real content — not a placeholder) | `<link href="/brand.css">` in the five HTML entries; extracted for email tokens |
 | `brand.json` | product name, logo reference (later: favicon, support link) | neutral manifest `{ "name": "Janux" }` — the shell always renders from a manifest that always resolves | shell fetch at boot |
 | `logo.svg` (or `.png`) | the logo asset | no `logo` key in the manifest → no logo rendered (never a broken img) | `<img>` in shell, `{{ logo_url }}` in email |
-| `i18n.<locale>.json` | all extracted UI strings, per language | `en.json` always embedded; the dropdown lists exactly the files that exist | SPA fetch via i18n runtime |
-| `email.html` | email body | embedded tokenized `verify.html` | Tera render at send time |
+| `i18n/<locale>.json` | all extracted UI strings, per language | `en.json` always embedded; the dropdown lists exactly the files that exist | SPA fetch via i18n runtime |
+| `email-template.html` | email body | embedded tokenized `email-template.html` | Tera render at send time |
 | any other dist file | arbitrary override (escape hatch) | embedded asset (a missing *arbitrary* file still 404s — it is not a slot) | static catch-all |
 
 Brand-neutrality is a hard principle: **the neutral embedded UI is always
@@ -271,7 +272,7 @@ server machinery changes):
 | Default theme slot | `dist/brand.css` | the **complete real default theme** (grape): `--janux-*` tokens with literal defaults + the `--mantine-*` mappings, with documentation comments — the operator-facing contract document. Emitted unminified (verbatim `public/` copy or a comment-preserving build step), replacing today's `providers.tsx` import. There is no separate `theme.css` artifact |
 | Default brand manifest | `dist/brand.json` | neutral identity: `{ "name": "Janux" }` (no `logo` key) — the shell always renders from an always-resolving manifest; operator forks add `logo` |
 | Default locale + key list | `dist/i18n/en.json` | every extracted key — the embedded English default is a file, not in-code strings; discoverable, overridable, diffable. The dropdown lists exactly the locale files that exist (Open issue #9 resolved) |
-| Tokenized email template | `dist/verify.html` (verbatim `frontend/public/verify.html` copy) | rides the frontend build — ONE embed serves pages and the email template; becomes the dumpable reference implementation |
+| Tokenized email template | `dist/email-template.html` (verbatim `frontend/public/email-template.html` copy) | rides the frontend build — ONE embed serves pages and the email template; becomes the dumpable reference implementation |
 
 HTML head cascade order (explicit, in the source entries):
 
@@ -306,7 +307,7 @@ copy:
 The operator's `brand.css` starts as a complete fork of the shipped default
 theme — they edit inside it, mappings and all. The "pull from both embeds" gap
 is resolved by MERGER (rev 8): the email template moved into the frontend
-(`frontend/public/verify.html`, copied verbatim into `dist/` like `brand.css`),
+(`frontend/public/email-template.html`, copied verbatim into `dist/` like `brand.css`),
 so the ONE `Assets` embed carries every slot and `dump_frontend` covers all of
 them in one pass — pages and email share one loading path. The remaining gap:
 the dumped files must keep their documentation comments (the emission is
@@ -411,7 +412,7 @@ contract's changelog and diff the defaults.**
   `#be4bdb`), `--janux-font`, `--janux-on-primary`, plus manifest keys
   `brand.name` / `brand.logo` (email: `{{ brand.name }}`, `{{ logo_url }}`).
   Background/text colors (`#f4f4f7`/`#1e1b4b`/`#374151`, currently hardcoded
-  in `verify.html`) stay template-owned and graduate to tokens only when
+  in `email-template.html`) stay template-owned and graduate to tokens only when
   asked.
 - **Missing token → neutral default + boot warning, never a hard fail.**
   Branding must not brick a send or a boot (drift-warning precedent).
@@ -426,15 +427,15 @@ contract's changelog and diff the defaults.**
   email + domain-scoped branding would produce a `www`-branded email linking to
   `app`'s page. SMTP *identity* (relay, `from`) stays tenant-level via
   `[seed.smtp]`; the template *body* follows branding's scope.
-- **`email.html` is just another chain-resolved file**:
-  `{root}/{domain}/email.html → {root}/email.html → embedded`. Template tier and
+- **`email-template.html` is just another chain-resolved file**:
+  `{root}/{domain}/email-template.html → {root}/email-template.html → embedded`. Template tier and
   brand tier resolve **independently** through the chain — no coupling between
   which template you got and which brand you got.
 - **Scalar tokens, not composite style snippets**:
   1. Brand owns color/font/name; the template owns layout. A "button style
      snippet" leaks layout into branding and breaks custom templates that want
      a different shape.
-  2. The Outlook branch can't consume CSS snippets at all — `verify.html`'s CTA
+  2. The Outlook branch can't consume CSS snippets at all — `email-template.html`'s CTA
      exists twice: HTML anchor (`background-color:…`) and MSO VML `v:roundrect`
      (`fillcolor=… strokecolor=…`, attributes not CSS). Scalars serve both
      branches; snippet strings can't.
@@ -457,13 +458,13 @@ contract's changelog and diff the defaults.**
   {% if brand.logo_url %}<img src="{{ brand.logo_url }}" ...>{% endif %}
   ```
 - **Language (#6, resolved)** — the template chain is language-aware
-  (`read_template_lang`: `verify.<lang>.html` → `verify.html` → embedded last
+  (`read_template_lang`: `email-template.<lang>.html` → `email-template.html` → embedded last
   resort, through the same override chain); the send-time `lang` signal,
   `Accept-Language` fallback, locale-file subjects and boot/send validation
   are specified in Open issues #6/#7 (resolved). Email copy forks whole
   template variants per language — it is markup-bound, unlike the flat UI
   strings that live in the locale files.
-- **The shipped `verify.html` gets tokenized itself** (its five hardcoded
+- **The shipped `email-template.html` gets tokenized itself** (its five hardcoded
   `#4f46e5`s become the canonical grape defaults — Open issue #3 resolved:
   the UI theme is canonical, email branding follows the pages, the adoption
   burden sits on the email side): it becomes the reference implementation
@@ -472,7 +473,7 @@ contract's changelog and diff the defaults.**
   **after** the UI-side token work (Build contract → Frontend work), never
   before.
 - **Formalize the existing mechanism** rather than build new: keep disk-first /
-  embedded-fallback / per-send Tera; fix the hardcoded `verify.html` fallback;
+  embedded-fallback / per-send Tera; fix the hardcoded `email-template.html` fallback;
   document `template`/slot resolution in `docs/config.md`; add boot-time
   validation (render once with a dummy context, fail-closed like `cookie_scope`)
   — with the `{{ link }}` question below (Open issues #7).
@@ -484,7 +485,7 @@ contract's changelog and diff the defaults.**
 
 ### i18n **[settled]**
 
-- **Locale files are stable-path JSON**: `i18n.<locale>.json` (BCP-47 tags —
+- **Locale files are stable-path JSON**: `i18n/<locale>.json` (BCP-47 tags —
   `de-DE`, `zh-Hans` — *not* country codes like "cn"), flat key→string, fetched
   by the SPA at boot. Per-key fallback chain: requested locale → embedded
   English → raw key. The embedded English default is itself a stable-path
@@ -494,7 +495,7 @@ contract's changelog and diff the defaults.**
 - **Serving is free**: files in `dist/` are embedded and overridable through the
   existing `{*path}` catch-all and the chain (`src/router.rs:31`). One required
   tweak: `cache_control` (`src/pages.rs:124`) exempts `.html` only — slot files
-  (`brand.css`, `brand.json`, `i18n.*.json`) are unhashed and mutable, so they
+  (`brand.css`, `brand.json`, `i18n/*.json`) are unhashed and mutable, so they
   need the same `no-cache` treatment or iteration serves stale.
 - **Implementation (landed)**: `GET /i18n/index.json` is a generated route
   (`pages::locale_index`: domain subdir ∪ tenant root  embedded `i18n/*.json`,
@@ -571,7 +572,7 @@ The emission side (stable-path defaults, cascade order) is specified in
    replacing the manual `theme.ts` ↔ `theme.css` sync; plus an audit of
    JSX-pinned Mantine `color` props (a component pinning a color won't follow
    variable overrides — grep-and-fix, not an architecture problem).
-5. Tokenized `verify.html` (see email section) — frontend-adjacent, server-side
+5. Tokenized `email-template.html` (see email section) — frontend-adjacent, server-side
    template.
 
 Sizing (for planning):
@@ -678,7 +679,7 @@ Numbered for reference; each lists what must be decided and any dependencies.
 3. ~~**Canonical default brand.**~~ **Resolved (2026-12-20): grape — the UI
    theme is canonical.** Email branding follows the pages: the adoption
    burden sits on the email side, not the UI side. Consequences: the
-   tokenized `verify.html` defaults become the grape values from the default
+   tokenized `email-template.html` defaults become the grape values from the default
    theme sheet (grape-6 `#be4bdb`, replacing the hardcoded `#4f46e5`), and
    email template structuring is sequenced **after** the UI-side token
    contract exists — tokens first, template consumes them.
@@ -696,8 +697,8 @@ Numbered for reference; each lists what must be decided and any dependencies.
    both are validated against `pages::locale_index` (file presence — the
    same availability source as the dropdown; subtag granularity; the
    canonical file tag is returned so variants name after the file); nothing
-   is persisted. Body language = template VARIANTS (`verify.de.html` →
-   `verify.html` through the same chain): email copy is markup-bound ("…
+   is persisted. Body language = template VARIANTS (`email-template.de.html` →
+   `email-template.html` through the same chain): email copy is markup-bound ("…
    expire in `<strong>15 minutes</strong>`…"), so it forks whole templates
    instead of flattening into locale keys. Subjects ARE flat strings and do
    come from the locale files (`email.subjectLogin`/`subjectConfirm`, seeded
@@ -718,8 +719,8 @@ Numbered for reference; each lists what must be decided and any dependencies.
    [Bootstrap and sync](#bootstrap-and-sync) and [Build contract](#build-contract).**
    The dump bootstraps the operator scaffold from the bundled stable defaults;
    the "pull from both embeds" requirement is resolved by MERGER (rev 8): the
-   email template merged into the frontend build (`frontend/public/verify.html`
-   → `dist/verify.html`), the second `template/email` embed is gone, and ONE
+   email template merged into the frontend build (`frontend/public/email-template.html`
+   → `dist/email-template.html`), the second `template/email` embed is gone, and ONE
    embed feeds both the pages and the template slot.
    Residual minor decision: command shape — extend `dump-frontend` (stable
    contract files now flow through it naturally; the operator prunes) vs a
@@ -729,8 +730,8 @@ Numbered for reference; each lists what must be decided and any dependencies.
 9. ~~**`allowed_languages` / `default_language` config.**~~ **Resolved
    (2026-12-20, rev 5): both knobs rejected — there is no config at all.**
    Locale availability = file presence: the generated index lists exactly the
-   locales with an `i18n.*.json` present (en + zh files → English and Chinese
-   offered; adding German = dropping `i18n.de.json` — no restart, no config
+   locales with an `i18n/*.json` present (en + zh files → English and Chinese
+   offered; adding German = dropping `i18n/de.json` — no restart, no config
    edit, the per-request scan picks it up). No `allowed_languages`: file
    presence *is* the allow-list (offering French without an `fr.json` would
    render an English UI under a French flag). No `default_language`, and the

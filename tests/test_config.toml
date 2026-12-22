@@ -43,7 +43,7 @@ users = [
 [seed.resend]
 from = "test@test.com"
 resend_key = "test_resend_key_12345"
-template = "./email/verify.html"
+template = "./email/email-template.html"
 verify_url = "http://test.local/api/v1/auth/email/verify"
 
 [seed.alisms]

@@ -244,7 +244,7 @@ template name, resolved through the `pages_dir` chain — see the
 host = "smtp.example.com"
 port = 587                                 # default 587
 from = "noreply@example.com"
-template = "verify.html"
+template = "email-template.html"
 verify_url = "https://auth.example.com/login"
 user = "relay-user"                        # optional auth
 password = "app-password"
@@ -254,14 +254,14 @@ insecure = false                           # dev only: accept unverified certs
 # [seed.resend]                            # SaaS
 # from = "noreply@example.com"
 # resend_key = "re_xxx"
-# template = "verify.html"
+# template = "email-template.html"
 # verify_url = "https://auth.example.com/login"
 # base_url = "https://proxy.internal"      # optional API endpoint override
 
 # [seed.zonemail]                          # self-hosted DNS+SMTP stack
 # base_url = "http://zonemail:8787"
 # from = "noreply@example.com"
-# template = "verify.html"
+# template = "email-template.html"
 # verify_url = "https://auth.example.com/login"
 # api_token = "..."                        # only when Zonemail API auth is on
 ```
