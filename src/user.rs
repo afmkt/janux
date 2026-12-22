@@ -2646,12 +2646,12 @@ mod tests {
             .await
             .expect("email attach");
         tenant
-            .mobile_create("alice", "+15551234567")
+            .mobile_create("alice", "+12025551234")
             .await
             .expect("mobile attach");
 
         let by_email = tenant.resolve("alice@example.com").await.expect("by email");
-        let by_mobile = tenant.resolve("+15551234567").await.expect("by mobile");
+        let by_mobile = tenant.resolve("+12025551234").await.expect("by mobile");
         let by_uuid = tenant
             .resolve(&alice.id.to_string())
             .await
@@ -2695,12 +2695,12 @@ mod tests {
         // Mobile only → the mobile.
         let bob = tenant.user_create("bob").await.expect("bob");
         tenant
-            .mobile_create("bob", "+15559876543")
+            .mobile_create("bob", "+12025559876")
             .await
             .expect("mobile attach");
         assert_eq!(
             tenant.get_username(&bob).await,
-            "+15559876543",
+            "+12025559876",
             "mobile is the label when there is no email"
         );
 

@@ -11,7 +11,7 @@
   "login.sendLink": "Send link",
   "login.smsLink": "SMS one-time code",
   "login.mobileNumber": "Mobile number",
-  "login.mobilePlaceholder": "+86…",
+  "login.mobilePlaceholder": "Include country code, e.g. +86, +1, +49",
   "login.sendCode": "Send code",
   "login.socialLink": "Social sign-in",
   "login.continueWith": "Continue with {{name}}",

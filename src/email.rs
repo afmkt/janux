@@ -3480,27 +3480,32 @@ base_url = "{base_url}"
     /// unknown tags fall through, nothing available means `en`.
     #[test]
     fn resolve_lang_validates_against_availability() {
-        // embedded-only tree: en.json is the only locale
-        assert_eq!(resolve_lang(Some("de"), None, None), "en");
-        assert_eq!(resolve_lang(None, Some("de-DE,de;q=0.9"), None), "en");
+        // the embedded tree ships de/en/es/fr/zh: an embedded locale resolves
+        // with no override tree at all
+        assert_eq!(resolve_lang(Some("de"), None, None), "de");
+        assert_eq!(resolve_lang(None, Some("de-DE,de;q=0.9"), None), "de");
         assert_eq!(resolve_lang(Some("EN"), None, None), "en");
+        // a tag no locale file provides falls through to the en floor
+        assert_eq!(resolve_lang(Some("ja"), None, None), "en");
+        assert_eq!(resolve_lang(None, Some("ja-JP,ja;q=0.9"), None), "en");
 
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("i18n")).expect("mkdir");
-        std::fs::write(dir.path().join("i18n/de.json"), b"{}").expect("write");
+        std::fs::write(dir.path().join("i18n/it.json"), b"{}").expect("write");
         let pages = crate::pages::DomainPages {
             root: dir.path().to_path_buf(),
             domain: dir.path().join("nope"),
         };
-        // de-DE matches the de FILE tag canonically
-        assert_eq!(resolve_lang(Some("de-DE"), None, Some(&pages)), "de");
+        // a DISK-added locale (it — not embedded) resolves; it-IT matches
+        // the it FILE tag canonically
+        assert_eq!(resolve_lang(Some("it-IT"), None, Some(&pages)), "it");
         assert_eq!(
-            resolve_lang(None, Some("de-DE,de;q=0.9"), Some(&pages)),
-            "de"
+            resolve_lang(None, Some("it-IT,it;q=0.9"), Some(&pages)),
+            "it"
         );
         // unknown explicit falls through to the next candidate
-        assert_eq!(resolve_lang(Some("fr"), Some("de"), Some(&pages)), "de");
-        assert_eq!(resolve_lang(Some("fr"), None, Some(&pages)), "en");
+        assert_eq!(resolve_lang(Some("ja"), Some("it"), Some(&pages)), "it");
+        assert_eq!(resolve_lang(Some("ja"), None, Some(&pages)), "en");
     }
 
     /// #6: subjects are flat strings from the locale files — the lang file
@@ -3766,7 +3771,7 @@ base_url = "{base_url}"
         {
             let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
             tenant
-                .mobile_create("alice", "13800000001")
+                .mobile_create("alice", "+8613800000001")
                 .await
                 .expect("mobile");
         }

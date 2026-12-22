@@ -1119,7 +1119,7 @@ mod tests {
             // Attach a mobile + email so the loaders have something to
             // pull.
             tenant
-                .mobile_create("alice", "+13800000000")
+                .mobile_create("alice", "+8613800000000")
                 .await
                 .expect("mobile");
             tenant
@@ -1147,7 +1147,7 @@ mod tests {
                 .iter()
                 .map(|m| m.mobile.as_str())
                 .collect::<Vec<_>>(),
-            vec!["+13800000000"]
+            vec!["+8613800000000"]
         );
         assert_eq!(
             alice
@@ -1167,7 +1167,7 @@ mod tests {
         let toml = to_toml(&report).expect("serialize");
         assert!(toml.contains("alice"), "TOML must name alice");
         assert!(toml.contains("alice@example.com"), "TOML must carry email");
-        assert!(toml.contains("+13800000000"), "TOML must carry mobile");
+        assert!(toml.contains("+8613800000000"), "TOML must carry mobile");
     }
 
     // Regression: a TOTP factor is always emitted with

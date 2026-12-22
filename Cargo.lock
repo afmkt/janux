@@ -3059,6 +3059,7 @@ dependencies = [
  "openidconnect",
  "openssl",
  "percent-encoding",
+ "phonelib",
  "prometheus",
  "rand 0.10.3",
  "rcgen",
@@ -4229,6 +4230,12 @@ checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
 dependencies = [
  "siphasher",
 ]
+
+[[package]]
+name = "phonelib"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e00264bedbb05224316b8133344107d1482d8fa2600c61a5a0b9ea3dc4bcb14"
 
 [[package]]
 name = "pin-project"

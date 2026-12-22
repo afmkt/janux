@@ -3348,7 +3348,7 @@ mod tests {
                 .await
                 .expect("email");
             tenant
-                .mobile_create("alice", "+15551234567")
+                .mobile_create("alice", "+12025551234")
                 .await
                 .expect("mobile");
             tenant
@@ -3367,7 +3367,7 @@ mod tests {
             // Sanity: everything is attached before deletion.
             alice_id = tenant.user("alice").await.expect("alice").id;
             assert!(tenant.user_by_email("alice@example.com").await.is_ok());
-            assert!(tenant.user_by_mobile("+15551234567").await.is_ok());
+            assert!(tenant.user_by_mobile("+12025551234").await.is_ok());
             assert_eq!(tenant.user_roles(alice_id).await.expect("roles").len(), 1);
             assert_eq!(
                 tenant
@@ -3398,7 +3398,7 @@ mod tests {
             "email credential must be deleted with its user"
         );
         assert!(
-            tenant.user_by_mobile("+15551234567").await.is_err(),
+            tenant.user_by_mobile("+12025551234").await.is_err(),
             "mobile credential must be deleted with its user"
         );
 

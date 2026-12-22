@@ -296,6 +296,12 @@ endpoint = "dysmsapi.aliyuncs.com"
 
 All six fields required. Absent section = no SMS factor at all.
 
+Numbers attach as **E.164 with country code** (`+8613800138000`): new
+sign-ups and mobile adds are validated structurally (known country code,
+plan-consistent length, assigned area code) and refused before any SMS is
+spent. Numbers already on file without a `+` keep resolving for sign-in —
+legacy rows are never re-spelled.
+
 ## Social login
 
 Two different things live under `[seed.social]`:

@@ -141,7 +141,7 @@ async fn test_captcha_flag_roundtrip_and_request_gating() {
         ),
         (
             "/api/v1/auth/otp/request",
-            serde_json::json!({ "name": "u", "mobile": "13800009999" }),
+            serde_json::json!({ "name": "u", "mobile": "+8613800009999" }),
             reqwest::StatusCode::BAD_REQUEST,
         ),
         (

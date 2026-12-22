@@ -1464,7 +1464,7 @@ allowed = true
             Some("mobile.local"),
             Some("admin@mobile"),
             None,
-            Some("+1-555-0100"),
+            Some("+1-202-555-0100"),
         )
         .await
         .expect("bootstrap");
@@ -1481,7 +1481,7 @@ allowed = true
             .await
             .expect("mobiles");
         assert!(
-            mobiles.iter().any(|m| m.id == "+15550100"),
+            mobiles.iter().any(|m| m.id == "+12025550100"),
             "the bootstrap admin mobile must be attached"
         );
         assert_eq!(mobiles.len(), 1);
@@ -1504,7 +1504,7 @@ allowed = true
             None,
             Some("adm"),
             Some("adm@x.example"),
-            Some("+1-555-0100"),
+            Some("+1-202-555-0100"),
         )
         .await;
         assert!(result.is_err());

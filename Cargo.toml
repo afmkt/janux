@@ -87,6 +87,12 @@ lettre = { version = "0.11", default-features = false, features = [
 # fetches a server-issued challenge, solves it in a Web Worker, and posts a
 # base64 `{challenge, solution}` payload back for `verify_solution` to check.
 altcha = "1.1"
+# Phone-number validation for the OTP E.164 attach policy: dependency-free
+# with compile-time tables (no runtime metadata init), and STRUCTURAL —
+# a number is refused for impossible length / unknown country code /
+# unassigned NANP area code, never for "range not allocated", so a freshly
+# opened range is never rejected.
+phonelib = "2.2"
 
 # ─── Windows-only: build OpenSSL from source ────────────────────
 # salvo (tokio-openssl) and webauthn-attestation-ca require OpenSSL on

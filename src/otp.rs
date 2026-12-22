@@ -183,8 +183,13 @@ impl Tenant {
         user_id: uuid::Uuid,
         mobile: &str,
     ) -> Result<()> {
-        let mobile =
-            canonical_mobile(mobile).ok_or_else(|| anyhow::anyhow!("invalid mobile number"))?;
+        // E.164 attach policy: a NEW number states its country and passes
+        // structural validation before any row is created.
+        let mobile = canonical_mobile_e164(mobile).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid mobile number — E.164 with country code required (e.g. +8613800138000)"
+            )
+        })?;
         match OTP::get_by_id_and_tenant_id(&mut self.database, &mobile, &self.name).await {
             Ok(otp) => {
                 if otp.user_id != user_id {
@@ -418,12 +423,21 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .to_string();
     let issuer = crate::utils::get_issuer(req, state).unwrap_or_default();
     if let Some(req_request) = crate::utils::extract::<ReqRequest>(req, None).await {
-        // G-105: one spelling per phone number — canonicalize at the
-        // boundary so the ceremony token, throttle key, account lookup
-        // and provider dispatch all carry the same form, and refuse
-        // non-numbers with a clean 400 instead of an opaque provider
-        // failure. (Subsumes the old digits-only throttle key.)
-        let Some(mobile) = canonical_mobile(&req_request.mobile) else {
+        // G-105 + E.164 attach policy: canonicalize at the boundary so
+        // the ceremony token, throttle key, account lookup and provider
+        // dispatch all carry the same form, and refuse non-numbers with
+        // a clean 400 instead of an opaque provider failure. (Subsumes
+        // the old digits-only throttle key.) `+` numbers are validated
+        // HERE — before any SMS credit is spent; bare national numbers
+        // stay lenient because they can only resolve to LEGACY rows (the
+        // sign-up gate below refuses them before dispatch).
+        let trimmed = req_request.mobile.trim();
+        let canonical = if trimmed.starts_with('+') {
+            canonical_mobile_e164(trimmed)
+        } else {
+            canonical_mobile(trimmed)
+        };
+        let Some(mobile) = canonical else {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(MobileResponse {
                 ok: false,
@@ -503,6 +517,22 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 // no resolved-identity gate re-check is needed: the mobile-keyed
                 // gate above already covers lockout.
                 let signup = tenant.user_by_mobile(&mobile).await.is_err();
+                // E.164 attach policy: a number that would SIGN UP must
+                // state its country — a bare national number can only ever
+                // resolve to a legacy row, and attaching one would fail at
+                // verify AFTER the SMS was spent. Refuse here, pre-dispatch,
+                // with an actionable message. Legacy sign-in is untouched.
+                if signup && !mobile.starts_with('+') {
+                    res.status_code(StatusCode::BAD_REQUEST);
+                    res.render(Json(MobileResponse {
+                        ok: false,
+                        code: StatusCode::BAD_REQUEST.as_u16(),
+                        msg: "Sign-up requires the country code in E.164 format, e.g. +8613800138000"
+                            .to_string(),
+                        jwt: None,
+                    }));
+                    return;
+                }
                 // Phase 1 under the tenant guard: mint the JWT (local, cheap).
                 let prepared = prepare_ceremony(
                     &mut tenant,
@@ -1070,6 +1100,10 @@ struct OtpAddData {
 /// phone for storage, lookup and uniqueness, and this is the single
 /// format check that earns its keep because the provider would otherwise
 /// fail (or silently succeed) on variants.
+///
+/// This is the LENIENT pairing — lookups, deletes, and throttle keys all
+/// fold through it, so legacy `+`-less rows keep resolving forever. NEW
+/// numbers attach under the strict E.164 form ([`canonical_mobile_e164`]).
 pub fn canonical_mobile(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let (plus, rest) = match trimmed.strip_prefix('+') {
@@ -1084,6 +1118,30 @@ pub fn canonical_mobile(raw: &str) -> Option<String> {
         return None;
     }
     Some(if plus { format!("+{cleaned}") } else { cleaned })
+}
+
+/// The strict attach form (E.164 policy): a NEW number must state its
+/// country — a leading `+` is required, never inferred — and pass
+/// structural validation via phonelib: known country code, plan-consistent
+/// length, assigned NANP area code, valid exchange. Separators normalize
+/// away, so "+86 138-0000.0000" and "+8613800000000" are ONE number.
+/// Validation is STRUCTURAL, not range-allocation: a number whose range
+/// opened recently is still accepted — the gate exists to stop typos and
+/// junk BEFORE an SMS credit is spent, not to act as a carrier directory.
+///
+/// The lenient [`canonical_mobile`] remains the lookup/delete/throttle
+/// spelling so legacy `+`-less rows keep resolving; every NEW attach
+/// stores this E.164 form, which collapses the `13800000000` vs
+/// `+8613800000000` double-identity for all newly attached numbers.
+pub fn canonical_mobile_e164(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    // phonelib would also resolve bare NANP digits and `00`-international
+    // dialing; a new number must state its country explicitly, so the `+`
+    // is enforced here before delegating.
+    if !trimmed.starts_with('+') {
+        return None;
+    }
+    phonelib::normalize_phone_number(trimmed)
 }
 
 /// The throttle key form of a canonical mobile: digits only, so a `+`
@@ -1171,15 +1229,16 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             &format!("mobile:{}", req_request.mobile),
             &format!("user={uid},flow=add"),
         );
-        // G-105: canonicalize at the boundary (see the request flow) —
-        // the ceremony token, throttle key and storage all carry one
-        // spelling; non-numbers get a clean 400.
-        let Some(mobile) = canonical_mobile(&req_request.mobile) else {
+        // G-105 + E.164 attach policy: adding is a NEW attach — the
+        // number must state its country and pass structural validation
+        // here, before the ceremony (and any SMS spend) starts.
+        let Some(mobile) = canonical_mobile_e164(&req_request.mobile) else {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(MobileResponse {
                 ok: false,
                 code: StatusCode::BAD_REQUEST.as_u16(),
-                msg: "Invalid mobile number".to_string(),
+                msg: "Invalid mobile number — include the country code, e.g. +8613800138000"
+                    .to_string(),
                 jwt: None,
             }));
             return;
@@ -1472,13 +1531,15 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         &format!("mobile:{}", req_request.mobile),
         &format!("user={},flow=attach", req_request.identifier),
     );
-    // G-105: canonicalize at the boundary; non-numbers get a clean 400.
-    let Some(mobile) = canonical_mobile(&req_request.mobile) else {
+    // G-105 + E.164 attach policy: an admin attach is a NEW number —
+    // validated at the boundary; non-E.164 input gets a clean 400.
+    let Some(mobile) = canonical_mobile_e164(&req_request.mobile) else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(MobileResponse {
             ok: false,
             code: StatusCode::BAD_REQUEST.as_u16(),
-            msg: "Invalid mobile number".to_string(),
+            msg: "Invalid mobile number — include the country code, e.g. +8613800138000"
+                .to_string(),
             jwt: None,
         }));
         return;
@@ -1706,7 +1767,7 @@ mod tests {
 
     const DOMAIN: &str = "localhost";
     const TEST_ISSUER: &str = "http://localhost";
-    const MOBILE: &str = "13800000000";
+    const MOBILE: &str = "+8613800000000";
 
     /// The revocation store is a process-wide singleton, so all tests share
     /// one backing directory that must outlive every individual test's
@@ -2113,13 +2174,13 @@ mod tests {
     async fn signup_creates_nameless_user_and_attaches_mobile() {
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
-        let token = issue_ceremony_for(&state, "carol", "13777777777", true, "123456").await;
+        let token = issue_ceremony_for(&state, "carol", "+8613777777777", true, "123456").await;
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
                 "token": token,
-                "mobile": "13777777777",
+                "mobile": "+8613777777777",
                 "code": "123456",
             }),
         )
@@ -2130,7 +2191,7 @@ mod tests {
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         // user_by_mobile resolving proves the mobile is attached to the owner.
         let owner = tenant
-            .user_by_mobile("13777777777")
+            .user_by_mobile("+8613777777777")
             .await
             .expect("mobile owner");
         assert!(
@@ -2164,14 +2225,14 @@ mod tests {
     async fn signin_with_unknown_mobile_is_rejected_and_attaches_nothing() {
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
-        let token = issue_ceremony_for(&state, "alice", "13666666666", false, "123456").await;
+        let token = issue_ceremony_for(&state, "alice", "+8613666666666", false, "123456").await;
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
                 "token": token,
                 "name": "alice",
-                "mobile": "13666666666",
+                "mobile": "+8613666666666",
                 "code": "123456",
             }),
         )
@@ -2180,7 +2241,7 @@ mod tests {
         assert_ne!(body["ok"], true);
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert!(tenant.user_by_mobile("13666666666").await.is_err());
+        assert!(tenant.user_by_mobile("+8613666666666").await.is_err());
     }
 
     // ── regression tests ──────────────────────────────────────────────
@@ -2293,9 +2354,47 @@ mod tests {
         assert_eq!(throttle_digits("+8613800000000"), "8613800000000");
     }
 
-    /// G-105: one spelling per phone — storage and lookup canonicalize,
-    /// so formatting rotation can neither split an identity nor evade
-    /// uniqueness.
+    /// The strict attach form (E.164 policy): `+` required, structural
+    /// validation refuses impossible numbers before any SMS spend, and
+    /// separators collapse into one canonical E.164 spelling.
+    #[test]
+    fn canonical_mobile_e164_shapes() {
+        // separators and spacing collapse into one canonical E.164 form
+        assert_eq!(
+            canonical_mobile_e164("+8613800138000").as_deref(),
+            Some("+8613800138000")
+        );
+        assert_eq!(
+            canonical_mobile_e164("+86 138-0000.0000").as_deref(),
+            Some("+8613800000000")
+        );
+        assert_eq!(
+            canonical_mobile_e164("+1 (202) 555-0173").as_deref(),
+            Some("+12025550173")
+        );
+        // bare national numbers never attach — even where phonelib itself
+        // could infer the country (NANP): the country must be stated
+        assert_eq!(canonical_mobile_e164("13800138000"), None);
+        assert_eq!(canonical_mobile_e164("2025550173"), None);
+        // structural refusals: unknown country code, unassigned NANP area
+        // code, invalid exchange, over-length
+        assert_eq!(canonical_mobile_e164("+9999999999999"), None);
+        assert_eq!(canonical_mobile_e164("+11111111111"), None);
+        assert_eq!(canonical_mobile_e164("+12021111111"), None);
+        assert_eq!(canonical_mobile_e164("+1234567890123456"), None);
+        // garbage
+        assert_eq!(canonical_mobile_e164("+"), None);
+        assert_eq!(canonical_mobile_e164(""), None);
+        assert_eq!(canonical_mobile_e164("call me"), None);
+        assert_eq!(canonical_mobile_e164("+86138x0000000"), None);
+    }
+
+    /// G-105 + E.164 policy: one spelling per phone — attaches store the
+    /// E.164 form and lookups fold formatting rotations, so neither can
+    /// split an identity nor evade uniqueness. A bare national number no
+    /// longer folds into the `+` form (new numbers must state their
+    /// country); legacy `+`-less rows keep their stored spelling through
+    /// the lenient lookup path.
     #[tokio::test]
     async fn mobile_identity_canonicalizes() {
         let (state, _tmp) = otp_test_env().await;
@@ -2304,11 +2403,12 @@ mod tests {
         tenant.user_create("mobilerival").await.expect("rival");
 
         tenant
-            .mobile_create("mobileuser", "139-1111-2222")
+            .mobile_create("mobileuser", "+86 139-1111-2222")
             .await
             .expect("create canonicalizes");
 
-        for queried in ["13911112222", "139 1111 2222", "139-1111-2222"] {
+        // the attach stored E.164; every formatting of it folds on lookup
+        for queried in ["+8613911112222", "+86 139 1111 2222", "+86-139-1111.2222"] {
             let owner = tenant.user_by_mobile(queried).await.expect("lookup folds");
             assert_eq!(
                 owner.external_id.as_deref().unwrap_or(""),
@@ -2318,10 +2418,24 @@ mod tests {
         }
 
         let err = tenant
-            .mobile_create("mobilerival", "139 (1111) 2222")
+            .mobile_create("mobilerival", "+86 (139) 1111 2222")
             .await
             .expect_err("uniqueness sees through formatting");
         assert!(err.to_string().contains("already"), "{err}");
+
+        // a bare national number neither attaches (the country must be
+        // stated) nor folds into the stored `+` form
+        assert!(
+            tenant
+                .mobile_create("mobilerival", "13911112222")
+                .await
+                .is_err(),
+            "bare national numbers are refused at attach"
+        );
+        assert!(
+            tenant.user_by_mobile("13911112222").await.is_err(),
+            "a bare-national lookup does not fold into the `+` form"
+        );
 
         assert!(
             tenant
@@ -2336,10 +2450,10 @@ mod tests {
         );
 
         tenant
-            .mobile_delete("mobileuser", "139 1111 2222")
+            .mobile_delete("mobileuser", "+86 139 1111 2222")
             .await
             .expect("delete folds");
-        assert!(tenant.user_by_mobile("13911112222").await.is_err());
+        assert!(tenant.user_by_mobile("+8613911112222").await.is_err());
     }
 
     /// Resolve a fixture user's UUID from the live tenant — session
@@ -2401,7 +2515,7 @@ mod tests {
         );
         let res = salvo::test::TestClient::post("http://localhost/add")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "mobile": "13800000001" }))
+            .json(&serde_json::json!({ "mobile": "+8613800000001" }))
             .send(&service)
             .await;
         assert_eq!(res.status_code.expect("status"), StatusCode::FORBIDDEN);
@@ -2419,7 +2533,7 @@ mod tests {
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         tenant.user_create("bob").await.expect("bob");
         tenant
-            .mobile_create("bob", "13555555555")
+            .mobile_create("bob", "+8613555555555")
             .await
             .expect("bob mobile");
     }
@@ -2431,14 +2545,14 @@ mod tests {
         let (state, _tmp) = otp_test_env().await;
         create_bob(&state).await;
         let service = otp_service_with_session(state.clone(), inject_alice_totp_session);
-        let token = issue_ceremony_for(&state, "bob", "13555555555", false, "123456").await;
+        let token = issue_ceremony_for(&state, "bob", "+8613555555555", false, "123456").await;
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
                 "token": token,
                 "name": "bob",
-                "mobile": "13555555555",
+                "mobile": "+8613555555555",
                 "code": "123456",
             }),
         )
@@ -2469,14 +2583,14 @@ mod tests {
         let (state, _tmp) = otp_test_env().await;
         create_bob(&state).await;
         let service = otp_service_with_session(state.clone(), inject_bob_totp_session);
-        let token = issue_ceremony_for(&state, "bob", "13555555555", false, "123456").await;
+        let token = issue_ceremony_for(&state, "bob", "+8613555555555", false, "123456").await;
 
         let (status, body) = post_verify(
             &service,
             &serde_json::json!({
                 "token": token,
                 "name": "bob",
-                "mobile": "13555555555",
+                "mobile": "+8613555555555",
                 "code": "123456",
             }),
         )
@@ -2582,7 +2696,7 @@ endpoint = "127.0.0.1:9"
         for i in 0..3 {
             let res = salvo::test::TestClient::post("http://localhost/otp/request")
                 .add_header("Host", DOMAIN, true)
-                .json(&serde_json::json!({ "name": "u", "mobile": "13800001111" }))
+                .json(&serde_json::json!({ "name": "u", "mobile": "+8613800001111" }))
                 .send(&service)
                 .await;
             assert_ne!(
@@ -2593,7 +2707,7 @@ endpoint = "127.0.0.1:9"
         }
         let res = salvo::test::TestClient::post("http://localhost/otp/request")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": "u", "mobile": "138 0000-1111" }))
+            .json(&serde_json::json!({ "name": "u", "mobile": "+86 138 0000-1111" }))
             .send(&service)
             .await;
         assert_eq!(
@@ -2617,7 +2731,7 @@ endpoint = "127.0.0.1:9"
         );
         let res = salvo::test::TestClient::post("http://localhost/otp/request")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": "alice", "mobile": "13800002222" }))
+            .json(&serde_json::json!({ "name": "alice", "mobile": "+8613800002222" }))
             .send(&service)
             .await;
         assert_eq!(
@@ -2645,7 +2759,7 @@ endpoint = "127.0.0.1:9"
         );
         let res = salvo::test::TestClient::post("http://localhost/otp/request")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "mobile": "13800003333" }))
+            .json(&serde_json::json!({ "mobile": "+8613800003333" }))
             .send(&service)
             .await;
         let status = res.status_code.expect("status code");
@@ -2829,7 +2943,7 @@ endpoint = "127.0.0.1:9"
         use salvo::test::ResponseExt;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_add_service(state.clone(), inject_alice_session);
-        let token = issue_add_ceremony(&state, "alice", "13777777777", "123456").await;
+        let token = issue_add_ceremony(&state, "alice", "+8613777777777", "123456").await;
 
         let mut res = salvo::test::TestClient::post("http://localhost/otp/add/verify")
             .add_header("Host", DOMAIN, true)
@@ -2848,7 +2962,7 @@ endpoint = "127.0.0.1:9"
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         assert_eq!(
             tenant
-                .user_by_mobile("13777777777")
+                .user_by_mobile("+8613777777777")
                 .await
                 .expect("attached mobile")
                 .external_id
@@ -2867,7 +2981,7 @@ endpoint = "127.0.0.1:9"
             tenant.user_create("bob").await.expect("bob");
         }
         let service = otp_add_service(state.clone(), inject_bob_session);
-        let token = issue_add_ceremony(&state, "alice", "13777777777", "123456").await;
+        let token = issue_add_ceremony(&state, "alice", "+8613777777777", "123456").await;
 
         let res = salvo::test::TestClient::post("http://localhost/otp/add/verify")
             .add_header("Host", DOMAIN, true)
@@ -2881,7 +2995,7 @@ endpoint = "127.0.0.1:9"
         );
 
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
-        assert!(tenant.user_by_mobile("13777777777").await.is_err());
+        assert!(tenant.user_by_mobile("+8613777777777").await.is_err());
     }
 
     /// Namespace separation: an add-ceremony token must not be consumable
@@ -2895,14 +3009,14 @@ endpoint = "127.0.0.1:9"
                 .hoop(salvo::affix_state::inject(state.clone()))
                 .push(Router::with_path("otp/verify").post(verify)),
         );
-        let token = issue_add_ceremony(&state, "alice", "13777777777", "123456").await;
+        let token = issue_add_ceremony(&state, "alice", "+8613777777777", "123456").await;
 
         let res = salvo::test::TestClient::post("http://localhost/otp/verify")
             .add_header("Host", DOMAIN, true)
             .json(&serde_json::json!({
                 "token": token,
                 "name": "alice",
-                "mobile": "13777777777",
+                "mobile": "+8613777777777",
                 "code": "123456",
             }))
             .send(&service)
@@ -2954,13 +3068,13 @@ endpoint = "127.0.0.1:9"
 
         // H3: an admin (80) may not attach a factor onto a root (100) account.
         assert_eq!(
-            post(&service, "boss", "13900000000").await,
+            post(&service, "boss", "+8613900000000").await,
             StatusCode::FORBIDDEN,
             "a lower admin cannot grant a factor onto a higher account"
         );
         // Unknown user → 400, not a silent no-op.
         assert_eq!(
-            post(&service, "ghost", "13900000000").await,
+            post(&service, "ghost", "+8613900000000").await,
             StatusCode::BAD_REQUEST,
             "an unknown target must be refused, not silently ignored"
         );
