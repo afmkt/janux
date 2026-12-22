@@ -107,7 +107,11 @@ async fn test_captcha_flag_roundtrip_and_request_gating() {
         .send()
         .await
         .expect("config set true");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK, "flip ON must succeed");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "flip ON must succeed"
+    );
 
     // Discovery advertises the state (the login page renders the widget from it).
     let resp = client

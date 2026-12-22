@@ -278,34 +278,49 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(verify(Some("not-base64!!")).is_err());
-        assert!(verify(Some(&base64::engine::general_purpose::STANDARD.encode(b"{}"))).is_err());
-        assert!(verify(Some(&base64::engine::general_purpose::STANDARD.encode(b"null"))).is_err());
+        assert!(
+            verify(Some(
+                &base64::engine::general_purpose::STANDARD.encode(b"{}")
+            ))
+            .is_err()
+        );
+        assert!(
+            verify(Some(
+                &base64::engine::general_purpose::STANDARD.encode(b"null")
+            ))
+            .is_err()
+        );
     }
 
     #[test]
     fn a_tampered_solution_is_rejected() {
         let payload = solved_payload(1, None);
-        let bytes = base64::engine::general_purpose::STANDARD.decode(&payload).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&payload)
+            .unwrap();
         let mut parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         // Bump the submitted counter while keeping the original derivedKey:
         // verification re-derives the key from the counter and requires the
         // submitted key to match, so the mismatch rejects the solution.
-        parsed["solution"]["counter"] = serde_json::json!(parsed["solution"]["counter"].as_u64().unwrap() + 1);
-        let tampered =
-            base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(&parsed).unwrap());
+        parsed["solution"]["counter"] =
+            serde_json::json!(parsed["solution"]["counter"].as_u64().unwrap() + 1);
+        let tampered = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_string(&parsed).unwrap());
         assert!(verify(Some(&tampered)).is_err());
     }
 
     #[test]
     fn a_tampered_challenge_is_rejected() {
         let payload = solved_payload(1, None);
-        let bytes = base64::engine::general_purpose::STANDARD.decode(&payload).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&payload)
+            .unwrap();
         let mut parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         // Weaken the issued cost / prefix: the HMAC signature no longer
         // matches the canonical parameters, so verification must fail.
         parsed["challenge"]["parameters"]["cost"] = serde_json::json!(1_000_000);
-        let tampered =
-            base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(&parsed).unwrap());
+        let tampered = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_string(&parsed).unwrap());
         assert!(verify(Some(&tampered)).is_err());
     }
 
@@ -322,7 +337,9 @@ mod tests {
     async fn captcha_flag_defaults_closed_and_toggles() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path()).await.expect("storage init");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
         storage.new_tenant("captcha-test").await.expect("tenant");
         let mut t = storage.tenant_by_id("captcha-test").unwrap();
         assert!(

@@ -350,8 +350,8 @@ struct Addkey {
     /// is root (level 100) AND the claimed domain is a sibling of the
     /// same tenant, the only path that can seed a second domain's first
     /// signing key.
-    domain: String,
-    name: String,
+    pub domain: String,
+    pub name: String,
 }
 
 #[endpoint(

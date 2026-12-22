@@ -393,9 +393,9 @@ impl Tenant {
 
 #[derive(Serialize, ToSchema)]
 struct RoleEntry {
-    name: String,
-    level: i64,
-    builtin: bool,
+    pub name: String,
+    pub level: i64,
+    pub builtin: bool,
 }
 
 #[endpoint(
@@ -435,9 +435,9 @@ pub async fn all_roles(req: &mut Request, depot: &mut Depot, res: &mut Response)
 
 #[derive(Serialize, Deserialize, ToSchema)]
 struct AddRole {
-    name: String,
+    pub name: String,
     /// Privilege level of the new role; must lie in `[0, caller level)`.
-    level: i64,
+    pub level: i64,
 }
 
 #[endpoint(
