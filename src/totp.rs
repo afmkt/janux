@@ -489,9 +489,9 @@ struct EnrollTotpRequest {
 /// serialize maps. Binds the token to one (domain, user, name) enrollment.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct TotpEnrollData {
-    domain: String,
-    user: String,
-    name: String,
+    pub domain: String,
+    pub user: String,
+    pub name: String,
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
@@ -1106,7 +1106,9 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllTotpRequest {
-    pub name: Option<String>,
+    /// Optional target identifier: UUID, email, mobile, or external id.
+    /// Omitted → the caller's own user.
+    pub identifier: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
@@ -1151,11 +1153,11 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
     if let Some(req_request) = crate::utils::extract::<AllTotpRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name` (admin naming a target),
-        // else the caller's OWN user via the session UUID (credential-first
-        // — the transitional username claim is empty for nameless accounts).
+        // Resolve the target: an explicit `identifier` (admin naming a
+        // target), else the caller's OWN user via the session UUID
+        // (credential-first — the session's UUID is the identity).
         let explicit = req_request
-            .name
+            .identifier
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -1206,7 +1208,7 @@ pub async fn list_totp(req: &mut Request, depot: &mut Depot, res: &mut Response)
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct RemoveTotpRequest {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub name: String,
+    pub identifier: String,
     /// The TOTP ENTRY name to remove.
     pub totp: String,
 }
@@ -1239,7 +1241,7 @@ pub async fn remove_totp(req: &mut Request, depot: &mut Depot, res: &mut Respons
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = crate::utils::extract::<RemoveTotpRequest>(req, None).await
-        && !req_request.name.is_empty()
+        && !req_request.identifier.is_empty()
         && !req_request.totp.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
@@ -1247,11 +1249,11 @@ pub async fn remove_totp(req: &mut Request, depot: &mut Depot, res: &mut Respons
             res,
             "credential",
             &format!("totp:{}", req_request.totp),
-            &format!("user={},flow=remove", req_request.name),
+            &format!("user={},flow=remove", req_request.identifier),
         );
         // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
         // external id — `resolve_admin`); removal acts BY ID.
-        let target = match tenant.resolve_admin(&req_request.name).await {
+        let target = match tenant.resolve_admin(&req_request.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 let err = ApiProblem::validation_error("Failure");
@@ -2611,7 +2613,7 @@ mod tests {
         );
         let res = salvo::test::TestClient::post("http://localhost/totp/list")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": "bob" }))
+            .json(&serde_json::json!({ "identifier": "bob" }))
             .send(&service)
             .await;
         assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));

@@ -254,14 +254,15 @@ struct ReqRequest {
     captcha: Option<String>,
 }
 
-/// Body for the admin `remove` endpoint: `name` is the target's IDENTIFIER
+/// Body for the admin `remove` endpoint: `identifier` is the target
 /// (UUID, email, mobile, or external id — resolved via `resolve_admin`),
 /// `mobile` the number to detach from it. Split from the ceremony's
 /// [`ReqRequest`]: the removal surface needs a target field the nameless
 /// ceremony must never require.
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct RemoveRequest {
-    name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    identifier: String,
     mobile: String,
 }
 
@@ -442,8 +443,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             Some(mut tenant) => crate::captcha::required(&mut tenant).await,
             None => false,
         };
-        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref())
-        {
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()) {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(MobileResponse {
                 ok: false,
@@ -728,7 +728,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 #[endpoint(
     summary = "Remove OTP",
     parameters(
-        ("name" = String, Query, description="Target identifier: UUID, email, mobile, or external id"),
+        ("identifier" = String, Query, description="Target identifier: UUID, email, mobile, or external id"),
         ("mobile" = String, Query, description="Mobile number to detach from the target"),
     ),
     responses(
@@ -757,18 +757,18 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = crate::utils::extract::<RemoveRequest>(req, None).await
-        && !req_request.name.is_empty()
+        && !req_request.identifier.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
         crate::audit::record_target_detail(
             res,
             "credential",
             &format!("mobile:{}", req_request.mobile),
-            &format!("user={},flow=remove", req_request.name),
+            &format!("user={},flow=remove", req_request.identifier),
         );
         // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
         // external id — `resolve_admin`); removal acts BY ID.
-        let target = match tenant.resolve_admin(&req_request.name).await {
+        let target = match tenant.resolve_admin(&req_request.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -915,11 +915,14 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllMobileRequest {
-    pub name: Option<String>,
+    /// Optional target identifier: UUID, email, mobile, or external id.
+    /// Omitted → the caller's own user.
+    pub identifier: Option<String>,
 }
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+/// One number of the listed target. No owner label: the listing is
+/// already scoped to one user, and the number is self-describing.
 struct MobileEntry {
-    pub name: String,
     pub mobile: String,
 }
 
@@ -960,11 +963,11 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
     if let Some(req_request) = crate::utils::extract::<AllMobileRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name` (admin naming a target),
-        // else the caller's OWN user via the session UUID (credential-first
-        // — the transitional username claim is empty for nameless accounts).
+        // Resolve the target: an explicit `identifier` (admin naming a
+        // target), else the caller's OWN user via the session UUID
+        // (credential-first — the session's UUID is the identity).
         let explicit = req_request
-            .name
+            .identifier
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -994,12 +997,8 @@ pub async fn list_mobiles(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 return;
             }
             if let Ok(page) = tenant.mobiles_page_for_user(target.id, limit, offset).await {
-                // D2: the entry's owner label is DERIVED (email → mobile →
-                // UUID), never the going-away stored name.
-                let owner = tenant.get_username(&target).await;
                 let page = page.map(|a| MobileEntry {
                     mobile: a.id.clone(),
-                    name: owner.clone(),
                 });
                 res.status_code(StatusCode::OK);
                 res.render(Json(ApiResponse::ok(page)));
@@ -1037,17 +1036,19 @@ struct MobileAddVerifyRequest {
 /// Gated by `require_above_user` (H3) — the caller must outrank the target.
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct MobileAttachRequest {
-    pub name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub identifier: String,
     pub mobile: String,
 }
 
 /// Second half of the admin-driven attach: the proof token from
 /// `mobile/attach`, the one-time code texted to the number, and the target
-/// `name` (re-gated at verify so a changed admin session cannot reuse a token
-/// against a now-forbidden target).
+/// `identifier` (re-gated at verify so a changed admin session cannot reuse
+/// a token against a now-forbidden target).
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct MobileAttachVerifyRequest {
-    pub name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub identifier: String,
     pub token: String,
     pub code: String,
 }
@@ -1372,15 +1373,15 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
 //
 // `email/attach` VOUCHES a credential (G-131): a possession factor like a
 // mobile cannot be vouched, so the admin-driven attach instead *proves* it.
-// The admin names a target user and a new number; `attach` texts a one-time
-// code to that number, and `attach/verify` attaches it only once the code is
+// The admin specifies a target identifier and a new number; `attach` texts
+// a one-time code to that number, and `attach/verify` attaches it only once the code is
 // presented. Both steps are H3 level-gated (`require_above_user`), so a lower
 // admin cannot grant a login factor onto an equal-or-higher account, and the
 // proof token is bound to the *target* user, not the caller.
 
 #[endpoint(
     summary = "Admin-driven mobile attach: text a one-time code to a target user's new number",
-    description = "G-131 (admin), possession-proven. The admin names a target user and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.",
+    description = "G-131 (admin), possession-proven. The admin specifies a target identifier and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.",
     request_body = MobileAttachRequest,
     responses(
         (status_code = 200, description = "Success — SMS code sent", body = MobileResponse),
@@ -1419,7 +1420,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
     };
-    if req_request.name.is_empty() {
+    if req_request.identifier.is_empty() {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(MobileResponse {
             ok: false,
@@ -1448,7 +1449,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // H3: the caller must outrank the target before we spend an SMS.
     // Credential-first: `name` is an IDENTIFIER (`resolve_admin`); the proof
     // token is bound to the RESOLVED account id (never the typed string).
-    let target = match tenant.resolve_admin(&req_request.name).await {
+    let target = match tenant.resolve_admin(&req_request.identifier).await {
         Ok(t) => t,
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1469,7 +1470,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         res,
         "credential",
         &format!("mobile:{}", req_request.mobile),
-        &format!("user={},flow=attach", req_request.name),
+        &format!("user={},flow=attach", req_request.identifier),
     );
     // G-105: canonicalize at the boundary; non-numbers get a clean 400.
     let Some(mobile) = canonical_mobile(&req_request.mobile) else {
@@ -1606,7 +1607,7 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    if verify_request.name.is_empty() {
+    if verify_request.identifier.is_empty() {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(MobileResponse {
             ok: false,
@@ -1631,7 +1632,7 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     };
     // Credential-first: `name` is an IDENTIFIER (`resolve_admin`); the token
     // was bound to the resolved account id at `attach` time.
-    let target = match tenant.resolve_admin(&verify_request.name).await {
+    let target = match tenant.resolve_admin(&verify_request.identifier).await {
         Ok(t) => t,
         Err(_) => {
             res.status_code(StatusCode::BAD_REQUEST);
@@ -1648,7 +1649,12 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         crate::utils::render_admin_error(res, e);
         return;
     }
-    crate::audit::record_target_detail(res, "auth", &verify_request.name, "factor=otp,flow=attach");
+    crate::audit::record_target_detail(
+        res,
+        "auth",
+        &verify_request.identifier,
+        "factor=otp,flow=attach",
+    );
     // One-shot code from the `attach` step, bound to the target's token.
     let stored = OTP_CODE_CACHE
         .get_one_shot(&format!("otp_attach:{}:{}", domain, verify_request.token))
@@ -2940,7 +2946,7 @@ endpoint = "127.0.0.1:9"
         async fn post(service: &Service, name: &str, mobile: &str) -> StatusCode {
             let res = salvo::test::TestClient::post(format!("http://{DOMAIN}/mobile/attach"))
                 .add_header("Host", DOMAIN, true)
-                .json(&serde_json::json!({ "name": name, "mobile": mobile }))
+                .json(&serde_json::json!({ "identifier": name, "mobile": mobile }))
                 .send(service)
                 .await;
             res.status_code.expect("status")

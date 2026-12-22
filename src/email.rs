@@ -850,8 +850,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             Some(mut tenant) => crate::captcha::required(&mut tenant).await,
             None => false,
         };
-        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref())
-        {
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()) {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(EmailResponse {
                 ok: false,
@@ -1087,17 +1086,19 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 /// Request body for the session-gated `email/remove` management endpoint:
 /// which named user's address to strip. Dedicated (not `ReqRequest`) — the
 /// login ceremony is name-free (credential-first), but this admin mutation
-/// still targets a user by name until it is reworked separately.
+/// still targets a user by identifier (`resolve_admin`) — the ceremony
+/// payload is name-free; this admin mutation carries its own target field.
 #[derive(Deserialize, Debug, ToSchema)]
 struct EmailRemoveRequest {
-    name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    identifier: String,
     email: String,
 }
 
 #[endpoint(
     summary = "Remove Magic Link",
     parameters(
-        ("name" = String, Query, description="User name"),
+        ("identifier" = String, Query, description="Target identifier: UUID, email, mobile, or external id"),
         ("email" = String, Query, description="Email address to remove"),
     ),
     responses(
@@ -1126,18 +1127,18 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = extract::<EmailRemoveRequest>(req, None).await
-        && !req_request.name.is_empty()
+        && !req_request.identifier.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
         crate::audit::record_target_detail(
             res,
             "credential",
             &format!("email:{}", req_request.email),
-            &format!("user={},flow=remove", req_request.name),
+            &format!("user={},flow=remove", req_request.identifier),
         );
         // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
         // external id — `resolve_admin`); removal acts BY ID.
-        let target = match tenant.resolve_admin(&req_request.name).await {
+        let target = match tenant.resolve_admin(&req_request.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -1284,7 +1285,8 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct AttachEmailRequest {
-    pub name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub identifier: String,
     pub email: String,
 }
 
@@ -1313,7 +1315,7 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = extract::<AttachEmailRequest>(req, None).await
-        && !req_request.name.is_empty()
+        && !req_request.identifier.is_empty()
         && !req_request.email.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
@@ -1325,11 +1327,11 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             res,
             "credential",
             &format!("email:{email}"),
-            &format!("user={},flow=attach,verified", req_request.name),
+            &format!("user={},flow=attach,verified", req_request.identifier),
         );
         // Credential-first: `name` is an IDENTIFIER (`resolve_admin`);
         // the vouch acts BY ID.
-        let target = match tenant.resolve_admin(&req_request.name).await {
+        let target = match tenant.resolve_admin(&req_request.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -1384,11 +1386,14 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllEmailRequest {
-    pub name: Option<String>,
+    /// Optional target identifier: UUID, email, mobile, or external id.
+    /// Omitted → the caller's own user.
+    pub identifier: Option<String>,
 }
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+/// One address of the listed target. No owner label: the listing is
+/// already scoped to one user, and the address is self-describing.
 struct EmailEntry {
-    pub name: String,
     pub email: String,
 }
 
@@ -1429,11 +1434,11 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
     if let Some(req_request) = extract::<AllEmailRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name` (admin naming a target),
-        // else the caller's OWN user via the session UUID (credential-first
-        // — the transitional username claim is empty for nameless accounts).
+        // Resolve the target: an explicit `identifier` (admin naming a
+        // target), else the caller's OWN user via the session UUID
+        // (credential-first — the session's UUID is the identity).
         let explicit = req_request
-            .name
+            .identifier
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -1463,12 +1468,8 @@ pub async fn list_emails(req: &mut Request, depot: &mut Depot, res: &mut Respons
                 return;
             }
             if let Ok(page) = tenant.emails_page_for_user(target.id, limit, offset).await {
-                // D2: the entry's owner label is DERIVED (email → mobile →
-                // UUID), never the going-away stored name.
-                let owner = tenant.get_username(&target).await;
                 let page = page.map(|a| EmailEntry {
                     email: a.id.clone(),
-                    name: owner.clone(),
                 });
                 res.status_code(StatusCode::OK);
                 res.render(Json(ApiResponse::ok(page)));
@@ -2722,7 +2723,7 @@ mod tests {
         use salvo::test::ResponseExt;
         let mut res = salvo::test::TestClient::post("http://localhost/email/attach")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": name, "email": email }))
+            .json(&serde_json::json!({ "identifier": name, "email": email }))
             .send(service)
             .await;
         let status = res.status_code.expect("status code");

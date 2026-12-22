@@ -116,7 +116,7 @@ async fn admin_create_user_success() {
             "Authorization",
             format!("Bearer {}", env.admin_token.clone().unwrap()),
         )
-        .json(&json!({ "name": "test-integration-user" }))
+        .json(&json!({ "external_id": "test-integration-user" }))
         .send()
         .await
         .expect("request must reach the server");
@@ -168,7 +168,7 @@ async fn admin_delete_user_by_name() {
         .post(format!("{}/api/v1/admin/user/create", env.base_url()))
         .header("Host", "localhost")
         .header("Authorization", &auth)
-        .json(&json!({ "name": "delete-me" }))
+        .json(&json!({ "external_id": "delete-me" }))
         .send()
         .await
         .expect("create request");
@@ -178,7 +178,7 @@ async fn admin_delete_user_by_name() {
         .post(format!("{}/api/v1/admin/user/delete", env.base_url()))
         .header("Host", "localhost")
         .header("Authorization", &auth)
-        .json(&json!({ "user": "delete-me" }))
+        .json(&json!({ "identifier": "delete-me" }))
         .send()
         .await
         .expect("delete request");
@@ -202,7 +202,7 @@ async fn admin_activate_deactivate_user() {
             .post(format!("{}/api/v1/admin/user/activate", env.base_url()))
             .header("Host", "localhost")
             .header("Authorization", &auth)
-            .json(&json!({ "user": "admin@test.local", "active": active }))
+            .json(&json!({ "identifier": "admin@test.local", "active": active }))
             .send()
             .await
             .expect("activate request");
@@ -562,13 +562,18 @@ async fn admin_add_role_to_user() {
             format!("Bearer {}", env.admin_token.clone().unwrap()),
         )
         .json(&json!({
-            "user": "user@test.local",
+            "identifier": "user@test.local",
             "role": "admin"
         }))
         .send()
-        .await;
+        .await
+        .expect("role request");
 
-    assert!(resp.is_ok());
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "add_role with the identifier payload must succeed"
+    );
 
     // Remove role
     let resp2 = Client::new()
@@ -579,13 +584,18 @@ async fn admin_add_role_to_user() {
             format!("Bearer {}", env.admin_token.clone().unwrap()),
         )
         .json(&json!({
-            "user": "user@test.local",
+            "identifier": "user@test.local",
             "role": "admin"
         }))
         .send()
-        .await;
+        .await
+        .expect("role request");
 
-    assert!(resp2.is_ok());
+    assert_eq!(
+        resp2.status(),
+        reqwest::StatusCode::OK,
+        "remove_role with the identifier payload must succeed"
+    );
 }
 
 #[tokio::test]

@@ -83,7 +83,7 @@
       },
       "openapi.apikey.AdminApiKeyListRequest": {
         "properties": {
-          "name": {
+          "identifier": {
             "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
             "type": [
               "string",
@@ -95,6 +95,13 @@
       },
       "openapi.apikey.AdminApiKeyMintRequest": {
         "properties": {
+          "identifier": {
+            "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "label": {
             "description": "An optional human-readable label, as the self mint.",
             "type": [
@@ -107,13 +114,6 @@
             "format": "int64",
             "type": [
               "integer",
-              "null"
-            ]
-          },
-          "name": {
-            "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
-            "type": [
-              "string",
               "null"
             ]
           },
@@ -136,7 +136,7 @@
             "description": "The registry id returned by `list`/`mint` — the token is never the\nhandle, since it is shown only once.",
             "type": "string"
           },
-          "name": {
+          "identifier": {
             "description": "The target user's identifier (UUID, email, mobile, or external\nid). Omitted → the caller's own user.",
             "type": [
               "string",
@@ -336,7 +336,8 @@
       },
       "openapi.email.AllEmailRequest": {
         "properties": {
-          "name": {
+          "identifier": {
+            "description": "Optional target identifier: UUID, email, mobile, or external id.\nOmitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -350,12 +351,13 @@
           "email": {
             "type": "string"
           },
-          "name": {
+          "identifier": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
-          "name",
+          "identifier",
           "email"
         ],
         "type": "object"
@@ -394,16 +396,13 @@
         "type": "object"
       },
       "openapi.email.EmailEntry": {
+        "description": "One address of the listed target. No owner label: the listing is\nalready scoped to one user, and the address is self-describing.",
         "properties": {
           "email": {
-            "type": "string"
-          },
-          "name": {
             "type": "string"
           }
         },
         "required": [
-          "name",
           "email"
         ],
         "type": "object"
@@ -879,7 +878,8 @@
       },
       "openapi.otp.AllMobileRequest": {
         "properties": {
-          "name": {
+          "identifier": {
+            "description": "Optional target identifier: UUID, email, mobile, or external id.\nOmitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -917,26 +917,28 @@
       "openapi.otp.MobileAttachRequest": {
         "description": "Admin-driven attach: the target `name` and the new `mobile` to prove.\nGated by `require_above_user` (H3) — the caller must outrank the target.",
         "properties": {
-          "mobile": {
+          "identifier": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
-          "name": {
+          "mobile": {
             "type": "string"
           }
         },
         "required": [
-          "name",
+          "identifier",
           "mobile"
         ],
         "type": "object"
       },
       "openapi.otp.MobileAttachVerifyRequest": {
-        "description": "Second half of the admin-driven attach: the proof token from\n`mobile/attach`, the one-time code texted to the number, and the target\n`name` (re-gated at verify so a changed admin session cannot reuse a token\nagainst a now-forbidden target).",
+        "description": "Second half of the admin-driven attach: the proof token from\n`mobile/attach`, the one-time code texted to the number, and the target\n`identifier` (re-gated at verify so a changed admin session cannot reuse\na token against a now-forbidden target).",
         "properties": {
           "code": {
             "type": "string"
           },
-          "name": {
+          "identifier": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
           "token": {
@@ -944,23 +946,20 @@
           }
         },
         "required": [
-          "name",
+          "identifier",
           "token",
           "code"
         ],
         "type": "object"
       },
       "openapi.otp.MobileEntry": {
+        "description": "One number of the listed target. No owner label: the listing is\nalready scoped to one user, and the number is self-describing.",
         "properties": {
           "mobile": {
-            "type": "string"
-          },
-          "name": {
             "type": "string"
           }
         },
         "required": [
-          "name",
           "mobile"
         ],
         "type": "object"
@@ -1044,13 +1043,13 @@
       },
       "openapi.passkey.RemovePasskeyRequest": {
         "properties": {
-          "name": {
+          "identifier": {
             "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
-          "name"
+          "identifier"
         ],
         "type": "object"
       },
@@ -1342,7 +1341,8 @@
       },
       "openapi.social.AllIdentityRequest": {
         "properties": {
-          "name": {
+          "identifier": {
+            "description": "Optional target identifier: UUID, email, mobile, or external id.\nOmitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -1352,10 +1352,8 @@
         "type": "object"
       },
       "openapi.social.IdentityEntry": {
+        "description": "One social binding of the listed target. No owner label: the listing is\nalready scoped to one user.",
         "properties": {
-          "name": {
-            "type": "string"
-          },
           "provider": {
             "format": "uuid",
             "type": "string"
@@ -1365,7 +1363,6 @@
           }
         },
         "required": [
-          "name",
           "provider",
           "provider_user_id"
         ],
@@ -1487,7 +1484,8 @@
       },
       "openapi.totp.AllTotpRequest": {
         "properties": {
-          "name": {
+          "identifier": {
+            "description": "Optional target identifier: UUID, email, mobile, or external id.\nOmitted → the caller's own user.",
             "type": [
               "string",
               "null"
@@ -1580,7 +1578,7 @@
       },
       "openapi.totp.RemoveTotpRequest": {
         "properties": {
-          "name": {
+          "identifier": {
             "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
@@ -1590,7 +1588,7 @@
           }
         },
         "required": [
-          "name",
+          "identifier",
           "totp"
         ],
         "type": "object"
@@ -1668,69 +1666,69 @@
           "active": {
             "type": "boolean"
           },
-          "user": {
+          "identifier": {
             "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
-          "user",
+          "identifier",
           "active"
         ],
         "type": "object"
       },
       "openapi.user.AddRole": {
         "properties": {
-          "role": {
+          "identifier": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
-          "user": {
-            "description": "Target identifier: UUID, email, mobile, or external id.",
+          "role": {
             "type": "string"
           }
         },
         "required": [
-          "user",
+          "identifier",
           "role"
         ],
         "type": "object"
       },
       "openapi.user.AddUser": {
         "properties": {
-          "name": {
+          "external_id": {
             "description": "The account's EXTERNAL JOIN KEY (D1): stored as `external_id`, never\nas a login name. Duplicate keys are refused (the join key binds one\naccount).",
             "type": "string"
           }
         },
         "required": [
-          "name"
+          "external_id"
         ],
         "type": "object"
       },
       "openapi.user.DeleteUser": {
         "properties": {
-          "user": {
+          "identifier": {
             "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
-          "user"
+          "identifier"
         ],
         "type": "object"
       },
       "openapi.user.RemoveRole": {
         "properties": {
-          "role": {
+          "identifier": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           },
-          "user": {
-            "description": "Target identifier: UUID, email, mobile, or external id.",
+          "role": {
             "type": "string"
           }
         },
         "required": [
-          "user",
+          "identifier",
           "role"
         ],
         "type": "object"
@@ -3258,9 +3256,9 @@
         "operationId": "openapi.email.remove",
         "parameters": [
           {
-            "description": "User name",
+            "description": "Target identifier: UUID, email, mobile, or external id",
             "in": "query",
-            "name": "name",
+            "name": "identifier",
             "required": true,
             "schema": {
               "type": "string"
@@ -3535,7 +3533,7 @@
     },
     "/api/v1/admin/mobile/attach": {
       "post": {
-        "description": "G-131 (admin), possession-proven. The admin names a target user and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.",
+        "description": "G-131 (admin), possession-proven. The admin specifies a target identifier and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.",
         "operationId": "openapi.otp.attach",
         "requestBody": {
           "content": {
@@ -3747,7 +3745,7 @@
           {
             "description": "Target identifier: UUID, email, mobile, or external id",
             "in": "query",
-            "name": "name",
+            "name": "identifier",
             "required": true,
             "schema": {
               "type": "string"
@@ -5474,9 +5472,9 @@
         "operationId": "openapi.user.user_roles",
         "parameters": [
           {
-            "description": "User identifier: UUID, email, mobile, or external id",
+            "description": "Target identifier: UUID, email, mobile, or external id",
             "in": "query",
-            "name": "user",
+            "name": "identifier",
             "required": true,
             "schema": {
               "type": "string"

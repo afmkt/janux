@@ -219,12 +219,11 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 // request. The payload it produces is verified inside the
                 // ceremony handlers below (tenant opt-in), never here.
                 .push(
-                    Router::with_path("captcha")
-                        .push(
-                            Router::with_path("challenge")
-                                .hoop(captcha_limiter)
-                                .get(crate::captcha::challenge),
-                        ),
+                    Router::with_path("captcha").push(
+                        Router::with_path("challenge")
+                            .hoop(captcha_limiter)
+                            .get(crate::captcha::challenge),
+                    ),
                 )
                 // ── unauthenticated login ceremony ────────────────────────────
                 // The enumeration / code-guessing brake: 6 requests/minute per
@@ -534,7 +533,7 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::otp::list_mobiles),
                 )
-                // G-131 (admin), possession-proven: the admin names a target
+                // G-131 (admin), possession-proven: the admin specifies a target
                 // user and a new mobile; `attach` texts a one-time code to that
                 // number, `attach/verify` attaches it once the admin proves
                 // possession. Unlike `email/attach` this vouches nothing — a

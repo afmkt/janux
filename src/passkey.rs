@@ -852,7 +852,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemovePasskeyRequest {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub name: String,
+    pub identifier: String,
 }
 
 #[endpoint(
@@ -883,18 +883,18 @@ pub async fn deactivate(req: &mut Request, depot: &mut Depot, res: &mut Response
         .unwrap_or("")
         .to_string();
     if let Some(body) = crate::utils::extract::<RemovePasskeyRequest>(req, None).await
-        && !body.name.is_empty()
+        && !body.identifier.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
         crate::audit::record_target_detail(
             res,
             "credential",
             "passkey",
-            &format!("user={},flow=admin-remove-all", body.name),
+            &format!("user={},flow=admin-remove-all", body.identifier),
         );
         // Credential-first: `name` is an IDENTIFIER (`resolve_admin`);
         // deactivation acts BY ID.
-        let target = match tenant.resolve_admin(&body.name).await {
+        let target = match tenant.resolve_admin(&body.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 res.status_code(StatusCode::BAD_REQUEST);
@@ -1273,7 +1273,7 @@ mod tests {
         async fn call(service: &Service, name: &str) -> Option<StatusCode> {
             salvo::test::TestClient::post(format!("http://{DOMAIN}/passkey/remove"))
                 .add_header("Host", DOMAIN, true)
-                .json(&serde_json::json!({ "name": name }))
+                .json(&serde_json::json!({ "identifier": name }))
                 .send(service)
                 .await
                 .status_code

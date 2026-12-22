@@ -61,7 +61,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const isSelf = me?.username === username
 
   const loadRoles = useCallback(async () => {
-    const { ok, data } = await run(() => openapiUserUserRoles({ query: { user: username } }))
+    const { ok, data } = await run(() => openapiUserUserRoles({ query: { identifier: username } }))
     if (!ok) return
     setRoles(envelope<string[]>(data).data ?? [])
   }, [run, username])
@@ -93,7 +93,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
 
   const activate = async (active: boolean) => {
     setNotice(null)
-    const { ok } = await run(() => openapiUserActivateUser({ body: { user: username, active } }))
+    const { ok } = await run(() => openapiUserActivateUser({ body: { identifier: username, active } }))
     if (!ok) return
     setNotice(active ? 'User activated.' : 'User deactivated.')
   }
@@ -102,7 +102,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     if (!roleToAdd) return
     setNotice(null)
     const { ok } = await run(() =>
-      openapiUserAddRole({ body: { user: username, role: roleToAdd } }),
+      openapiUserAddRole({ body: { identifier: username, role: roleToAdd } }),
     )
     if (!ok) return
     setRoleToAdd(null)
@@ -112,7 +112,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const removeRole = async (role: string) => {
     if (!window.confirm(`Revoke role "${role}" from "${username}"?`)) return
     setNotice(null)
-    const { ok } = await run(() => openapiUserRemoveRole({ body: { user: username, role } }))
+    const { ok } = await run(() => openapiUserRemoveRole({ body: { identifier: username, role } }))
     if (!ok) return
     void loadRoles()
   }
@@ -120,7 +120,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   const removeUser = async () => {
     if (!window.confirm(`Delete user "${username}"? The account and its role grants are removed.`))
       return
-    const { ok } = await run(() => openapiUserDeleteUser({ body: { user: username } }))
+    const { ok } = await run(() => openapiUserDeleteUser({ body: { identifier: username } }))
     if (!ok) return
     onBack()
   }

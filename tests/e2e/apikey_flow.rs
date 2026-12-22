@@ -254,7 +254,7 @@ async fn admin_manages_a_target_users_api_keys() {
         .post(format!("{base}/api/v1/admin/user/create"))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "name": target }))
+        .json(&serde_json::json!({ "external_id": target }))
         .send()
         .await;
 
@@ -263,7 +263,7 @@ async fn admin_manages_a_target_users_api_keys() {
         .post(format!("{base}/api/v1/admin/api-key/mint"))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "name": target, "lifetime_seconds": 3600, "label": "e2e-admin-mint" }))
+        .json(&serde_json::json!({ "identifier": target, "lifetime_seconds": 3600, "label": "e2e-admin-mint" }))
         .send()
         .await
         .expect("admin mint request");
@@ -287,7 +287,7 @@ async fn admin_manages_a_target_users_api_keys() {
         .post(format!("{base}/api/v1/admin/api-key/list"))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "name": target }))
+        .json(&serde_json::json!({ "identifier": target }))
         .send()
         .await
         .expect("admin list request");
@@ -314,7 +314,7 @@ async fn admin_manages_a_target_users_api_keys() {
         .post(format!("{base}/api/v1/admin/api-key/revoke"))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "name": target, "id": key_id }))
+        .json(&serde_json::json!({ "identifier": target, "id": key_id }))
         .send()
         .await
         .expect("admin revoke request");
@@ -329,7 +329,7 @@ async fn admin_manages_a_target_users_api_keys() {
         .post(format!("{base}/api/v1/admin/api-key/list"))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "name": target }))
+        .json(&serde_json::json!({ "identifier": target }))
         .send()
         .await
         .expect("admin list request");

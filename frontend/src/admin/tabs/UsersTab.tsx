@@ -31,7 +31,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
 
   const create = async () => {
     if (!newUser.trim()) return
-    const { ok } = await run(() => openapiUserAddUser({ body: { name: newUser.trim() } }))
+    const { ok } = await run(() => openapiUserAddUser({ body: { external_id: newUser.trim() } }))
     if (!ok) return
     const name = newUser.trim()
     setNewUser('')
@@ -50,7 +50,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
     pending.forEach((u) => requestedRoles.current.add(u))
     void (async () => {
       for (const u of pending) {
-        const { ok, data } = await run(() => openapiUserUserRoles({ query: { user: u } }))
+        const { ok, data } = await run(() => openapiUserUserRoles({ query: { identifier: u } }))
         if (!ok) continue
         setRoleCache((prev) => ({ ...prev, [u]: envelope<string[]>(data).data ?? [] }))
       }

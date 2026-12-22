@@ -129,17 +129,17 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   // resolves (whoami lands) or the target changes.
   const load = useCallback(async () => {
     if (!me || restricted) return
-    const name = isSelf ? null : target
+    const identifier = isSelf ? null : target
     const e = await run(() =>
-      openapiEmailListEmails({ body: { name }, query: { limit: 200, offset: 0 } }),
+      openapiEmailListEmails({ body: { identifier }, query: { limit: 200, offset: 0 } }),
     )
     if (e.ok) setEmails(pageItems<{ email: string }>(e.data).map((r) => r.email))
     const m = await run(() =>
-      openapiOtpListMobiles({ body: { name }, query: { limit: 200, offset: 0 } }),
+      openapiOtpListMobiles({ body: { identifier }, query: { limit: 200, offset: 0 } }),
     )
     if (m.ok) setMobiles(pageItems<{ mobile: string }>(m.data).map((r) => r.mobile))
     // TOTP records: self lists its own, an admin the target's.
-    const t = await run(() => openapiTotpListTotp({ body: { name } }))
+    const t = await run(() => openapiTotpListTotp({ body: { identifier } }))
     if (t.ok) setTotps(pageItems<TotpRecord>(t.data))
     if (isSelf) {
       // Social: configured providers (discovery) + the account's own bindings.
@@ -149,7 +149,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
       } catch {
         // Discovery unreachable: leave the Connect list empty.
       }
-      const b = await run(() => openapiSocialAllOauth2({ body: { name: null } }))
+      const b = await run(() => openapiSocialAllOauth2({ body: { identifier: null } }))
       if (b.ok) setSocialBindings(envelope<SocialBinding[]>(b.data).data ?? [])
     }
   }, [run, me, restricted, isSelf, target])
@@ -161,7 +161,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     setNotice(null)
     const res = isSelf
       ? await run(() => openapiEmailAdd({ body: { email: email.trim() } }))
-      : await run(() => openapiEmailAttach({ body: { email: email.trim(), name: target } }))
+      : await run(() => openapiEmailAttach({ body: { email: email.trim(), identifier: target } }))
     if (!res.ok) return
     const sent = email.trim()
     setEmail('')
@@ -179,7 +179,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     // Both add paths return the ceremony token in `jwt`.
     const res = isSelf
       ? await run(() => openapiOtpAdd({ body: { mobile: mobile.trim() } }))
-      : await run(() => openapiOtpAttach({ body: { mobile: mobile.trim(), name: target } }))
+      : await run(() => openapiOtpAttach({ body: { mobile: mobile.trim(), identifier: target } }))
     if (!res.ok) return
     const token = (res.data as { jwt?: string } | null)?.jwt
     if (!token) return setError('No ceremony token in the response')
@@ -194,7 +194,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
           openapiOtpAddVerify({ body: { token: otpToken, code: otpCode.trim() } }),
         )
       : await run(() =>
-          openapiOtpAttachVerify({ body: { name: target, token: otpToken, code: otpCode.trim() } }),
+          openapiOtpAttachVerify({ body: { identifier: target, token: otpToken, code: otpCode.trim() } }),
         )
     if (!res.ok) return
     setOtpToken(null)
@@ -355,7 +355,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     if (!window.confirm(`Deactivate ALL passkeys of "${target}"? They must re-register afterwards.`))
       return
     setNotice(null)
-    const { ok } = await run(() => openapiPasskeyDeactivate({ body: { name: target } }))
+    const { ok } = await run(() => openapiPasskeyDeactivate({ body: { identifier: target } }))
     if (!ok) return
     setNotice('All passkeys deactivated.')
   }
@@ -363,7 +363,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   const removeEmail = async (address: string) => {
     if (!window.confirm(`Remove ${address} from "${target}"?`)) return
     setNotice(null)
-    const { ok } = await run(() => openapiEmailRemove({ query: { name: target, email: address } }))
+    const { ok } = await run(() => openapiEmailRemove({ query: { identifier: target, email: address } }))
     if (!ok) return
     setNotice(`Removed email ${address}.`)
     void load()
@@ -372,7 +372,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   const removeMobile = async (number: string) => {
     if (!window.confirm(`Remove ${number} from "${target}"?`)) return
     setNotice(null)
-    const { ok } = await run(() => openapiOtpRemove({ query: { name: target, mobile: number } }))
+    const { ok } = await run(() => openapiOtpRemove({ query: { identifier: target, mobile: number } }))
     if (!ok) return
     setNotice(`Removed mobile ${number}.`)
     void load()
@@ -381,7 +381,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   const removeTotp = async (name: string) => {
     if (!window.confirm(`Remove TOTP credential "${name}" from "${target}"?`)) return
     setNotice(null)
-    const { ok } = await run(() => openapiTotpRemoveTotp({ body: { name: target, totp: name } }))
+    const { ok } = await run(() => openapiTotpRemoveTotp({ body: { identifier: target, totp: name } }))
     if (!ok) return
     setNotice(`Removed TOTP credential "${name}".`)
     void load()

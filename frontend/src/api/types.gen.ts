@@ -53,10 +53,15 @@ export type OpenapiApikeyAdminApiKeyListRequest = {
      * The target user's identifier (UUID, email, mobile, or external
      * id). Omitted → the caller's own user.
      */
-    name?: string | null;
+    identifier?: string | null;
 };
 
 export type OpenapiApikeyAdminApiKeyMintRequest = {
+    /**
+     * The target user's identifier (UUID, email, mobile, or external
+     * id). Omitted → the caller's own user.
+     */
+    identifier?: string | null;
     /**
      * An optional human-readable label, as the self mint.
      */
@@ -66,11 +71,6 @@ export type OpenapiApikeyAdminApiKeyMintRequest = {
      * the minimum.
      */
     lifetime_seconds?: number | null;
-    /**
-     * The target user's identifier (UUID, email, mobile, or external
-     * id). Omitted → the caller's own user.
-     */
-    name?: string | null;
     /**
      * Roles the key should carry. Omitted / empty → the target's full role
      * set; non-empty → must be a subset of the target's roles (no escalation).
@@ -88,7 +88,7 @@ export type OpenapiApikeyAdminApiKeyRevokeRequest = {
      * The target user's identifier (UUID, email, mobile, or external
      * id). Omitted → the caller's own user.
      */
-    name?: string | null;
+    identifier?: string | null;
 };
 
 /**
@@ -196,12 +196,19 @@ export type OpenapiConfigProviderPreset = {
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';
 
 export type OpenapiEmailAllEmailRequest = {
-    name?: string | null;
+    /**
+     * Optional target identifier: UUID, email, mobile, or external id.
+     * Omitted → the caller's own user.
+     */
+    identifier?: string | null;
 };
 
 export type OpenapiEmailAttachEmailRequest = {
     email: string;
-    name: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
+    identifier: string;
 };
 
 export type OpenapiEmailEmailAddRequest = {
@@ -217,9 +224,12 @@ export type OpenapiEmailEmailAddVerifyRequest = {
     token: string;
 };
 
+/**
+ * One address of the listed target. No owner label: the listing is
+ * already scoped to one user, and the address is self-describing.
+ */
 export type OpenapiEmailEmailEntry = {
     email: string;
-    name: string;
 };
 
 export type OpenapiEmailEmailResponse = {
@@ -413,7 +423,11 @@ export type OpenapiOpsHealthyResponse = {
 };
 
 export type OpenapiOtpAllMobileRequest = {
-    name?: string | null;
+    /**
+     * Optional target identifier: UUID, email, mobile, or external id.
+     * Omitted → the caller's own user.
+     */
+    identifier?: string | null;
 };
 
 export type OpenapiOtpMobileAddRequest = {
@@ -430,25 +444,34 @@ export type OpenapiOtpMobileAddVerifyRequest = {
  * Gated by `require_above_user` (H3) — the caller must outrank the target.
  */
 export type OpenapiOtpMobileAttachRequest = {
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
+    identifier: string;
     mobile: string;
-    name: string;
 };
 
 /**
  * Second half of the admin-driven attach: the proof token from
  * `mobile/attach`, the one-time code texted to the number, and the target
- * `name` (re-gated at verify so a changed admin session cannot reuse a token
- * against a now-forbidden target).
+ * `identifier` (re-gated at verify so a changed admin session cannot reuse
+ * a token against a now-forbidden target).
  */
 export type OpenapiOtpMobileAttachVerifyRequest = {
     code: string;
-    name: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
+    identifier: string;
     token: string;
 };
 
+/**
+ * One number of the listed target. No owner label: the listing is
+ * already scoped to one user, and the number is self-describing.
+ */
 export type OpenapiOtpMobileEntry = {
     mobile: string;
-    name: string;
 };
 
 export type OpenapiOtpMobileResponse = {
@@ -508,7 +531,7 @@ export type OpenapiPasskeyRemovePasskeyRequest = {
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    name: string;
+    identifier: string;
 };
 
 export type OpenapiPasskeyVerifyRequest = {
@@ -613,11 +636,18 @@ export type OpenapiSocialAddProvider = {
 };
 
 export type OpenapiSocialAllIdentityRequest = {
-    name?: string | null;
+    /**
+     * Optional target identifier: UUID, email, mobile, or external id.
+     * Omitted → the caller's own user.
+     */
+    identifier?: string | null;
 };
 
+/**
+ * One social binding of the listed target. No owner label: the listing is
+ * already scoped to one user.
+ */
 export type OpenapiSocialIdentityEntry = {
-    name: string;
     provider: string;
     provider_user_id: string;
 };
@@ -708,7 +738,11 @@ export type OpenapiSocialUnlinkSelfRequest = {
 };
 
 export type OpenapiTotpAllTotpRequest = {
-    name?: string | null;
+    /**
+     * Optional target identifier: UUID, email, mobile, or external id.
+     * Omitted → the caller's own user.
+     */
+    identifier?: string | null;
 };
 
 export type OpenapiTotpEnrollTotpRequest = {
@@ -755,7 +789,7 @@ export type OpenapiTotpRemoveTotpRequest = {
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    name: string;
+    identifier: string;
     /**
      * The TOTP ENTRY name to remove.
      */
@@ -802,15 +836,15 @@ export type OpenapiUserActivateUser = {
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    user: string;
+    identifier: string;
 };
 
 export type OpenapiUserAddRole = {
-    role: string;
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    user: string;
+    identifier: string;
+    role: string;
 };
 
 export type OpenapiUserAddUser = {
@@ -819,22 +853,22 @@ export type OpenapiUserAddUser = {
      * as a login name. Duplicate keys are refused (the join key binds one
      * account).
      */
-    name: string;
+    external_id: string;
 };
 
 export type OpenapiUserDeleteUser = {
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    user: string;
+    identifier: string;
 };
 
 export type OpenapiUserRemoveRole = {
-    role: string;
     /**
      * Target identifier: UUID, email, mobile, or external id.
      */
-    user: string;
+    identifier: string;
+    role: string;
 };
 
 /**
@@ -1575,9 +1609,9 @@ export type OpenapiEmailRemoveData = {
     path?: never;
     query: {
         /**
-         * User name
+         * Target identifier: UUID, email, mobile, or external id
          */
-        name: string;
+        identifier: string;
         /**
          * Email address to remove
          */
@@ -1868,7 +1902,7 @@ export type OpenapiOtpRemoveData = {
         /**
          * Target identifier: UUID, email, mobile, or external id
          */
-        name: string;
+        identifier: string;
         /**
          * Mobile number to detach from the target
          */
@@ -2978,9 +3012,9 @@ export type OpenapiUserUserRolesData = {
     path?: never;
     query: {
         /**
-         * User identifier: UUID, email, mobile, or external id
+         * Target identifier: UUID, email, mobile, or external id
          */
-        user: string;
+        identifier: string;
     };
     url: '/api/v1/admin/user/roles';
 };

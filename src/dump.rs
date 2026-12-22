@@ -168,7 +168,9 @@ pub struct MobileEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct UserEntry {
     pub user_id: uuid::Uuid,
-    pub name: String,
+    /// The DERIVED display label (D2: email → mobile → UUID) — there is no
+    /// stored name any more.
+    pub username: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_id: Option<String>,
     pub active: bool,
@@ -437,10 +439,10 @@ pub async fn dump_data_dir(
             let entry = build_user_entry(&mut tenant, &id, u, secrets).await?;
             let liveness = classify(&entry);
             match liveness {
-                Liveness::LoginImmediately => immediate.push(entry.name.clone()),
-                Liveness::LoginAfterSocial => after_social.push(entry.name.clone()),
-                Liveness::LockedOut => locked_out.push(entry.name.clone()),
-                Liveness::NoFactor => no_factor.push(entry.name.clone()),
+                Liveness::LoginImmediately => immediate.push(entry.username.clone()),
+                Liveness::LoginAfterSocial => after_social.push(entry.username.clone()),
+                Liveness::LockedOut => locked_out.push(entry.username.clone()),
+                Liveness::NoFactor => no_factor.push(entry.username.clone()),
             }
             report.user_entries.push(entry);
         }
@@ -760,7 +762,7 @@ async fn build_user_entry(
 
     Ok(UserEntry {
         user_id: u.id,
-        name: label,
+        username: label,
         external_id: u.external_id,
         active: u.active,
         roles: role_ids,
@@ -995,7 +997,7 @@ mod tests {
     fn liveness_no_factor() {
         let mut e = UserEntry {
             user_id: uuid::Uuid::nil(),
-            name: "alice".to_string(),
+            username: "alice".to_string(),
             external_id: None,
             active: true,
             roles: Vec::new(),
@@ -1016,7 +1018,7 @@ mod tests {
     fn liveness_after_social() {
         let mut e = UserEntry {
             user_id: uuid::Uuid::nil(),
-            name: "bob".to_string(),
+            username: "bob".to_string(),
             external_id: None,
             active: true,
             roles: Vec::new(),
@@ -1041,7 +1043,7 @@ mod tests {
     fn liveness_immediately_from_totp() {
         let mut e = UserEntry {
             user_id: uuid::Uuid::nil(),
-            name: "carol".to_string(),
+            username: "carol".to_string(),
             external_id: None,
             active: true,
             roles: Vec::new(),
@@ -1072,7 +1074,7 @@ mod tests {
     fn liveness_locked_out_from_passkey() {
         let mut e = UserEntry {
             user_id: uuid::Uuid::nil(),
-            name: "dave".to_string(),
+            username: "dave".to_string(),
             external_id: None,
             active: true,
             roles: Vec::new(),
@@ -1136,9 +1138,9 @@ mod tests {
         let alice = report
             .user_entries
             .iter()
-            .find(|u| u.name == "alice@example.com")
+            .find(|u| u.username == "alice@example.com")
             .expect("alice present");
-        assert_eq!(alice.name, "alice@example.com");
+        assert_eq!(alice.username, "alice@example.com");
         assert_eq!(
             alice
                 .mobiles

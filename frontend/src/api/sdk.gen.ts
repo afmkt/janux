@@ -221,7 +221,7 @@ export const openapiOpsMetrics = <ThrowOnError extends boolean = false>(options?
 /**
  * Admin-driven mobile attach: text a one-time code to a target user's new number
  *
- * G-131 (admin), possession-proven. The admin names a target user and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.
+ * G-131 (admin), possession-proven. The admin specifies a target identifier and a new mobile; the system texts a one-time code to that number and attaches it only once the admin proves possession (call `mobile/attach/verify`). Unlike `email/attach` this vouches nothing — a possession factor must be proven, so the number never lands unverified. H3 level-gated: the caller must outrank the target, so a lower admin cannot grant a login factor onto an equal-or-higher account.
  */
 export const openapiOtpAttach = <ThrowOnError extends boolean = false>(options: Options<OpenapiOtpAttachData, ThrowOnError>): RequestResult<OpenapiOtpAttachResponses, OpenapiOtpAttachErrors, ThrowOnError> => (options.client ?? client).post<OpenapiOtpAttachResponses, OpenapiOtpAttachErrors, ThrowOnError>({
     url: '/api/v1/admin/mobile/attach',

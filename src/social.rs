@@ -2156,7 +2156,8 @@ pub async fn redeem(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 pub struct RemoveOAuth2 {
-    pub name: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub identifier: String,
     pub provider: uuid::Uuid,
     pub provider_user_id: String,
 }
@@ -2188,12 +2189,12 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .unwrap_or("")
         .to_string();
     if let Some(req_request) = crate::utils::extract::<RemoveOAuth2>(req, None).await
-        && !req_request.name.is_empty()
+        && !req_request.identifier.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
         // Credential-first: `name` is an IDENTIFIER (UUID, email, mobile, or
         // external id — `resolve_admin`); removal acts BY ID.
-        let target = match tenant.resolve_admin(&req_request.name).await {
+        let target = match tenant.resolve_admin(&req_request.identifier).await {
             Ok(t) => t,
             Err(_) => {
                 let err = ApiProblem::validation_error("Unknown user");
@@ -2335,11 +2336,14 @@ pub async fn unlink_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct AllIdentityRequest {
-    pub name: Option<String>,
+    /// Optional target identifier: UUID, email, mobile, or external id.
+    /// Omitted → the caller's own user.
+    pub identifier: Option<String>,
 }
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
+/// One social binding of the listed target. No owner label: the listing is
+/// already scoped to one user.
 struct IdentityEntry {
-    pub name: String,
     pub provider: uuid::Uuid,
     pub provider_user_id: String,
 }
@@ -2374,11 +2378,11 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
     if let Some(req_request) = crate::utils::extract::<AllIdentityRequest>(req, None).await
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
-        // Resolve the target: an explicit `name` (admin naming a target),
-        // else the caller's OWN user via the session UUID (credential-first
-        // — the transitional username claim is empty for nameless accounts).
+        // Resolve the target: an explicit `identifier` (admin naming a
+        // target), else the caller's OWN user via the session UUID
+        // (credential-first — the session's UUID is the identity).
         let explicit = req_request
-            .name
+            .identifier
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -2404,15 +2408,11 @@ pub async fn all_oauth2(req: &mut Request, depot: &mut Depot, res: &mut Response
                 return;
             }
             if let Ok(data) = tenant.all_oauth2_for_user(target.id).await {
-                // D2: the entry's owner label is DERIVED (email → mobile →
-                // UUID), never the going-away stored name.
-                let owner = tenant.get_username(&target).await;
                 let tmp: Vec<IdentityEntry> = data
                     .iter()
                     .map(|a| IdentityEntry {
                         provider: a.provider_id,
                         provider_user_id: a.provider_user_id.clone(),
-                        name: owner.clone(),
                     })
                     .collect();
                 res.status_code(StatusCode::OK);
@@ -4553,7 +4553,7 @@ mod tests {
         );
         let res = salvo::test::TestClient::post("http://localhost/social/list")
             .add_header("Host", DOMAIN, true)
-            .json(&serde_json::json!({ "name": "bob" }))
+            .json(&serde_json::json!({ "identifier": "bob" }))
             .send(&service)
             .await;
         assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));

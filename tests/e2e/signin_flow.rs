@@ -178,7 +178,7 @@ async fn test_user_roles_lookup_works() {
         ))
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {token}"))
-        .query(&[("user", "root@test.local")])
+        .query(&[("identifier", "root@test.local")])
         .send()
         .await
         .expect("roles request");

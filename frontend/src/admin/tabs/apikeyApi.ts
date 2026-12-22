@@ -44,10 +44,10 @@ export function apikeySurface(isAdmin: boolean, target: string): ApikeySurface {
       list: () =>
         openapiApikeyAdminList({
           query: { limit: 200, offset: 0 },
-          body: { name: target },
+          body: { identifier: target },
         }),
-      mint: (req) => openapiApikeyAdminMint({ body: { ...req, name: target } }),
-      revoke: (id) => openapiApikeyAdminRevoke({ body: { id, name: target } }),
+      mint: (req) => openapiApikeyAdminMint({ body: { ...req, identifier: target } }),
+      revoke: (id) => openapiApikeyAdminRevoke({ body: { id, identifier: target } }),
     }
   }
   return {

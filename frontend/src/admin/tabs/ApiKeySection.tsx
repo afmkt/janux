@@ -102,7 +102,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
   useEffect(() => {
     if (isSelfTarget || !target) return
     let alive = true
-    void run(() => openapiUserUserRoles({ query: { user: target } })).then(({ ok, data }) => {
+    void run(() => openapiUserUserRoles({ query: { identifier: target } })).then(({ ok, data }) => {
       if (!alive || !ok) return
       setTargetRoles(envelope<string[]>(data).data ?? [])
     })

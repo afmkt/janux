@@ -23,6 +23,9 @@ use toasty::Deferred;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UserDTO {
+    /// The seed entry's locator: stored as the account's EXTERNAL JOIN KEY
+    /// (`User.external_id`, D1). Config-file vocabulary — not a login name,
+    /// and not the dropped `User.name` column.
     pub name: String,
     pub active: bool,
     pub roles: Vec<String>,
@@ -859,7 +862,7 @@ struct AddUser {
     /// The account's EXTERNAL JOIN KEY (D1): stored as `external_id`, never
     /// as a login name. Duplicate keys are refused (the join key binds one
     /// account).
-    name: String,
+    pub external_id: String,
 }
 
 #[endpoint(
@@ -872,11 +875,14 @@ struct AddUser {
 )]
 pub async fn add_user(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(body) = extract::<AddUser>(req, None).await {
-        crate::audit::record_target(res, "user", &body.name);
+        crate::audit::record_target(res, "user", &body.external_id);
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
-            && tenant.user_create_external(Some(&body.name)).await.is_ok()
+            && tenant
+                .user_create_external(Some(&body.external_id))
+                .await
+                .is_ok()
         {
             let resp = ApiResponse::ok(());
             res.status_code(StatusCode::OK);
@@ -892,7 +898,7 @@ pub async fn add_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 #[derive(Deserialize, ToSchema)]
 pub struct DeleteUser {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub user: String,
+    pub identifier: String,
 }
 
 #[endpoint(
@@ -907,7 +913,7 @@ pub struct DeleteUser {
 )]
 pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(body) = extract::<DeleteUser>(req, None).await {
-        crate::audit::record_target(res, "user", &body.user);
+        crate::audit::record_target(res, "user", &body.identifier);
         // fail closed without a session, then enforce the level gate
         // against the target user inside `user_delete_by_id`.
         let caller = match crate::utils::caller_from_depot(depot) {
@@ -924,7 +930,7 @@ pub async fn delete_user(req: &mut Request, depot: &mut Depot, res: &mut Respons
             // Credential-first: `user` is an IDENTIFIER (UUID, email,
             // mobile, or external id — `resolve_admin`), resolved here and
             // the lifecycle acted on BY ID.
-            let outcome = match tenant.resolve_admin(&body.user).await {
+            let outcome = match tenant.resolve_admin(&body.identifier).await {
                 Ok(target) => tenant.user_delete_by_id(&caller, target.id).await,
                 Err(e) => Err(e),
             };
@@ -1007,7 +1013,7 @@ pub async fn delete_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
 #[derive(Deserialize, ToSchema)]
 pub struct ActivateUser {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub user: String,
+    pub identifier: String,
     pub active: bool,
 }
 
@@ -1041,12 +1047,12 @@ pub async fn activate_user(req: &mut Request, depot: &mut Depot, res: &mut Respo
             // G-166: read the prior active flag so the trail captures the
             // full active=true->false (or reverse) transition, not just the
             // requested value; an absent target user records no diff.
-            let target = tenant.resolve_admin(&body.user).await.ok();
+            let target = tenant.resolve_admin(&body.identifier).await.ok();
             let before = target.as_ref().map(|u| u.active).unwrap_or(body.active);
             crate::audit::record_target_full(
                 res,
                 "user",
-                &body.user,
+                &body.identifier,
                 &format!("active={}", body.active),
                 &format!("active={before}"),
                 &format!("active={}", body.active),
@@ -1059,7 +1065,7 @@ pub async fn activate_user(req: &mut Request, depot: &mut Depot, res: &mut Respo
                         tenant.user_deactivate_by_id(&caller, t.id).await
                     }
                 }
-                None => Err(anyhow::anyhow!("user '{}' not found", body.user)),
+                None => Err(anyhow::anyhow!("user '{}' not found", body.identifier)),
             };
             match outcome {
                 Ok(_) => {
@@ -1183,7 +1189,7 @@ pub async fn activate_self(req: &mut Request, depot: &mut Depot, res: &mut Respo
 #[derive(Deserialize, ToSchema)]
 pub struct AddRole {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub user: String,
+    pub identifier: String,
     pub role: String,
 }
 
@@ -1201,7 +1207,7 @@ pub async fn add_role(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         crate::audit::record_target_detail(
             res,
             "user",
-            &body.user,
+            &body.identifier,
             &format!("grant role={}", body.role),
         );
         let caller = match crate::utils::caller_from_depot(depot) {
@@ -1216,7 +1222,7 @@ pub async fn add_role(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
             // Credential-first: identifier target (`resolve_admin`), granted BY ID.
-            let outcome = match tenant.resolve_admin(&body.user).await {
+            let outcome = match tenant.resolve_admin(&body.identifier).await {
                 Ok(target) => {
                     tenant
                         .user_add_role_by_id(&caller, target.id, &body.role)
@@ -1243,7 +1249,7 @@ pub async fn add_role(req: &mut Request, depot: &mut Depot, res: &mut Response) 
 #[derive(Deserialize, ToSchema)]
 pub struct RemoveRole {
     /// Target identifier: UUID, email, mobile, or external id.
-    pub user: String,
+    pub identifier: String,
     pub role: String,
 }
 
@@ -1261,7 +1267,7 @@ pub async fn remove_role(req: &mut Request, depot: &mut Depot, res: &mut Respons
         crate::audit::record_target_detail(
             res,
             "user",
-            &body.user,
+            &body.identifier,
             &format!("revoke role={}", body.role),
         );
         let caller = match crate::utils::caller_from_depot(depot) {
@@ -1276,7 +1282,7 @@ pub async fn remove_role(req: &mut Request, depot: &mut Depot, res: &mut Respons
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
             // Credential-first: identifier target (`resolve_admin`), revoked BY ID.
-            let outcome = match tenant.resolve_admin(&body.user).await {
+            let outcome = match tenant.resolve_admin(&body.identifier).await {
                 Ok(target) => {
                     tenant
                         .user_del_role_by_id(&caller, target.id, &body.role)
@@ -1302,7 +1308,8 @@ pub async fn remove_role(req: &mut Request, depot: &mut Depot, res: &mut Respons
 
 #[derive(Deserialize, ToSchema)]
 pub struct UserRoleRequest {
-    pub user: String,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub identifier: String,
 }
 
 #[endpoint(
@@ -1312,7 +1319,7 @@ pub struct UserRoleRequest {
     // in browsers (fetch forbids GET bodies). `extract` merges the query,
     // so the handler is unchanged.
     parameters(
-        ("user" = String, Query, description = "User identifier: UUID, email, mobile, or external id"),
+        ("identifier" = String, Query, description = "Target identifier: UUID, email, mobile, or external id"),
     ),
     responses(
         (status_code = 200, description = "Success", body = ApiResponse<Vec<String>>),
@@ -1324,7 +1331,7 @@ pub async fn user_roles(req: &mut Request, depot: &mut Depot, res: &mut Response
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
-            && let Ok(user) = tenant.resolve_admin(&body.user).await
+            && let Ok(user) = tenant.resolve_admin(&body.identifier).await
             && let Ok(data) = tenant.user_roles(user.id).await
         {
             let resp = ApiResponse::ok(data.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
@@ -1653,7 +1660,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/add_role",
-            serde_json::json!({ "user": "alice", "role": "root" }),
+            serde_json::json!({ "identifier": "alice", "role": "root" }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "admin cannot grant root");
@@ -1661,7 +1668,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/add_role",
-            serde_json::json!({ "user": "alice", "role": "admin" }),
+            serde_json::json!({ "identifier": "alice", "role": "admin" }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "admin cannot grant admin");
@@ -1676,7 +1683,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/add_role",
-            serde_json::json!({ "user": "bob", "role": "guest" }),
+            serde_json::json!({ "identifier": "bob", "role": "guest" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1702,7 +1709,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/add_role",
-            serde_json::json!({ "user": "dave", "role": "admin" }),
+            serde_json::json!({ "identifier": "dave", "role": "admin" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1728,7 +1735,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/remove_role",
-            serde_json::json!({ "user": "bob", "role": "admin" }),
+            serde_json::json!({ "identifier": "bob", "role": "admin" }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "peer revocation refused");
@@ -1987,7 +1994,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/add_role",
-            serde_json::json!({ "user": "alice", "role": "guest" }),
+            serde_json::json!({ "identifier": "alice", "role": "guest" }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -2044,7 +2051,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete",
-            serde_json::json!({ "user": "dave" }),
+            serde_json::json!({ "identifier": "dave" }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -2061,7 +2068,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/activate",
-            serde_json::json!({ "user": "dave", "active": false }),
+            serde_json::json!({ "identifier": "dave", "active": false }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -2088,7 +2095,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/activate",
-            serde_json::json!({ "user": "bob", "active": false }),
+            serde_json::json!({ "identifier": "bob", "active": false }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -2096,7 +2103,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete",
-            serde_json::json!({ "user": "bob" }),
+            serde_json::json!({ "identifier": "bob" }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -2113,7 +2120,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/activate",
-            serde_json::json!({ "user": "alice", "active": false }),
+            serde_json::json!({ "identifier": "alice", "active": false }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2132,7 +2139,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete",
-            serde_json::json!({ "user": "alice" }),
+            serde_json::json!({ "identifier": "alice" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2148,7 +2155,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete",
-            serde_json::json!({ "user": "dave" }),
+            serde_json::json!({ "identifier": "dave" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2165,7 +2172,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete/self",
-            serde_json::json!({ "user": "dave" }),
+            serde_json::json!({ "identifier": "dave" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2186,7 +2193,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/delete",
-            serde_json::json!({ "user": "dave" }),
+            serde_json::json!({ "identifier": "dave" }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -2194,7 +2201,7 @@ mod tests {
         let status = post_json(
             &service,
             "user/activate",
-            serde_json::json!({ "user": "dave", "active": false }),
+            serde_json::json!({ "identifier": "dave", "active": false }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -2290,19 +2297,19 @@ mod tests {
     async fn remove_all_four(service: &Service, target: &str) -> [(StatusCode, &'static str); 4] {
         [
             (
-                post_json(service, "email/remove", serde_json::json!({ "name": target, "email": "x@example.com" })).await,
+                post_json(service, "email/remove", serde_json::json!({ "identifier": target, "email": "x@example.com" })).await,
                 "email/remove",
             ),
             (
-                post_json(service, "otp/remove", serde_json::json!({ "name": target, "mobile": "13800000000" })).await,
+                post_json(service, "otp/remove", serde_json::json!({ "identifier": target, "mobile": "13800000000" })).await,
                 "otp/remove",
             ),
             (
-                post_json(service, "social/remove", serde_json::json!({ "name": target, "provider": uuid::Uuid::new_v4().to_string(), "provider_user_id": "1" })).await,
+                post_json(service, "social/remove", serde_json::json!({ "identifier": target, "provider": uuid::Uuid::new_v4().to_string(), "provider_user_id": "1" })).await,
                 "social/remove",
             ),
             (
-                post_json(service, "totp/remove", serde_json::json!({ "name": target, "totp": "work" })).await,
+                post_json(service, "totp/remove", serde_json::json!({ "identifier": target, "totp": "work" })).await,
                 "totp/remove",
             ),
         ]
@@ -2469,7 +2476,7 @@ mod tests {
                 post_json(
                     &service,
                     "email/list",
-                    serde_json::json!({ "name": "alice" }),
+                    serde_json::json!({ "identifier": "alice" }),
                 )
                 .await,
                 "email/list",
@@ -2478,7 +2485,7 @@ mod tests {
                 post_json(
                     &service,
                     "mobile/list",
-                    serde_json::json!({ "name": "alice" }),
+                    serde_json::json!({ "identifier": "alice" }),
                 )
                 .await,
                 "mobile/list",
@@ -2504,8 +2511,12 @@ mod tests {
                 .expect("email");
         }
         let service = list_service(state, inject_admin_session);
-        let (status, body) =
-            post_list(&service, "email/list", serde_json::json!({ "name": "bob" })).await;
+        let (status, body) = post_list(
+            &service,
+            "email/list",
+            serde_json::json!({ "identifier": "bob" }),
+        )
+        .await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -2527,7 +2538,7 @@ mod tests {
         let status = post_json(
             &service,
             "email/list",
-            serde_json::json!({ "name": "alice" }),
+            serde_json::json!({ "identifier": "alice" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "root must read an admin's list");

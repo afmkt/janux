@@ -765,7 +765,7 @@ pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 
 /// Resolve and gate the target user for an admin API-key operation.
 ///
-/// `body_name` omitted → the caller's own user (the self-scoped default, like
+/// `body_identifier` omitted → the caller's own user (the self-scoped default, like
 /// `list_emails`); a present name names the target. Renders the failure and
 /// returns `None` on a missing session (401), an unresolvable name (404), or a
 /// gate refusal (403 via `require_self_or_admin`); `Some(user)` to proceed.
@@ -773,7 +773,7 @@ async fn gate_target_user(
     tenant: &mut Tenant,
     depot: &Depot,
     res: &mut Response,
-    body_name: Option<String>,
+    body_identifier: Option<String>,
 ) -> Option<crate::user::User> {
     let caller = match caller_from_depot(depot) {
         Some(c) => c,
@@ -789,7 +789,7 @@ async fn gate_target_user(
     // caller) has no self, so it requires an explicit target.
     // Credential-first: a named target is an IDENTIFIER (UUID, email,
     // mobile, or external id — `resolve_admin`).
-    let target = match (&caller, &body_name) {
+    let target = match (&caller, &body_identifier) {
         (_, Some(n)) if !n.trim().is_empty() => tenant.resolve_admin(n.trim()).await.ok(),
         (Caller::Jwt(d), _) => match uuid::Uuid::parse_str(&d.user) {
             Ok(id) => tenant.user_by_id(id).await.ok(),
@@ -814,7 +814,7 @@ pub struct AdminApiKeyListRequest {
     /// The target user's identifier (UUID, email, mobile, or external
     /// id). Omitted → the caller's own user.
     #[serde(default)]
-    pub name: Option<String>,
+    pub identifier: Option<String>,
 }
 
 #[endpoint(
@@ -859,7 +859,7 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.name).await {
+    let target = match gate_target_user(&mut tenant, depot, res, body.identifier).await {
         Some(t) => t,
         None => return,
     };
@@ -891,7 +891,7 @@ pub struct AdminApiKeyMintRequest {
     /// The target user's identifier (UUID, email, mobile, or external
     /// id). Omitted → the caller's own user.
     #[serde(default)]
-    pub name: Option<String>,
+    pub identifier: Option<String>,
     /// Requested lifetime in seconds; clamped like the self mint. Omitted →
     /// the minimum.
     #[serde(default)]
@@ -946,7 +946,7 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.name.clone()).await {
+    let target = match gate_target_user(&mut tenant, depot, res, body.identifier.clone()).await {
         Some(t) => t,
         None => return,
     };
@@ -1056,7 +1056,7 @@ pub struct AdminApiKeyRevokeRequest {
     /// The target user's identifier (UUID, email, mobile, or external
     /// id). Omitted → the caller's own user.
     #[serde(default)]
-    pub name: Option<String>,
+    pub identifier: Option<String>,
     /// The registry id returned by `list`/`mint` — the token is never the
     /// handle, since it is shown only once.
     pub id: String,
@@ -1107,7 +1107,7 @@ pub async fn admin_revoke(req: &mut Request, depot: &mut Depot, res: &mut Respon
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.name).await {
+    let target = match gate_target_user(&mut tenant, depot, res, body.identifier).await {
         Some(t) => t,
         None => return,
     };
