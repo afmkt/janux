@@ -18,6 +18,7 @@ ordering, audit — must be implemented once per factor, because the code is
 organized by mechanism (factor modules) while requirements are organized by
 lifecycle and policy.**
 
+
 ## The evidence: the two features that motivated this
 
 ### Name removal (phases 1–7, culminating in 57ec8a6) — and why it went well
@@ -268,6 +269,15 @@ additive until step 3's deletions, which are pure dedup.
    finally needs the word the prose has been using. Pick deliberately; it will
    be load-bearing in every gate and test.
 
+
+## A typical use case
+Think about what happs when we add a new auth factor to Janux. Besides the factor specific logic, we also need to weave all the policy logic in.
+This hard given the current structure. Ideally, we should have a clean protocol(trait + types + static data) for an auth factor. If the new auth
+factor meet the protocol, everything else applis automatically. If the factor doesn't meet the protocol, a build error inform what and where goes
+wrong.
+
+
+
 ## Reference index
 
 | Anchor | What it pins |
@@ -282,3 +292,5 @@ additive until step 3's deletions, which are pure dedup.
 | 8b2bc5d | The captcha commit — the motivating evidence |
 | 57ec8a6 | Phase 7 name removal — the counter-example where chokepoints absorbed the change |
 | tests/e2e/captcha_flow.rs | The conformance test's seed |
+
+
