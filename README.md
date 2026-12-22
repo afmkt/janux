@@ -79,7 +79,7 @@ fresh. Boot-time seeding of keys is documented in
 |---|---|
 | `src/` | Server: `router.rs`, factors (`email`, `otp`, `totp`, `passkey`, `social`), OIDC IdP (`oidc.rs`, `oidc_ext.rs`), RBAC (`role.rs`, `policy.rs`), tenancy (`db.rs`, `domain.rs`, `seed.rs`) |
 | `frontend/` | Vite + React multi-entry app (`login`, `admin`, `consent`, `device`, `editor`) with a generated OpenAPI client (`src/api/`) |
-| `examples/` | Caddy + nginx forward-auth demo with a local Mailpit inbox |
+| `examples/` | Per-scenario `docker compose` demos (see `examples/README.md`) — e.g. `oauth2-provider-client/`: Caddy + nginx forward-auth with a second janux signing in via OIDC and a local Mailpit inbox |
 | `tests/` | lib + `unit_tests`, `z_integration_tests`, HTTP-level e2e (`all_tests`), Python conformance suite (`compliant/`) |
 
 

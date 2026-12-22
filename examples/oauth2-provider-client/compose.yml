@@ -31,7 +31,7 @@ services:
     image: ghcr.io/afmkt/janux:latest
     # pull_policy: always
     build:
-      context: ..
+      context: ../..
       dockerfile: Dockerfile
     container_name: auth
     restart: unless-stopped
@@ -41,7 +41,8 @@ services:
     # config/ DIRECTORY (not a single-file bind mount: a missing file no longer
     # turns into an empty dir that hides a real config or breaks the mount on a
     # dir<->file type change). config/janux.toml is committed — adjust its
-    # secrets directly; ../janux.example.toml is the annotated field reference.
+    # secrets directly; janux.example.toml (this scenario's dir) is the
+    # annotated field reference.
     environment:
       JANUX_CONFIG_FILE: /app/config/janux.toml
     volumes:
@@ -52,7 +53,7 @@ services:
       # dist/ instead of the embedded (image-baked) UI, so the running stack
       # shows a new build with NO image rebuild. Remove this line and the
       # `pages_dir` in config/janux.toml to revert to the embedded UI.
-      - ../frontend/dist:/app/pages-override:ro
+      - ../../frontend/dist:/app/pages-override:ro
       - janux_auth_data:/app/data
     healthcheck:
       # 503 unless server state is injected and the data dir is present
@@ -87,7 +88,7 @@ services:
     image: ghcr.io/afmkt/janux:latest
     # pull_policy: always
     build:
-      context: ..
+      context: ../..
       dockerfile: Dockerfile
     container_name: auth-b
     restart: unless-stopped

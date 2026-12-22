@@ -199,7 +199,7 @@ async fn main() {
         Err(e) => {
             eprintln!(
                 "FATAL: failed to load configuration (default `{default}`, --config {:?}): {e}\n\
-                 Create `janux.toml` from `examples/janux.example.toml`, pass `--config <file>`, \
+                 Create `janux.toml` from `examples/oauth2-provider-client/janux.example.toml`, pass `--config <file>`, \
                  or set `JANUX__*` env vars (e.g. JANUX__data_dir, JANUX__encryption_key).",
                 cli.config
             );
@@ -232,7 +232,7 @@ async fn main() {
         == Some("1234567812345678123456781234567812345678123456781234567812345678")
     {
         tracing::warn!(
-            "encryption_key is the well-known example key from examples/janux.example.toml — \
+            "encryption_key is the well-known example key from examples/oauth2-provider-client/janux.example.toml — \
              secrets at \
              rest are effectively plaintext. Generate a fresh 32-byte hex key (e.g. `openssl \
              rand -hex 32`) before any real deployment."

@@ -36,7 +36,7 @@ Protocol surface (all under the tenant host):
 ## 0. Prerequisites and conventions
 
 - **A running janux** with a seeded tenant. The example stack
-  (`examples/`, `docker compose up -d`) binds janux on `http://localhost:8080`
+  (`examples/oauth2-provider-client/`, `docker compose up -d`) binds janux on `http://localhost:8080`
   and seeds tenant `localhost` with domains `localhost` / `0.0.0.0`, users
   `admin` (`admin@example.com`, roles admin+dcr), `tester`
   (`tester@example.com`, role user), `root`.

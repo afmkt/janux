@@ -139,8 +139,8 @@ name = "localhost"
 # fails.
 #
 # In this example the tenant's UI is served from a bind-mounted copy of the
-# built frontend (`../frontend/dist` -> `/app/pages-override` in compose.yml),
-# so a fresh `npm run build` in ../frontend shows up in the running stack
+# built frontend (`../../frontend/dist` -> `/app/pages-override` in compose.yml),
+# so a fresh `npm run build` in ../../frontend shows up in the running stack
 # with NO image rebuild and NO restart (janux reads the tree per request).
 # Remove the `pages_dir` (and the matching volume in compose.yml) to revert
 # to the embedded UI.

@@ -5,7 +5,7 @@ gotchas that bite. [`config.md`](config.md) is the semantics reference (the
 bucket model, the `on_conflict` contract, per-item details); this guide is the
 task-oriented companion — the same material organized as "I want to do X".
 
-[`examples/janux.example.toml`](../examples/janux.example.toml) is the
+[`examples/oauth2-provider-client/janux.example.toml`](../examples/oauth2-provider-client/janux.example.toml) is the
 annotated starting template; this guide explains the decisions around it.
 
 **The one-sentence model:** janux resolves everything from `janux.toml` at
@@ -222,7 +222,7 @@ wildcards**. The built-in admin/scim/tenant endpoints are code-tier (role
 membership, no policy rows); policies gate *your* resources — the forward-auth
 `/app` pattern above is the workhorse. The `source`/`target` self-scoping
 resolvers are the advanced tier; see the policy notes in
-[`examples/janux.example.toml`](../examples/janux.example.toml) and the field
+[`examples/oauth2-provider-client/janux.example.toml`](../examples/oauth2-provider-client/janux.example.toml) and the field
 docs in `src/policy.rs`.
 
 ## Login factors: mail and SMS
@@ -518,7 +518,7 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `FATAL: failed to load configuration` | TOML syntax/type error | The message names the failing source; validate against `examples/janux.example.toml` |
+| `FATAL: failed to load configuration` | TOML syntax/type error | The message names the failing source; validate against `examples/oauth2-provider-client/janux.example.toml` |
 | `FATAL: encryption_key is not configured` | key absent | set it in the file or `JANUX__encryption_key` |
 | `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rekey` if the data dir already exists |
 | panic `Can not seed data from configuraion file` | any seed error | read the error line above it: missing owner, unseeded role, bad tenant name, invalid `redirect_uri`, API-key violation |
@@ -538,11 +538,11 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 |---|---|
 | Semantics: buckets, `on_conflict` contract, per-item rules | [`config.md`](config.md) |
 | Theming/branding/languages/email customization | [`customization-guide.md`](customization-guide.md) |
-| Annotated starting template | [`examples/janux.example.toml`](../examples/janux.example.toml) |
+| Annotated starting template | [`examples/oauth2-provider-client/janux.example.toml`](../examples/oauth2-provider-client/janux.example.toml) |
 | Env vars | [`.env.example`](../.env.example) (documentation — not autoloaded) |
 | Config loading & merge | `src/server.rs` (`JanuxConfig::load_from`) |
 | Top-level fields | `src/server.rs` (`JanuxConfig`) |
 | Seed tables | `src/seed.rs`, `src/domain.rs`, `src/user.rs`, `src/policy.rs`, `src/config.rs` |
 | Mail backend selection | `src/mailer.rs` (`build_mailer`) |
 | Boot sequence | `src/main.rs` |
-| RBAC field docs + policy notes | `src/policy.rs` (`PolicyDTO`), `examples/janux.example.toml` |
+| RBAC field docs + policy notes | `src/policy.rs` (`PolicyDTO`), `examples/oauth2-provider-client/janux.example.toml` |

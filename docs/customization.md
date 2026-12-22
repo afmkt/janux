@@ -137,7 +137,7 @@ Everything else in this document serves this test.
 
 | Fact | Where |
 |---|---|
-| `pages_dir` is per-domain on `domains = [...]` entries, file-based, never stored | `src/domain.rs:23-27`, `docs/config.md:53-55`, `examples/config/janux.toml:19` |
+| `pages_dir` is per-domain on `domains = [...]` entries, file-based, never stored | `src/domain.rs:23-27`, `docs/config.md:53-55`, `examples/oauth2-provider-client/config/janux.toml:19` |
 | Boot map `domain → PathBuf`, canonicalized, drift-checked | `src/server.rs:462,509-528` |
 | Two-tier per-file serve: disk (confined) → embedded → 404; per-request reads = hot reload | `src/pages.rs:133`, `:98` |
 | `Cache-Control: no-cache` only for `.html`; everything else gets no directive | `src/pages.rs:124-127` |
@@ -797,7 +797,7 @@ react-i18next).
 | Shared SPA seam (ThemeProvider) | `frontend/src/shared/providers.tsx` |
 | Hardcoded strings / "Janux" in admin shell | `frontend/src/login/App.tsx:27-42`, `frontend/src/admin/App.tsx:395` |
 | Vite entries | `frontend/vite.config.ts:16-23` |
-| Examples using per-domain `pages_dir` + dist mount | `examples/config/janux.toml:19`, `examples/compose.yml:54`, `examples/config-b/janux.toml:60` |
+| Examples using per-domain `pages_dir` + dist mount | `examples/oauth2-provider-client/config/janux.toml:19`, `examples/oauth2-provider-client/compose.yml:54`, `examples/oauth2-provider-client/config-b/janux.toml:60` |
 | Email templates' second embed (separate from frontend dist) | `src/email.rs:307-309` |
 | `dump_frontend` iterates the frontend `Assets` embed only | `src/pages.rs:63-84` |
 | Stable-path precedent: `public/` assets survive the build verbatim | `frontend/public/favicon.svg`, `frontend/public/icons.svg` |

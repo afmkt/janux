@@ -493,7 +493,7 @@ mod tests {
         } else {
             // On a fresh clone / CI the committed example config is the
             // fixture; the canonical one lives in examples/.
-            vec!["examples/janux.example".into()]
+            vec!["examples/oauth2-provider-client/janux.example".into()]
         };
         let cfg = JanuxConfig::load_from(None, &files)
             .expect("janux.toml must load through the production config path");

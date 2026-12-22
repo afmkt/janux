@@ -545,4 +545,4 @@ Boot warnings are `WARN`-level log lines; in the examples stack:
 | Email render, brand scan, template chain, validation | `src/email.rs` |
 | Locale index route | `src/router.rs` (`GET /i18n/index.json`) |
 | Shell chrome (brand mount, language switcher) | `frontend/src/shared/Brand.tsx`, `LanguageSwitcher.tsx` |
-| Docker example | `examples/compose.yml`, `examples/janux.example.toml` |
+| Docker example | `examples/oauth2-provider-client/compose.yml`, `examples/oauth2-provider-client/janux.example.toml` |

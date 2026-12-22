@@ -366,7 +366,7 @@ fn default_oauth2_aud_is_domain() -> bool {
 /// `skip_serializing_if` predicates for [`OAuth2ClientSeedDTO`]: a rendered
 /// snippet shows only fields that deviate from the documented defaults,
 /// keeping generated `oauth2_clients = [...]` rows as compact as
-/// `examples/janux.example.toml` — same convention as `PolicyDTO` and
+/// `examples/oauth2-provider-client/janux.example.toml` — same convention as `PolicyDTO` and
 /// `SocialProviderDTO`. `domain`'s `Option::is_none` skip is also what keeps
 /// `toml_snippet`'s `toml::to_string` round-trip legal (TOML has no null).
 fn is_default_grant_types(v: &[String]) -> bool {
