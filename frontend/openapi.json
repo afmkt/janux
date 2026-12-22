@@ -1005,6 +1005,7 @@
         "type": "object"
       },
       "openapi.otp.ReqRequest": {
+        "description": "Body for the OTP ceremony's `request` endpoint — credential-first: the\nMOBILE is the subject (sign-in AND sign-up are decided by it), so there is\nno name field. The hosted SPA posts exactly `{mobile}` (+ `captcha` when\nthe tenant gates it); a required field here once broke every browser OTP\nrequest. The admin removal surface has its own payload ([`RemoveRequest`])\n— the two share no shape, so neither can accidentally re-break the other.",
         "properties": {
           "captcha": {
             "description": "ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),\nrequired when the tenant has `captcha_enabled`. This endpoint serves\nsign-in AND sign-up (the mobile decides), so the one check gates both:\nsign-up always proves a human, and the SMS OTP request can no longer\nbe used as an SMS-bombing tool. See `crate::captcha`.",
@@ -1015,13 +1016,9 @@
           },
           "mobile": {
             "type": "string"
-          },
-          "name": {
-            "type": "string"
           }
         },
         "required": [
-          "name",
           "mobile"
         ],
         "type": "object"
@@ -3748,7 +3745,7 @@
         "operationId": "openapi.otp.remove",
         "parameters": [
           {
-            "description": "User name",
+            "description": "Target identifier: UUID, email, mobile, or external id",
             "in": "query",
             "name": "name",
             "required": true,
@@ -3757,7 +3754,7 @@
             }
           },
           {
-            "description": "User mobile",
+            "description": "Mobile number to detach from the target",
             "in": "query",
             "name": "mobile",
             "required": true,

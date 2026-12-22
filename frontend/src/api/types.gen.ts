@@ -470,6 +470,14 @@ export type OpenapiOtpRemoveSelfRequest = {
     mobile: string;
 };
 
+/**
+ * Body for the OTP ceremony's `request` endpoint — credential-first: the
+ * MOBILE is the subject (sign-in AND sign-up are decided by it), so there is
+ * no name field. The hosted SPA posts exactly `{mobile}` (+ `captcha` when
+ * the tenant gates it); a required field here once broke every browser OTP
+ * request. The admin removal surface has its own payload ([`RemoveRequest`])
+ * — the two share no shape, so neither can accidentally re-break the other.
+ */
 export type OpenapiOtpReqRequest = {
     /**
      * ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
@@ -480,7 +488,6 @@ export type OpenapiOtpReqRequest = {
      */
     captcha?: string | null;
     mobile: string;
-    name: string;
 };
 
 export type OpenapiPasskeyPasskeyRequest = string;
@@ -1859,11 +1866,11 @@ export type OpenapiOtpRemoveData = {
     path?: never;
     query: {
         /**
-         * User name
+         * Target identifier: UUID, email, mobile, or external id
          */
         name: string;
         /**
-         * User mobile
+         * Mobile number to detach from the target
          */
         mobile: string;
     };

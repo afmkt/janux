@@ -236,9 +236,14 @@ impl Tenant {
     }
 }
 
+/// Body for the OTP ceremony's `request` endpoint — credential-first: the
+/// MOBILE is the subject (sign-in AND sign-up are decided by it), so there is
+/// no name field. The hosted SPA posts exactly `{mobile}` (+ `captcha` when
+/// the tenant gates it); a required field here once broke every browser OTP
+/// request. The admin removal surface has its own payload ([`RemoveRequest`])
+/// — the two share no shape, so neither can accidentally re-break the other.
 #[derive(Deserialize, Serialize, Debug, ToSchema)]
 struct ReqRequest {
-    name: String,
     mobile: String,
     /// ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
     /// required when the tenant has `captcha_enabled`. This endpoint serves
@@ -247,6 +252,17 @@ struct ReqRequest {
     /// be used as an SMS-bombing tool. See `crate::captcha`.
     #[serde(default)]
     captcha: Option<String>,
+}
+
+/// Body for the admin `remove` endpoint: `name` is the target's IDENTIFIER
+/// (UUID, email, mobile, or external id — resolved via `resolve_admin`),
+/// `mobile` the number to detach from it. Split from the ceremony's
+/// [`ReqRequest`]: the removal surface needs a target field the nameless
+/// ceremony must never require.
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+struct RemoveRequest {
+    name: String,
+    mobile: String,
 }
 
 #[derive(Deserialize, Debug, ToSchema)]
@@ -712,8 +728,8 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 #[endpoint(
     summary = "Remove OTP",
     parameters(
-        ("name" = String, Query, description="User name"),
-        ("mobile" = String, Query, description="User mobile"),
+        ("name" = String, Query, description="Target identifier: UUID, email, mobile, or external id"),
+        ("mobile" = String, Query, description="Mobile number to detach from the target"),
     ),
     responses(
         (status_code = 200, description = "Success", body = MobileResponse),
@@ -740,7 +756,7 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let domain = crate::utils::get_domain(req, state)
         .unwrap_or("")
         .to_string();
-    if let Some(req_request) = crate::utils::extract::<ReqRequest>(req, None).await
+    if let Some(req_request) = crate::utils::extract::<RemoveRequest>(req, None).await
         && !req_request.name.is_empty()
         && let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref())
     {
@@ -2602,6 +2618,40 @@ endpoint = "127.0.0.1:9"
             res.status_code.expect("status code"),
             StatusCode::UNAUTHORIZED,
             "missing SMS config must fail closed, not panic"
+        );
+    }
+
+    /// regression (credential-first): the hosted SPA posts ONLY `{mobile}` —
+    /// the ceremony is mobile-keyed and the handler never reads a name. A
+    /// required `name` field on the request struct made extraction fail with
+    /// a 400 before the handler ran, breaking every browser OTP request (the
+    /// HTTP tests all sent a name, so the gap was invisible). The no-name
+    /// payload must reach the same SMS-config gate as the named one — 401
+    /// here, never a parse 400. (The named tests above double as the
+    /// backward-compat proof: a stray `name` is now ignored, not required.)
+    #[tokio::test]
+    async fn request_accepts_the_spa_payload_without_a_name() {
+        let (state, _tmp) = otp_test_env().await;
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("otp/request").post(request)),
+        );
+        let res = salvo::test::TestClient::post("http://localhost/otp/request")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({ "mobile": "13800003333" }))
+            .send(&service)
+            .await;
+        let status = res.status_code.expect("status code");
+        assert_ne!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "the SPA's nameless payload must not fail request extraction"
+        );
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the no-name payload reaches the same SMS-config gate as the named one"
         );
     }
 
