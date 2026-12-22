@@ -29,6 +29,22 @@ export default defineConfig({
     },
   ],
   build: {
+    // CSS feature-downgrade floor, pinned to the light-dark() baseline
+    // (Chrome/Edge 123, Safari 17.5, Firefox 120). Vite 8 processes CSS with
+    // Lightning CSS in two stages that read DIFFERENT target knobs: the
+    // transform stage takes `css.lightningcss.targets`, the minify stage
+    // takes `convertTargets(build.cssTarget)` (which defaults to the JS
+    // target, "baseline-widely-available", mapping to no browser versions at
+    // all). With no floor, Lightning CSS's broad-compatibility default
+    // rewrites the captcha widget's light-dark() palette into a
+    // var(--lightningcss-light,…)var(--lightningcss-dark,…) polyfill whose
+    // companion custom-property definitions it never emits: every --altcha-*
+    // colour resolves to two concatenated oklch() values, so the
+    // appearance:none checkbox draws no border/background and the login page
+    // shows "I'm not a robot" beside an invisible, unfindable click target.
+    // Pinning both knobs keeps the native function; the two lists must move
+    // together.
+    cssTarget: ['chrome123', 'edge123', 'safari17.5', 'firefox120'],
     rollupOptions: {
       input: {
         login: resolve(__dirname, 'login.html'),
@@ -36,6 +52,18 @@ export default defineConfig({
         device: resolve(__dirname, 'device.html'),
         admin: resolve(__dirname, 'admin.html'),
         editor: resolve(__dirname, 'editor.html'),
+      },
+    },
+  },
+  // The transform-stage half of the CSS floor documented at build.cssTarget
+  // above: encoded as (major << 16) | (minor << 8) per Lightning CSS.
+  css: {
+    lightningcss: {
+      targets: {
+        chrome: 123 << 16,
+        edge: 123 << 16,
+        safari: (17 << 16) | (5 << 8),
+        firefox: 120 << 16,
       },
     },
   },

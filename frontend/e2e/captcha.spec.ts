@@ -78,6 +78,16 @@ test.describe('captcha (tenant opt-in)', () => {
         login.getByText(/complete the human verification/i),
       ).toBeVisible()
 
+      // Regression guard: the checkbox is an appearance:none input whose box
+      // is drawn entirely from the --altcha-* custom properties in the built
+      // CSS. If a bundler transform breaks those variables (e.g. a light-dark()
+      // polyfill downgrade leaving invalid concatenated colors), the input
+      // stays clickable but INVISIBLE — the page reads as "nothing to click"
+      // while a blind label click would still pass. Assert the box draws.
+      await expect(
+        widget.locator('input[type="checkbox"]'),
+      ).toHaveCSS('border-top-style', 'solid')
+
       // Solve: tick the widget — the PoW runs in its Web Worker against the
       // challenge the server dispensed, then the state settles on verified.
       await widget.locator('label').first().click()

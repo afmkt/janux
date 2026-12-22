@@ -234,6 +234,34 @@ Consequences:
   must win over the bundled Mantine defaults). If you override an HTML entry
   wholesale, keep that `<link rel="stylesheet" href="/brand.css">` tag last.
 
+## The captcha widget contract
+
+When a tenant flips `captcha_enabled`, `/login` renders the ALTCHA
+proof-of-work widget. Two override surfaces can silently break it — neither can
+break the *gate*: verification is server-side (`src/captcha.rs`), so a broken
+widget with the flag ON locks sign-in rather than bypassing it.
+
+- **Do not touch `.altcha*` / `--altcha-*` in `brand.css`.** The widget's
+  checkbox is an `appearance:none` input whose box is drawn entirely by the
+  bundled `.altcha-*` rules and `--altcha-*` custom properties. `brand.css` is
+  linked last and wins the cascade, so a rule that hides, restyles or invalidates
+  any of them — or a blanket reset like `input { appearance: none; border: 0;
+  background: none }` — produces the classic symptom: "I'm not a robot" and the
+  ALTCHA logo on screen, an invisible checkbox, nothing to click. The shipped
+  default `brand.css` contains no such rules; theme through `--janux-*` only.
+- **A wholesale HTML override owns the bundle tags.** If you override
+  `login.html`, keep the dumped hashed `<script>` / `<link>` tags verbatim (with
+  `/brand.css` last). The chain falls back per *file*, so an override tree
+  mixing one build's HTML with another build's `assets/` 404s the bundle and the
+  widget (with the whole SPA) never renders; inline `<script>` is CSP-blocked
+  anyway. Pruning `assets/` from the tree (as the Quickstart does) is safe only
+  while the HTML entries stay the embedded ones.
+
+The shipped build is guarded by the browser e2e suite:
+`frontend/e2e/captcha.spec.ts` fails if the checkbox does not draw, so a
+bundler change that makes it invisible again — e.g. a CSS feature downgrade
+mangling the widget's `light-dark()` palette — cannot pass CI unnoticed.
+
 ## Identity: `brand.json` + logo
 
 ```json
@@ -500,6 +528,7 @@ the mail `template` name); plain file edits inside the tree are live.
 | Logo missing in email but fine on pages | Gmail/Outlook block remote images by default | Expected caveat; "load images" reveals it — janux doesn't attach logos |
 | Favicon override invisible | `favicon.svg` is browser-cached (not on the no-cache list) | Hard reload; consider a cache-busting filename |
 | Page unstyled / theme gone after editing `brand.css` | CSS syntax error in your fork (the whole sheet is replaced, not merged) | Validate the file; the chain replaced the default wholesale — a broken fork means no theme at all |
+| Checkbox invisible on `/login` with captcha enabled — only "I'm not a robot" and the ALTCHA logo show | `brand.css` touches `.altcha*` / `--altcha-*`, or the override tree mixes one build's HTML with another's `assets/` | Theme through `--janux-*` only; keep dumped bundle tags in HTML overrides — see [The captcha widget contract](#the-captcha-widget-contract) |
 
 Boot warnings are `WARN`-level log lines; in the examples stack:
 `docker compose logs auth | grep -i WARN`.
