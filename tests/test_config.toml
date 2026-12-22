@@ -35,9 +35,9 @@ domains = [{ id = "test.local", cors = [] }]
 roles = ["root", "admin", "dcr", "user", "guest"]
 policies = []
 users = [
-    { name = "admin@test.local", active = true, roles = ["admin"] },
-    { name = "user@test.local", active = true, roles = ["user"] },
-    { name = "dcr@test.local", active = true, roles = ["dcr"] },
+    { external_id = "admin@test.local", active = true, roles = ["admin"] },
+    { external_id = "user@test.local", active = true, roles = ["user"] },
+    { external_id = "dcr@test.local", active = true, roles = ["dcr"] },
 ]
 
 [seed.resend]

@@ -29,7 +29,7 @@ name = "localhost"                          # tenant name: [a-z0-9-], 1–64 cha
 domains = [{ id = "localhost", cors = [] }]
 roles = ["root", "admin", "scim", "dcr", "user", "guest"]
 users = [
-  { name = "admin", roles = ["admin", "dcr"], active = true, email = "you@example.com" },
+  { external_id = "admin", roles = ["admin", "dcr"], active = true, email = "you@example.com" },
 ]
 ```
 
@@ -190,7 +190,7 @@ Client Registration gate).
 
 ```toml
 users = [
-  { name = "admin", roles = ["admin", "dcr"], active = true, email = "you@example.com" },
+  { external_id = "admin", roles = ["admin", "dcr"], active = true, email = "you@example.com" },
 ]
 ```
 
@@ -346,7 +346,7 @@ Provider gotchas:
 [[seed.oauth2_clients]]
 client_id = "my-app"
 client_secret = "long-random-secret"
-owner = "admin"                                  # REQUIRED: a seeded username
+owner = "admin"                                  # REQUIRED: a seeded user's external_id
 redirect_uris = ["https://my-app.example.com/cb"]
 # domain = "auth.example.com"                    # default: first seeded domain
 ```
@@ -360,7 +360,7 @@ Field defaults mirror the admin "Create OAuth2 client" form:
 
 Gotchas:
 
-- **`owner` is required** — the responsible human's username, resolved at seed
+- **`owner` is required** — the responsible human's external id, resolved at seed
   time (users seed before clients). Missing owner = loud boot failure. The
   file can never reassign an existing row's owner. Owner-everywhere: deleting
   the owner user hard-deletes their clients (machine tokens poisoned first).

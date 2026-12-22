@@ -66,7 +66,8 @@ roles = ["admin", "scim", "dcr", "user", "guest"]
 # Bootstrap operator: the magic link lands in Mailpit (http://localhost:8025)
 # and returns to B's hosted login at https://app.local/login.
 users = [
-      { name = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
+      { external_id = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
+      { external_id = "user", roles = ["user"], active = true, email = "user@example.com" },
 ]
 
 # No policy rows: B gates nothing with forward-auth in this example. The field

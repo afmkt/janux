@@ -110,7 +110,7 @@ One contract, every seed-data item:
 
 | Item | Dedup key | `warning` | `update` |
 |---|---|---|---|
-| `users` | tenant + username | skip; `active`/`roles`/missing-`email` drift warned | converge: `active` flips, `roles` diff both ways, email attaches |
+| `users` | tenant + external_id | skip; `active`/`roles`/missing-`email` drift warned | converge: `active` flips, `roles` diff both ways, email attaches |
 | `domains` | tenant + domain id | skip; `cors`/`acme_email`/`cert`/`key` drift warned (values never logged) | converge those fields |
 | `policies` | `(tenant, resource, domain, role, action)` | skip; `source`/`target`/`mfa`/`allowed` drift warned | converge the non-key fields |
 | social `providers` | `(tenant, client_id, issuer_url)` | skip; drift warned | converge — `redirect_uri` re-validated fail-closed, secret re-encrypted |
@@ -170,7 +170,7 @@ Per-item details worth knowing:
   registered domain), so RPs validating `aud` see the change.
 - **API keys** (`[[seed.api_keys]]`): boot-time minting for bootstrap and
   automation; the normal paths are the session-gated mint endpoint and the
-  cold `janux mint` CLI. An entry declares `user` (a seeded, ACTIVE username
+  cold `janux mint` CLI. An entry declares `user` (a seeded, ACTIVE external id
   — resolved owner-everywhere like an OAuth2 client's `owner`), `issuer`
   (canonicalized via `<scheme>://<host>[:<port>]`; verification compares `iss`
   byte-for-byte, so it must be the client-visible origin) and `label`;

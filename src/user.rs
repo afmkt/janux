@@ -26,7 +26,7 @@ pub struct UserDTO {
     /// The seed entry's locator: stored as the account's EXTERNAL JOIN KEY
     /// (`User.external_id`, D1). Config-file vocabulary — not a login name,
     /// and not the dropped `User.name` column.
-    pub name: String,
+    pub external_id: String,
     pub active: bool,
     pub roles: Vec<String>,
     /// Optional email credential attached (VERIFIED) at seed time — the
@@ -57,15 +57,15 @@ impl UserDTO {
     /// `on_conflict = "update"` (or at first boot); under the `warning`
     /// default the drift warning names it instead.
     pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
-        // Credential-first (D1): the seed entry's `name` is the account's
-        // EXTERNAL JOIN KEY (`User.external_id`), never a stored login name.
-        // Idempotency across restarts keys on it — the same role the SCIM
-        // `externalId` plays for provisioning systems.
-        let existing = tenant.user_by_external_id(&self.name).await.ok();
+        // Credential-first (D1): the seed entry's `external_id` IS the
+        // account's EXTERNAL JOIN KEY (`User.external_id`), never a stored
+        // login name. Idempotency across restarts keys on it — the same role
+        // the SCIM `externalId` plays for provisioning systems.
+        let existing = tenant.user_by_external_id(&self.external_id).await.ok();
         let existed = existing.is_some();
         let user = match existing {
             Some(u) => Ok(u),
-            None => tenant.user_create_external(Some(&self.name)).await,
+            None => tenant.user_create_external(Some(&self.external_id)).await,
         };
         if let Ok(user) = user {
             // Seeding must be idempotent across restarts: query the roles

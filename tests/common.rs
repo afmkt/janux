@@ -430,12 +430,12 @@ policies = [
 users = [
     # root+admin: tenant/* policies bind `root`, the rest bind `admin` —
     # an operator session needs both to walk the whole admin surface.
-    {{ name = "root@test.local", active = true, roles = ["root", "admin"] }},
-    {{ name = "admin@test.local", active = true, roles = ["admin"] }},
-    {{ name = "user@test.local", active = true, roles = ["user"] }},
+    {{ external_id = "root@test.local", active = true, roles = ["root", "admin"] }},
+    {{ external_id = "admin@test.local", active = true, roles = ["admin"] }},
+    {{ external_id = "user@test.local", active = true, roles = ["user"] }},
     # The RFC 7591 registration principal: holds exactly the role
     # POST /register guards with — nothing else.
-    {{ name = "dcr@test.local", active = true, roles = ["dcr"] }},
+    {{ external_id = "dcr@test.local", active = true, roles = ["dcr"] }},
 ]
 
 [seed.resend]

@@ -182,9 +182,9 @@ roles = ["root", "admin", "scim", "dcr", "user", "guest"]
 # sign in until one is attached. `tester` is a plain `user` to walk the
 # protected /app flow as a regular account.
 users = [
-      { name = "root", roles = ["root"], active = true, email = "root@example.com" },
-      { name = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
-      { name = "tester", roles = ["user"], active = true, email = "tester@example.com" },
+      { external_id = "root", roles = ["root"], active = true, email = "root@example.com" },
+      { external_id = "admin", roles = ["admin"], active = true, email = "admin@example.com" },
+      { external_id = "tester", roles = ["user"], active = true, email = "tester@example.com" },
 ]
 
 # RBAC is default-deny: gate /app here with exact-match rows. The three

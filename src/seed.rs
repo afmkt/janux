@@ -531,7 +531,7 @@ mod tests {
         let root = tenant
             .users
             .iter()
-            .find(|u| u.name == "root")
+            .find(|u| u.external_id == "root")
             .expect("bootstrap root seeded");
         assert!(root.active);
         assert!(
@@ -541,7 +541,7 @@ mod tests {
         let admin = tenant
             .users
             .iter()
-            .find(|u| u.name == "admin")
+            .find(|u| u.external_id == "admin")
             .expect("bootstrap admin seeded");
         assert!(admin.active);
         // The role model is SPLIT across users: `root` (cross-tenant platform
@@ -566,7 +566,7 @@ mod tests {
             assert!(
                 op.email.as_deref().is_some_and(|e| e.contains('@')),
                 "seeded operator {} must vouch an email credential (G-131)",
-                op.name
+                op.external_id
             );
         }
 
@@ -610,7 +610,7 @@ mod tests {
                 assert!(
                     tenant.roles.contains(role),
                     "user {} references undeclared role {}",
-                    u.name,
+                    u.external_id,
                     role
                 );
             }
@@ -861,7 +861,7 @@ mod tests {
 name = "oc-upd"
 domains = [{ id = "seed.local", cors = [] }]
 policies = []
-users = [{ name = "oc-owner", active = true, roles = [] }]
+users = [{ external_id = "oc-owner", active = true, roles = [] }]
 on_conflict = "update"
 
 [[oauth2_clients]]
@@ -1154,7 +1154,7 @@ allowed = true
             .expect("storage init");
         storage.new_tenant("email-seed").await.expect("tenant");
         let dto = crate::user::UserDTO {
-            name: "seeded".into(),
+            external_id: "seeded".into(),
             active: true,
             roles: vec!["user".into()],
             email: Some("Seeded@Example.com".into()),
@@ -1206,7 +1206,7 @@ allowed = true
                 .expect("role");
         }
         let dto = crate::user::UserDTO {
-            name: "u".into(),
+            external_id: "u".into(),
             active: true,
             roles: vec!["user".into()],
             email: None,
@@ -1266,7 +1266,7 @@ allowed = true
                 .expect("role");
         }
         let dto = crate::user::UserDTO {
-            name: "u".into(),
+            external_id: "u".into(),
             active: true,
             roles: vec!["user".into()],
             email: None,
@@ -1534,7 +1534,7 @@ allowed = true
 name = "oc-seed"
 domains = [{ id = "seed.local", cors = [] }]
 policies = []
-users = [{ name = "oc-owner", active = true, roles = [] }]
+users = [{ external_id = "oc-owner", active = true, roles = [] }]
 alisms = { api_key = "unused", api_secret = "unused", template_code = "unused", sign_name = "Example", region_id = "cn-shanghai", endpoint = "dysmsapi.aliyuncs.com" }
 
 [[oauth2_clients]]
@@ -1701,7 +1701,7 @@ name = "ak-seed"
 domains = [{ id = "ak.local", cors = [] }]
 roles = ["root"]
 policies = []
-users = [{ name = "root", active = true, roles = ["root"] }]
+users = [{ external_id = "root", active = true, roles = ["root"] }]
 
 [[api_keys]]
 user = "root"
@@ -1796,7 +1796,7 @@ name = "ak-revoke"
 domains = [{ id = "akr.local", cors = [] }]
 roles = ["root"]
 policies = []
-users = [{ name = "root", active = true, roles = ["root"] }]
+users = [{ external_id = "root", active = true, roles = ["root"] }]
 
 [[api_keys]]
 user = "root"
@@ -1890,8 +1890,8 @@ domains = [{ id = "akr2.local", cors = [] }]
 roles = ["root", "user"]
 policies = []
 users = [
-  { name = "root", active = true, roles = ["root"] },
-  { name = "ghost", active = false, roles = ["user"] },
+  { external_id = "root", active = true, roles = ["root"] },
+  { external_id = "ghost", active = false, roles = ["user"] },
 ]
 "#;
 
