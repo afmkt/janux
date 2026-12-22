@@ -71,7 +71,7 @@ test.describe('login SPA', () => {
        //    the session cookie, and the app routes straight to the admin console —
        //    no intermediate "signed in — click continue" screen.
       await expect(page).toHaveURL(/\/admin/)
-      await expect(page.getByText(/Admin console/i)).toBeVisible()
+      await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
       await expect(page.getByLabel(/Email address/i)).not.toBeVisible()
     })
 })

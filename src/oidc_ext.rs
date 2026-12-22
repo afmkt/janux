@@ -1303,12 +1303,13 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
 // any authenticated caller (the `session` hoop; handlers act only on the
 // session's own user, mirroring G-140's `email/list` gate), clients it owns
 // (`owner_user_id`), and nothing else — there is no target parameter, so
-// there is nothing to enumerate. SELF-SERVICE registrations are PUBLIC
-// only: the DCR metadata constraints apply (no `client_credentials`, known
-// scope vocabulary, https/loopback redirects) and
-// `token_endpoint_auth_method` is forced to "none", so a self-service
-// registration can never become a secret-bearing service identity. Two
-// abuse brakes on top: the tenant's `self_service_clients_enabled` opt-in
+// there is nothing to enumerate. SELF-SERVICE registrations choose PUBLIC
+// (the default: no secret) or CONFIDENTIAL (generated secret, revealed once)
+// at registration; the DCR metadata constraints still apply (no
+// `client_credentials` — validate_dcr_grant_types excludes it for every
+// non-admin path — known scope vocabulary, https/loopback redirects), so a
+// self-service client can never become a machine-identity service principal.
+// Two abuse brakes on top: the tenant's `self_service_clients_enabled` opt-in
 // (default closed, like DCR) and a per-user count quota — which counts ALL
 // of the caller's active clients, whatever surface created them.
 
@@ -1404,10 +1405,10 @@ pub async fn self_list_clients(req: &mut Request, depot: &mut Depot, res: &mut R
 }
 
 #[endpoint(
-    summary = "Register a public OAuth2 client owned by the calling user (self-service)",
+    summary = "Register an OAuth2 client owned by the calling user (self-service: public or confidential)",
     request_body = RegisterRequest,
     responses(
-        (status_code = 200, description = "Client registered; data is the new client_id", body = ApiResponse<String>),
+        (status_code = 200, description = "Client registered; data carries the new client_id and, for confidential clients only, the plaintext secret ONCE", body = ApiResponse<SelfServiceRegistered>),
         (status_code = 400, description = "Invalid metadata", body = ApiProblem),
         (status_code = 401, description = "No verified session", body = ApiProblem),
         (status_code = 403, description = "Registration disabled for this tenant, or quota reached", body = ApiProblem),
@@ -1459,24 +1460,21 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
             return;
         }
     }
-    let Some(body) = crate::utils::extract::<RegisterRequest>(req, None).await else {
+    let Some(mut body) = crate::utils::extract::<RegisterRequest>(req, None).await else {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::validation_error(
             "Failed to parse request body",
         )));
         return;
     };
-    // Public clients only: reject a confidential auth method up front rather
-    // than silently downgrading it — a self-service client can never hold a
-    // secret, and therefore never mint a service identity.
-    if let Some(am) = body.token_endpoint_auth_method.as_deref()
-        && am != "none"
-    {
-        res.status_code(StatusCode::BAD_REQUEST);
-        res.render(Json(ApiProblem::validation_error(
-            "self-service clients are public: token_endpoint_auth_method must be 'none'",
-        )));
-        return;
+    // Client type is the registrant's choice (the account page's public /
+    // confidential switch), but the DEFAULT must stay public: validate_
+    // registration defaults an omitted method to client_secret_basic, which
+    // would silently mint a confidential client for a caller that asked for
+    // nothing. Pin the absent case to "none"; whatever was supplied is
+    // checked by validate_registration below.
+    if body.token_endpoint_auth_method.is_none() {
+        body.token_endpoint_auth_method = Some("none".to_string());
     }
     // The same metadata validation DCR enforces: no machine grants, known
     // scope vocabulary, https/loopback redirects.
@@ -1489,9 +1487,9 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
         }
     };
     let client_id = uuid::Uuid::now_v7().to_string();
-    // The model requires a secret hash even for public clients; it is
-    // generated and never returned, so "none" stays secret-less in effect
-    // (as in the DCR create path).
+    // The model requires a secret hash even for public clients; the plaintext
+    // is returned to the owner ONCE for confidential clients and never leaves
+    // the process for public ones (as in the DCR create path).
     let secret = crate::oidc::random_urlsafe_string();
     let redirect_refs: Vec<&str> = body.redirect_uris.iter().map(|s| s.as_str()).collect();
     if let Err(e) = tenant
@@ -1502,7 +1500,7 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
             &redirect_refs,
             &validated.grant_types.join(" "),
             &validated.response_types.join(" "),
-            "none",
+            &validated.auth_method,
             &validated.scope,
             body.aud_is_domain.unwrap_or(true),
             owner,
@@ -1537,14 +1535,35 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
         &client_id,
         &format!("self-service-create;user={username}"),
     );
+    // The plaintext secret exists only until here: stored as an Argon2id
+    // hash and returned to the owner ONCE (confidential clients only). Public
+    // clients carry the generated hash placeholder but no revealable secret.
     res.status_code(StatusCode::OK);
-    res.render(Json(ApiResponse::ok(client_id)));
+    res.render(Json(ApiResponse::ok(SelfServiceRegistered {
+        client_id,
+        client_secret: if validated.auth_method == "none" {
+            None
+        } else {
+            Some(secret)
+        },
+    })));
+}
+
+/// Response of a self-service registration: the generated client_id plus the
+/// plaintext secret ONCE — confidential clients only (stored as an Argon2id
+/// hash, never returned again). Public clients get `client_secret: null`:
+/// they have no secret to reveal.
+#[derive(Serialize, ToSchema)]
+pub struct SelfServiceRegistered {
+    pub client_id: String,
+    pub client_secret: Option<String>,
 }
 
 /// Body of a self-service update: the redirect URI set plus the mutable
 /// metadata. The protocol settings (grants, response types, scope, auth
-/// method, `aud` policy) are fixed at registration — a self-service client
-/// stays public-only for its whole life.
+/// method, `aud` policy) are fixed at registration — including the client
+/// type: a public client never gains a secret, and a confidential client
+/// cannot be downgraded, afterwards.
 #[derive(Deserialize, ToSchema)]
 pub struct SelfServiceClientUpdate {
     pub client_id: String,
@@ -2925,6 +2944,28 @@ mod tests {
             .expect("status")
     }
 
+    /// `register_as` plus the parsed JSON body — the register response carries
+    /// the generated credentials (client_id, and the secret ONCE for
+    /// confidential clients), which tests must assert on.
+    async fn register_as_json(
+        service: &salvo::Service,
+        user: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        use salvo::test::ResponseExt;
+        let mut res =
+            salvo::test::TestClient::post("http://account.local/account/oauth2client/register")
+                .add_header("Host", ACCOUNT_DOMAIN, true)
+                .add_header("x-test-user", user, true)
+                .json(&body)
+                .send(service)
+                .await;
+        let status = res.status_code.expect("status");
+        let value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap_or_default();
+        (status, value)
+    }
+
     async fn mutate_as(
         service: &salvo::Service,
         path: &str,
@@ -3003,8 +3044,8 @@ mod tests {
     }
 
     /// Once open: registration succeeds, the client is owned by the caller,
-    /// PUBLIC (`none` — the DCR default would be confidential), and invisible
-    /// to another user's list.
+    /// PUBLIC BY DEFAULT (an omitted auth method pins to `none` — the DCR
+    /// default would be confidential), and invisible to another user's list.
     #[tokio::test]
     async fn self_service_register_is_owned_and_public() {
         let (state, _tmp) = account_env().await;
@@ -3031,7 +3072,7 @@ mod tests {
         assert_eq!(items.len(), 1, "alice sees exactly her client");
         assert_eq!(
             items[0]["token_endpoint_auth_method"], "none",
-            "self-service clients are public-only"
+            "an omitted auth method defaults to public (none)"
         );
         assert_eq!(items[0]["client_name"], "alice app");
         assert_eq!(items[0]["owner"], "alice");
@@ -3043,24 +3084,42 @@ mod tests {
         );
     }
 
-    /// A confidential auth method is rejected up front — the surface can never
-    /// mint a secret-bearing service identity.
+    /// Confidential self-service registration: succeeds, and the response
+    /// reveals the generated plaintext secret exactly ONCE — later listings
+    /// never carry it (G-147).
     #[tokio::test]
-    async fn self_service_rejects_confidential_auth_method() {
+    async fn self_service_confidential_registration_reveals_secret_once() {
         let (state, _tmp) = account_env().await;
         enable_self_service(&state).await;
         let service = account_service(state, true);
+        let (status, reg) = register_as_json(
+            &service,
+            "alice",
+            serde_json::json!({
+                "redirect_uris": ["https://rp.example.com/cb"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let id = reg["data"]["client_id"].as_str().expect("client_id");
+        let secret = reg["data"]["client_secret"].as_str().expect("secret");
+        assert!(!secret.is_empty(), "confidential clients get a secret");
+
+        let alice_list = list_as(&service, "alice").await;
+        let items = alice_list["data"]["items"]
+            .as_array()
+            .expect("items")
+            .clone();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], id);
         assert_eq!(
-            register_as(
-                &service,
-                "alice",
-                serde_json::json!({
-                    "redirect_uris": ["https://rp.example.com/cb"],
-                    "token_endpoint_auth_method": "client_secret_basic",
-                })
-            )
-            .await,
-            StatusCode::BAD_REQUEST
+            items[0]["token_endpoint_auth_method"],
+            "client_secret_basic"
+        );
+        assert!(
+            items[0].get("client_secret").is_none(),
+            "the list must never carry the secret (G-147)"
         );
     }
 

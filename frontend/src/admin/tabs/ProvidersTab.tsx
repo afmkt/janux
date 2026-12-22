@@ -26,6 +26,7 @@ import { useApi, useCrud, useMount } from '../common'
 
 interface ProviderRow {
   id: string
+  name: string
   client_id: string
   issuer_url: string
   redirect_uri: string
@@ -196,8 +197,8 @@ function ProvidersTab() {
     void load()
   }
 
-  const remove = async (id: string) => {
-    if (!window.confirm(`Remove social provider "${id}"?`)) return
+  const remove = async (id: string, name: string) => {
+    if (!window.confirm(`Remove social provider "${name}"?`)) return
     const { ok } = await run(() => openapiSocialRemoveProvider({ body: { id } }))
     if (!ok) return
     void load()
@@ -322,7 +323,15 @@ function ProvidersTab() {
         <Table.Tbody>
           {providers.map((p) => (
             <Table.Tr key={p.id}>
-              <Table.Td>{p.id}</Table.Td>
+              <Table.Td>
+                {/* Conditional: an older server binary (pre-`name` wire DTO)
+                    sends no name — fall back to the uuid-only cell rather
+                    than rendering an empty line. */}
+                {p.name ? <Text size="sm">{p.name}</Text> : null}
+                <Text size="xs" c="dimmed">
+                  {p.id}
+                </Text>
+              </Table.Td>
               <Table.Td>{p.issuer_url}</Table.Td>
               <Table.Td>{p.redirect_uri}</Table.Td>
               <Table.Td>
@@ -331,7 +340,7 @@ function ProvidersTab() {
                   color="red"
                   variant="default"
                   disabled={busy}
-                  onClick={() => remove(p.id)}
+                  onClick={() => remove(p.id, p.name)}
                 >
                   Delete
                 </Button>

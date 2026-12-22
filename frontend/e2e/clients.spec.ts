@@ -60,7 +60,9 @@ test.describe('OAuth2 clients tab', () => {
     const panel = page.getByRole('region')
     await panel.getByLabel(/^Redirect URIs/).fill('http://localhost:3000/callback')
     await panel.getByLabel(/^Client name/).fill('E2E Test Client')
-    await panel.getByRole('button', { name: 'Create client' }).click()
+    await panel
+      .getByRole('button', { name: /Create (public|confidential) client/ })
+      .click()
 
     // The credentials are revealed once, with per-field copy buttons. (The
     // clipboard write itself is not exercised — headless Chromium may not grant

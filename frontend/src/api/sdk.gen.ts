@@ -36,7 +36,7 @@ export const openapiOidcExtSelfDeleteClient = <ThrowOnError extends boolean = fa
 export const openapiOidcExtSelfListClients = <ThrowOnError extends boolean = false>(options?: Options<OpenapiOidcExtSelfListClientsData, ThrowOnError>): RequestResult<OpenapiOidcExtSelfListClientsResponses, OpenapiOidcExtSelfListClientsErrors, ThrowOnError> => (options?.client ?? client).get<OpenapiOidcExtSelfListClientsResponses, OpenapiOidcExtSelfListClientsErrors, ThrowOnError>({ url: '/api/v1/account/oauth2client/list', ...options });
 
 /**
- * Register a public OAuth2 client owned by the calling user (self-service)
+ * Register an OAuth2 client owned by the calling user (self-service: public or confidential)
  */
 export const openapiOidcExtSelfRegisterClient = <ThrowOnError extends boolean = false>(options: Options<OpenapiOidcExtSelfRegisterClientData, ThrowOnError>): RequestResult<OpenapiOidcExtSelfRegisterClientResponses, OpenapiOidcExtSelfRegisterClientErrors, ThrowOnError> => (options.client ?? client).post<OpenapiOidcExtSelfRegisterClientResponses, OpenapiOidcExtSelfRegisterClientErrors, ThrowOnError>({
     url: '/api/v1/account/oauth2client/register',

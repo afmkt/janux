@@ -1,3 +1,12 @@
 body {
   margin: 0;
 }
+
+/* Line the captcha card up with the factor accordion below it: ALTCHA caps
+   its card at --altcha-max-width (320px) and the <altcha-widget> host is an
+   inline element, so the widget renders narrower than the Stack column the
+   accordion fills. Block-level host + released cap = same width. */
+altcha-widget {
+  display: block;
+  --altcha-max-width: 100%;
+}

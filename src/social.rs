@@ -326,6 +326,10 @@ pub struct Oauth2ClientData {
 #[derive(Serialize, ToSchema)]
 pub struct ProviderEntry {
     pub id: String,
+    /// The operator-given name (the login page's social button label and the
+    /// callback path's segment). Exposed so the admin table can show what a
+    /// provider IS instead of its UUID.
+    pub name: String,
     pub client_id: String,
     pub issuer_url: String,
     /// Exposed so the admin can see / re-pin the registered callback; unlike
@@ -339,6 +343,7 @@ impl From<&SocialProvider> for ProviderEntry {
     fn from(p: &SocialProvider) -> Self {
         ProviderEntry {
             id: p.id.to_string(),
+            name: p.name.clone(),
             client_id: p.client_id.clone(),
             issuer_url: p.issuer_url.clone(),
             redirect_uri: p.redirect_uri.clone(),

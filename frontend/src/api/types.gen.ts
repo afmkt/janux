@@ -403,8 +403,9 @@ export type OpenapiOidcExtSelfServiceClientDelete = {
 /**
  * Body of a self-service update: the redirect URI set plus the mutable
  * metadata. The protocol settings (grants, response types, scope, auth
- * method, `aud` policy) are fixed at registration — a self-service client
- * stays public-only for its whole life.
+ * method, `aud` policy) are fixed at registration — including the client
+ * type: a public client never gains a secret, and a confidential client
+ * cannot be downgraded, afterwards.
  */
 export type OpenapiOidcExtSelfServiceClientUpdate = {
     backchannel_logout_uri?: string | null;
@@ -416,6 +417,17 @@ export type OpenapiOidcExtSelfServiceClientUpdate = {
      * semantics): required, and validated exactly as at registration.
      */
     redirect_uris: Array<string>;
+};
+
+/**
+ * Response of a self-service registration: the generated client_id plus the
+ * plaintext secret ONCE — confidential clients only (stored as an Argon2id
+ * hash, never returned again). Public clients get `client_secret: null`:
+ * they have no secret to reveal.
+ */
+export type OpenapiOidcExtSelfServiceRegistered = {
+    client_id: string;
+    client_secret?: string | null;
 };
 
 export type OpenapiOpsHealthyResponse = {
@@ -711,6 +723,12 @@ export type OpenapiSocialProviderEntry = {
     id: string;
     issuer_url: string;
     /**
+     * The operator-given name (the login page's social button label and the
+     * callback path's segment). Exposed so the admin table can show what a
+     * provider IS instead of its UUID.
+     */
+    name: string;
+    /**
      * Exposed so the admin can see / re-pin the registered callback; unlike
      * `client_secret`, it is NOT write-only (it is public knowledge at the
      * IdP) but must never be request-derived.
@@ -927,6 +945,11 @@ export type OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_ = {
 
 export type OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_ = {
     data: OpenapiOidcExtOidcTenantConfig;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiOidcExtSelfServiceRegistered_ = {
+    data: OpenapiOidcExtSelfServiceRegistered;
     ok: boolean;
 };
 
@@ -1223,9 +1246,9 @@ export type OpenapiOidcExtSelfRegisterClientError = OpenapiOidcExtSelfRegisterCl
 
 export type OpenapiOidcExtSelfRegisterClientResponses = {
     /**
-     * Client registered; data is the new client_id
+     * Client registered; data carries the new client_id and, for confidential clients only, the plaintext secret ONCE
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse_openapiOidcExtSelfServiceRegistered_;
 };
 
 export type OpenapiOidcExtSelfRegisterClientResponse = OpenapiOidcExtSelfRegisterClientResponses[keyof OpenapiOidcExtSelfRegisterClientResponses];

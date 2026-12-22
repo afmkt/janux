@@ -825,7 +825,7 @@
         "type": "object"
       },
       "openapi.oidc_ext.SelfServiceClientUpdate": {
-        "description": "Body of a self-service update: the redirect URI set plus the mutable\nmetadata. The protocol settings (grants, response types, scope, auth\nmethod, `aud` policy) are fixed at registration — a self-service client\nstays public-only for its whole life.",
+        "description": "Body of a self-service update: the redirect URI set plus the mutable\nmetadata. The protocol settings (grants, response types, scope, auth\nmethod, `aud` policy) are fixed at registration — including the client\ntype: a public client never gains a secret, and a confidential client\ncannot be downgraded, afterwards.",
         "properties": {
           "backchannel_logout_uri": {
             "type": [
@@ -862,6 +862,24 @@
         "required": [
           "client_id",
           "redirect_uris"
+        ],
+        "type": "object"
+      },
+      "openapi.oidc_ext.SelfServiceRegistered": {
+        "description": "Response of a self-service registration: the generated client_id plus the\nplaintext secret ONCE — confidential clients only (stored as an Argon2id\nhash, never returned again). Public clients get `client_secret: null`:\nthey have no secret to reveal.",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id"
         ],
         "type": "object"
       },
@@ -1420,6 +1438,10 @@
           "issuer_url": {
             "type": "string"
           },
+          "name": {
+            "description": "The operator-given name (the login page's social button label and the\ncallback path's segment). Exposed so the admin table can show what a\nprovider IS instead of its UUID.",
+            "type": "string"
+          },
           "redirect_uri": {
             "description": "Exposed so the admin can see / re-pin the registered callback; unlike\n`client_secret`, it is NOT write-only (it is public knowledge at the\nIdP) but must never be request-derived.",
             "type": "string"
@@ -1433,6 +1455,7 @@
         },
         "required": [
           "id",
+          "name",
           "client_id",
           "issuer_url",
           "redirect_uri",
@@ -1875,6 +1898,21 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.oidc_ext.OidcTenantConfig"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.oidc_ext.SelfServiceRegistered>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.oidc_ext.SelfServiceRegistered"
           },
           "ok": {
             "type": "boolean"
@@ -2568,11 +2606,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.oidc_ext.SelfServiceRegistered>"
                 }
               }
             },
-            "description": "Client registered; data is the new client_id"
+            "description": "Client registered; data carries the new client_id and, for confidential clients only, the plaintext secret ONCE"
           },
           "400": {
             "content": {
@@ -2605,7 +2643,7 @@
             "description": "Registration disabled for this tenant, or quota reached"
           }
         },
-        "summary": "Register a public OAuth2 client owned by the calling user (self-service)"
+        "summary": "Register an OAuth2 client owned by the calling user (self-service: public or confidential)"
       }
     },
     "/api/v1/account/oauth2client/update": {
