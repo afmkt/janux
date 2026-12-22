@@ -268,6 +268,18 @@
         ],
         "type": "object"
       },
+      "openapi.captcha.CaptchaTenantConfig": {
+        "properties": {
+          "captcha_enabled": {
+            "description": "Whether the tenant's sign-in/sign-up request ceremonies require a\nsolved ALTCHA captcha. Required on update: the admin console\nread-modify-writes the whole document.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "captcha_enabled"
+        ],
+        "type": "object"
+      },
       "openapi.config.ProviderPreset": {
         "description": "One preset IdP surfaced in the admin \"Social providers\" tab's Issuer-URL\npicker: a friendly `name` plus its OIDC discovery URL. The picker is\nentirely configuration-driven: every preset comes from the operator's\n`[seed.social] presets` in `janux.toml`; none ship hardcoded in janux.",
         "properties": {
@@ -436,6 +448,13 @@
       },
       "openapi.email.ReqRequest": {
         "properties": {
+          "captcha": {
+            "description": "ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),\nrequired when the tenant has `captcha_enabled`. This endpoint serves\nsign-in AND sign-up (the address decides), so the one check gates\nboth: sign-up always proves a human, and the email-link sign-in can\nno longer be used as a flooding tool. See `crate::captcha`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "client_id": {
             "description": "Return context parked on the login page: an in-flight OIDC\n`/authorize` (client_id + state) or a plain same-origin redirect.\nEmbedded in the emailed link so the magic-link round-trip can resume\nit after verify — safe because resume/redirect targets are validated\nserver-side (parked authorize) or same-origin-checked client-side.",
             "type": [
@@ -987,6 +1006,13 @@
       },
       "openapi.otp.ReqRequest": {
         "properties": {
+          "captcha": {
+            "description": "ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),\nrequired when the tenant has `captcha_enabled`. This endpoint serves\nsign-in AND sign-up (the mobile decides), so the one check gates both:\nsign-up always proves a human, and the SMS OTP request can no longer\nbe used as an SMS-bombing tool. See `crate::captcha`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mobile": {
             "type": "string"
           },
@@ -1531,6 +1557,13 @@
       "openapi.totp.OnboardTotpRequest": {
         "description": "Body for `totp/onboard`: the optional `username` is a DECORATIVE QR\nlabel only (D8) — never stored, never resolved, never required. The\naccount it provisions is UUID-anchored.",
         "properties": {
+          "captcha": {
+            "description": "ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),\nrequired when the tenant has `captcha_enabled`. Onboarding is an\naccount-creation path, and sign-up always proves a human — see\n`crate::captcha`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "username": {
             "type": "string"
           }
@@ -1817,6 +1850,21 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.apikey.ApiKeyData"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.captcha.CaptchaTenantConfig>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.captcha.CaptchaTenantConfig"
           },
           "ok": {
             "type": "boolean"
@@ -2877,6 +2925,70 @@
           }
         },
         "summary": "Revoke one of a target user's API keys (admin; self by default)"
+      }
+    },
+    "/api/v1/admin/captcha/config": {
+      "get": {
+        "operationId": "openapi.captcha.config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.captcha.CaptchaTenantConfig>"
+                }
+              }
+            },
+            "description": "Current configuration"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Read tenant captcha configuration"
+      },
+      "post": {
+        "operationId": "openapi.captcha.set_config",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.captcha.CaptchaTenantConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Configuration updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Update tenant captcha configuration"
       }
     },
     "/api/v1/admin/domain/create": {
@@ -5601,6 +5713,38 @@
           }
         },
         "summary": "Revoke one of the current session's API keys"
+      }
+    },
+    "/api/v1/auth/captcha/challenge": {
+      "get": {
+        "description": "Unauthenticated challenge dispenser for the login page's captcha widget: returns a signed PBKDF2/SHA-256 PoW challenge the widget solves in a Web Worker. Stateless — the solution rides back in the sign-in/sign-up request's `captcha` field, where it is verified against the challenge's HMAC signature. Rides its own per-IP rate limiter.",
+        "operationId": "openapi.captcha.challenge",
+        "responses": {
+          "200": {
+            "description": "Signed PoW challenge (JSON) for the widget"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Per-IP challenge budget exhausted"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Challenge generation failed"
+          }
+        },
+        "summary": "Issue an ALTCHA proof-of-work challenge"
       }
     },
     "/api/v1/auth/email/add": {

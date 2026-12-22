@@ -26,6 +26,7 @@ import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
 import RolesTab from './tabs/RolesTab'
 import PoliciesTab from './tabs/PoliciesTab'
+import SecurityTab from './tabs/SecurityTab'
 import ClientsTab from './tabs/ClientsTab'
 import ProvidersTab from './tabs/ProvidersTab'
 import KeysTab from './tabs/KeysTab'
@@ -49,6 +50,7 @@ type Section =
   | 'users'
   | 'roles'
   | 'policies'
+  | 'security'
   | 'tenants'
   | 'providers'
   | 'keys'
@@ -66,6 +68,7 @@ const NAV: NavEntry[] = [
   { section: 'users', label: 'Users', group: 'Identity' },
   { section: 'roles', label: 'Roles', group: 'Identity' },
   { section: 'policies', label: 'Policies', group: 'Identity' },
+  { section: 'security', label: 'Security', group: 'Identity' },
   { section: 'tenants', label: 'Domains', group: 'Tenants' },
   { section: 'providers', label: 'Social providers', group: 'OAuth' },
   { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
@@ -133,6 +136,8 @@ function SectionContent({
       return <RolesTab />
     case 'policies':
       return <PoliciesTab />
+    case 'security':
+      return <SecurityTab />
     case 'tenants':
       return <TenantsSection />
     case 'providers':

@@ -16,6 +16,7 @@ import { BrandMount } from '../shared/Brand'
 import { LanguageSwitcher } from '../shared/LanguageSwitcher'
 import { ThemeProvider } from '../shared/providers'
 import { TotpInput } from '../shared/TotpInput'
+import { Captcha } from './Captcha'
 import {
   SESSION_COOKIE,
   fetchDiscovery,
@@ -94,6 +95,14 @@ function App() {
   const [socialCode, setSocialCode] = useState<string | null>(landing.code)
   // Which factor's accordion panel is open (single-open; null = all closed).
   const [openFactor, setOpenFactor] = useState<string | null>(null)
+  // ALTCHA captcha (tenant opt-in, advertised via discovery's
+  // janux_captcha_enabled): ONE solve gates every message-dispatching
+  // ceremony below — email link, SMS OTP, TOTP onboarding. The payload is
+  // reusable across requests until the challenge expires, so it lives in App
+  // state and survives phase changes. `captchaResetKey` remounts the widget
+  // (fresh challenge) after the server rejects a payload.
+  const [captchaPayload, setCaptchaPayload] = useState<string | null>(null)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
 
   const finish = useCallback(async (jwt: string) => {
     // G-139: the session itself travels in the HttpOnly cookie the verify
@@ -198,6 +207,21 @@ function App() {
   const totpFactor = factors.totp
   const socialFactor = factors.social
   const socialProviders = socialFactor?.providers ?? []
+  // Tenant captcha opt-in (discovery). When on, the gated request ceremonies
+  // below refuse to submit without a solved payload.
+  const captchaEnabled = discovery?.janux_captcha_enabled === true
+
+  // A captcha rejection from the server (expired challenge, failed
+  // verification) clears the payload and remounts the widget so the user
+  // solves again. Other errors leave the solve intact — the payload is
+  // reusable across requests.
+  const handleCaptchaRejection = (e: unknown) => {
+    if (/captcha/i.test((e as Error).message ?? '')) {
+      setCaptchaPayload(null)
+      setCaptchaResetKey((k) => k + 1)
+    }
+  }
+
   // Every factor signs a user up OR in — the server decides from the
   // credential (an existing binding signs in; an unbound one provisions a
   // nameless account). The page therefore renders one section, not the old
@@ -211,6 +235,10 @@ function App() {
 
   const submitEmail = async () => {
     if (!emailFactor?.request || !emailIdentifier.trim()) return
+    if (captchaEnabled && !captchaPayload) {
+      setError(t('login.captchaRequired'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -223,6 +251,7 @@ function App() {
         // validates it against the locale index and nothing is persisted.
         lang: i18n.language,
       }
+      if (captchaEnabled && captchaPayload) body.captcha = captchaPayload
       const clientId = params.get('client_id')
       const state = params.get('state')
       const redirectUri = params.get('redirect_uri')
@@ -232,6 +261,7 @@ function App() {
       await postJson(emailFactor.request, body)
       setPhase('email-sent')
     } catch (e) {
+      handleCaptchaRejection(e)
       setError((e as Error).message)
     } finally {
       setBusy(false)
@@ -240,16 +270,21 @@ function App() {
 
   const submitOtpRequest = async () => {
     if (!otpFactor?.request || !otpIdentifier.trim()) return
+    if (captchaEnabled && !captchaPayload) {
+      setError(t('login.captchaRequired'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      const data = await postJson(otpFactor.request, {
-        mobile: otpIdentifier.trim(),
-      })
+      const body: Record<string, string> = { mobile: otpIdentifier.trim() }
+      if (captchaEnabled && captchaPayload) body.captcha = captchaPayload
+      const data = await postJson(otpFactor.request, body)
       if (!data.jwt) throw new Error(t('login.otpNoToken'))
       setOtpToken(data.jwt)
       setPhase('otp-code')
     } catch (e) {
+      handleCaptchaRejection(e)
       setError((e as Error).message)
     } finally {
       setBusy(false)
@@ -330,15 +365,24 @@ function App() {
   // credential it is about to prove.
   const startTotpOnboard = async () => {
     if (!totpFactor?.onboard) return
+    if (captchaEnabled && !captchaPayload) {
+      setError(t('login.captchaRequired'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      const data = await postJson(totpFactor.onboard, {})
+      // Onboarding provisions a NEW account, so it carries the captcha
+      // payload like every other account-creation path.
+      const body: Record<string, string> = {}
+      if (captchaEnabled && captchaPayload) body.captcha = captchaPayload
+      const data = await postJson(totpFactor.onboard, body)
       const d = data.data as { token?: string; qr?: string; uri?: string } | undefined
       if (!d?.token) throw new Error(t('login.onboardNoSecret'))
       setTotpOnboard({ token: d.token, qr: d.qr ?? '', uri: d.uri ?? '' })
       setTotpCode('')
     } catch (e) {
+      handleCaptchaRejection(e)
       setError((e as Error).message)
       setTotpOnboard(null)
     } finally {
@@ -411,6 +455,20 @@ function App() {
           {busy && phase === 'form' && !landingTokenComplete && !socialCode && (
             <Text c="dimmed">{t('login.working')}</Text>
           )}
+
+          {/* ALTCHA captcha (tenant opt-in): ONE solve gates every
+              message-dispatching ceremony below — email link, SMS OTP, TOTP
+              onboarding. Rendered while a gated submit is still possible
+              (the form and the resend phase; the OTP-code phase verifies an
+              already-gated request). The payload lives in App state, so it
+              survives the phase change; a server-side rejection remounts the
+              widget via the reset key. */}
+          {captchaEnabled &&
+            !landingTokenComplete &&
+            !socialCode &&
+            (phase === 'form' || phase === 'email-sent') && (
+              <Captcha key={captchaResetKey} onPayload={setCaptchaPayload} />
+            )}
 
           {phase === 'form' && !landingTokenComplete && !socialCode && (
             <>

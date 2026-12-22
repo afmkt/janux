@@ -202,6 +202,16 @@ Not in janux.toml, not seeded — written only through the admin API:
   (RFC 7591 §2), `backchannel_logout_uri`, `post_logout_redirect_uris`,
   `dynamic` (created via DCR vs the admin API). Written by `POST
   oauth2client/meta`, the DCR registration flow, and client updates.
+- **CAPTCHA switch** — `tenant_records.captcha_enabled` (per tenant, `POST
+  captcha/config` or the admin console's Security section). Default off.
+  When on, the sign-in/sign-up request ceremonies — `email/request` (magic
+  link), `otp/request` (SMS one-time code) and `totp/onboard` (account
+  creation) — require a solved ALTCHA proof-of-work payload (`captcha` field,
+  challenges from `GET /api/v1/auth/captcha/challenge`): sign-up always
+  proves a human, and the message-dispatching sign-in paths can no longer be
+  used as an email/SMS flooding tool. Passkey and social sign-in stay
+  ungated (authenticator / IdP vouching). Discovery advertises the state as
+  `janux_captcha_enabled` so the login page renders the widget.
 
 ## Upgrading from the Config-store build
 

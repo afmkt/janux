@@ -168,6 +168,15 @@ export type OpenapiApikeyRevokeApiKeyRequest = {
     id: string;
 };
 
+export type OpenapiCaptchaCaptchaTenantConfig = {
+    /**
+     * Whether the tenant's sign-in/sign-up request ceremonies require a
+     * solved ALTCHA captcha. Required on update: the admin console
+     * read-modify-writes the whole document.
+     */
+    captcha_enabled: boolean;
+};
+
 /**
  * One preset IdP surfaced in the admin "Social providers" tab's Issuer-URL
  * picker: a friendly `name` plus its OIDC discovery URL. The picker is
@@ -225,6 +234,14 @@ export type OpenapiEmailRemoveSelfRequest = {
 };
 
 export type OpenapiEmailReqRequest = {
+    /**
+     * ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+     * required when the tenant has `captcha_enabled`. This endpoint serves
+     * sign-in AND sign-up (the address decides), so the one check gates
+     * both: sign-up always proves a human, and the email-link sign-in can
+     * no longer be used as a flooding tool. See `crate::captcha`.
+     */
+    captcha?: string | null;
     /**
      * Return context parked on the login page: an in-flight OIDC
      * `/authorize` (client_id + state) or a plain same-origin redirect.
@@ -454,6 +471,14 @@ export type OpenapiOtpRemoveSelfRequest = {
 };
 
 export type OpenapiOtpReqRequest = {
+    /**
+     * ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+     * required when the tenant has `captcha_enabled`. This endpoint serves
+     * sign-in AND sign-up (the mobile decides), so the one check gates both:
+     * sign-up always proves a human, and the SMS OTP request can no longer
+     * be used as an SMS-bombing tool. See `crate::captcha`.
+     */
+    captcha?: string | null;
     mobile: string;
     name: string;
 };
@@ -705,6 +730,13 @@ export type OpenapiTotpEnrollTotpResponse = {
  * account it provisions is UUID-anchored.
  */
 export type OpenapiTotpOnboardTotpRequest = {
+    /**
+     * ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+     * required when the tenant has `captcha_enabled`. Onboarding is an
+     * account-creation path, and sign-up always proves a human — see
+     * `crate::captcha`.
+     */
+    captcha?: string | null;
     username?: string;
 };
 
@@ -844,6 +876,11 @@ export type OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__ = {
 
 export type OpenapiUtilsApiResponse_openapiApikeyApiKeyData_ = {
     data: OpenapiApikeyApiKeyData;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_ = {
+    data: OpenapiCaptchaCaptchaTenantConfig;
     ok: boolean;
 };
 
@@ -1316,6 +1353,56 @@ export type OpenapiApikeyAdminRevokeResponses = {
 };
 
 export type OpenapiApikeyAdminRevokeResponse = OpenapiApikeyAdminRevokeResponses[keyof OpenapiApikeyAdminRevokeResponses];
+
+export type OpenapiCaptchaConfigData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/captcha/config';
+};
+
+export type OpenapiCaptchaConfigErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiCaptchaConfigError = OpenapiCaptchaConfigErrors[keyof OpenapiCaptchaConfigErrors];
+
+export type OpenapiCaptchaConfigResponses = {
+    /**
+     * Current configuration
+     */
+    200: OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_;
+};
+
+export type OpenapiCaptchaConfigResponse = OpenapiCaptchaConfigResponses[keyof OpenapiCaptchaConfigResponses];
+
+export type OpenapiCaptchaSetConfigData = {
+    body: OpenapiCaptchaCaptchaTenantConfig;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/captcha/config';
+};
+
+export type OpenapiCaptchaSetConfigErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiCaptchaSetConfigError = OpenapiCaptchaSetConfigErrors[keyof OpenapiCaptchaSetConfigErrors];
+
+export type OpenapiCaptchaSetConfigResponses = {
+    /**
+     * Configuration updated
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiCaptchaSetConfigResponse = OpenapiCaptchaSetConfigResponses[keyof OpenapiCaptchaSetConfigResponses];
 
 export type OpenapiAdminAddDomainData = {
     body: OpenapiAdminAddDomain;
@@ -3024,6 +3111,33 @@ export type OpenapiApikeyRevokeResponses = {
 };
 
 export type OpenapiApikeyRevokeResponse = OpenapiApikeyRevokeResponses[keyof OpenapiApikeyRevokeResponses];
+
+export type OpenapiCaptchaChallengeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/captcha/challenge';
+};
+
+export type OpenapiCaptchaChallengeErrors = {
+    /**
+     * Per-IP challenge budget exhausted
+     */
+    429: OpenapiUtilsApiProblem;
+    /**
+     * Challenge generation failed
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiCaptchaChallengeError = OpenapiCaptchaChallengeErrors[keyof OpenapiCaptchaChallengeErrors];
+
+export type OpenapiCaptchaChallengeResponses = {
+    /**
+     * Signed PoW challenge (JSON) for the widget
+     */
+    200: unknown;
+};
 
 export type OpenapiEmailAddData = {
     body: OpenapiEmailEmailAddRequest;

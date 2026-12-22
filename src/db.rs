@@ -924,6 +924,37 @@ async fn migrate_self_service_clients(path: &Path) {
     }
 }
 
+/// CAPTCHA opt-in micro-migration: adds the `tenant_records.captcha_enabled`
+/// column to databases that predate it. Same shape and tolerance rules as
+/// `migrate_self_service_clients`: fresh DBs get the column from
+/// `push_schema`, pre-existing DBs get it added here, re-runs tolerate the
+/// duplicate. Default FALSE — captcha is an operator choice per tenant.
+async fn migrate_captcha(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            "ALTER TABLE tenant_records ADD COLUMN captcha_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("duplicate column")
+            || msg.contains("already exists")
+            || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "captcha migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
 /// so the OIDC rows it still owned have been lifted onto their columns by
 /// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
@@ -1066,6 +1097,7 @@ async fn open_shared_db(
         migrate_social_oauth2(default_path).await;
         migrate_oidc_state(default_path).await;
         migrate_self_service_clients(default_path).await;
+        migrate_captcha(default_path).await;
         drop_config_store(default_path).await;
     }
     match database_url {

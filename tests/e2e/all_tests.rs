@@ -20,6 +20,7 @@ mod common;
 
 mod apikey_flow;
 pub mod auth_config;
+mod captcha_flow;
 pub mod fixtures;
 mod host_resolution;
 mod oidc_flow;

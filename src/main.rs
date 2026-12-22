@@ -3,6 +3,7 @@ mod aliclient;
 mod apikey;
 mod audit;
 mod cache;
+mod captcha;
 mod config;
 mod cors;
 mod crypto;

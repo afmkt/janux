@@ -11,6 +11,9 @@ pub mod tenant;
 #[path = "../db.rs"]
 pub mod db;
 
+#[path = "../captcha.rs"]
+pub mod captcha;
+
 #[path = "../router.rs"]
 pub mod router;
 

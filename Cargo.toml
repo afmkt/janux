@@ -42,8 +42,16 @@ clap = { version = "4", features = ["derive"] }
 uuid = { version = "*", features = ["v7", "v4"] }
 moka = { version = "*", features = ["future"] }
 resend-rs = "*"
-sha2 = "*"
-hmac = "*"
+sha2 = "0.10"
+# Pinned to the 0.10/0.12 digest family (not "*"): altcha (the captcha
+# verifier) requires `sha2 ^0.10` / `hmac ^0.12`, and a wildcard re-resolve
+# (which adding any dependency triggers) would otherwise move janux onto
+# sha2 0.11 / hmac 0.13 — a different `digest` trait family the existing
+# crypto code (aliclient's `Hmac::<Sha256>::new_from_slice` via the `Mac`
+# trait) does not compile against. Pinning keeps ONE version of the crypto
+# stack in the tree, shared with altcha — same pattern as the reqwest pins
+# above.
+hmac = "0.12"
 hex = "*"
 # Pinned to 0.13 (not "*"): a wildcard direct edge would unify with the
 # reqwest-native-roots alias's 0.12 requirement onto a single 0.12.28
@@ -73,6 +81,12 @@ lettre = { version = "0.11", default-features = false, features = [
     "tokio1-native-tls",
     "builder",
 ] }
+# ALTCHA proof-of-work captcha for the sign-in/sign-up request ceremonies
+# (email/request, otp/request, totp/onboard). The crate implements the PoW
+# v2 wire protocol the `altcha` web widget (frontend) speaks: the widget
+# fetches a server-issued challenge, solves it in a Web Worker, and posts a
+# base64 `{challenge, solution}` payload back for `verify_solution` to check.
+altcha = "1.1"
 
 # ─── Windows-only: build OpenSSL from source ────────────────────
 # salvo (tokio-openssl) and webauthn-attestation-ca require OpenSSL on

@@ -339,6 +339,13 @@ struct ReqRequest {
     /// `Accept-Language` fallback, then `en`.
     #[serde(default)]
     lang: Option<String>,
+    /// ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+    /// required when the tenant has `captcha_enabled`. This endpoint serves
+    /// sign-in AND sign-up (the address decides), so the one check gates
+    /// both: sign-up always proves a human, and the email-link sign-in can
+    /// no longer be used as a flooding tool. See `crate::captcha`.
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 #[derive(Deserialize, Debug, ToSchema)]
@@ -832,6 +839,28 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         .get(domain.as_str())
         .map(|r| r.value().clone());
     if let Some(req_request) = extract::<ReqRequest>(req, None).await {
+        // CAPTCHA gate (tenant opt-in): read the flag under a short tenant
+        // guard, then verify the payload with NO guard held — the PoW
+        // re-derivation is CPU work and must not pin the tenant's write
+        // guard (the H6 discipline). Runs BEFORE the per-recipient throttle
+        // so a rejected captcha consumes no dispatch budget. The endpoint
+        // serves sign-in AND sign-up (the address decides), so this one
+        // check gates both modes.
+        let captcha_required = match state.storage.tenant_by_domain(domain.as_ref()) {
+            Some(mut tenant) => crate::captcha::required(&mut tenant).await,
+            None => false,
+        };
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref())
+        {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(EmailResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: e,
+                jwt: None,
+            }));
+            return;
+        }
         if !crate::utils::send_throttle_allows(
             &format!("{domain}|email:{}", req_request.email.to_lowercase()),
             3,

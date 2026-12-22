@@ -670,6 +670,12 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 pub struct OnboardTotpRequest {
     #[serde(default)]
     pub username: String,
+    /// ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+    /// required when the tenant has `captcha_enabled`. Onboarding is an
+    /// account-creation path, and sign-up always proves a human — see
+    /// `crate::captcha`.
+    #[serde(default)]
+    pub captcha: Option<String>,
 }
 
 #[endpoint(
@@ -705,6 +711,19 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             },
             "factor=totp",
         );
+        // CAPTCHA gate (tenant opt-in): onboarding is an account-creation
+        // path, and sign-up always proves a human. Same two-step discipline
+        // as email/otp request: flag read under a short tenant guard, PoW
+        // verification with NO guard held (H6).
+        let captcha_required = match state.storage.tenant_by_domain(domain.as_ref()) {
+            Some(mut tenant) => crate::captcha::required(&mut tenant).await,
+            None => false,
+        };
+        if captcha_required && let Err(e) = crate::captcha::verify(body.captcha.as_deref()) {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request(&e)));
+            return;
+        }
         if let Some(_tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
             // The user does not exist yet, so the secret is cached one-shot
             // (not persisted) until `verify` provisions the nameless account.

@@ -768,6 +768,9 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     let mut acr_values: Vec<String> = Vec::new();
     let mut factors = serde_json::Map::new();
     let mut dcr_enabled = false;
+    // The login page renders the ALTCHA captcha widget only when the tenant
+    // opted in — discovery is the unauthenticated place to learn that.
+    let mut captcha_enabled = false;
     // Factors are tenant state: an unprovisioned host advertises none (not
     // even passkey — credential registration needs the tenant's user and
     // key stores), so the login page shows the "not provisioned" state.
@@ -779,6 +782,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
         let otp_cfg = state.otp_config(&domain);
         if let Some(mut tenant) = state.storage.tenant_by_domain(&domain) {
             dcr_enabled = tenant.dcr_enabled().await;
+            captcha_enabled = tenant.captcha_enabled().await;
             if mail_cfg
                 .as_ref()
                 .is_some_and(|c| crate::mailer::build_mailer(c).is_some())
@@ -862,6 +866,7 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     let mut doc = serde_json::json!({
         "issuer": issuer,
         "janux_provisioned": provisioned,
+        "janux_captcha_enabled": captcha_enabled,
         "jwks_uri": format!("{}/.well-known/jwks.json", base),
         "authorization_endpoint": format!("{}/authorize", base),
         "token_endpoint": format!("{}/token", base),

@@ -8,6 +8,8 @@
 // binary crate.
 #[path = "cache.rs"]
 pub mod cache;
+#[path = "captcha.rs"]
+pub mod captcha;
 #[path = "crypto.rs"]
 pub mod crypto;
 #[path = "db.rs"]

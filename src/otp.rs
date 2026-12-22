@@ -240,6 +240,13 @@ impl Tenant {
 struct ReqRequest {
     name: String,
     mobile: String,
+    /// ALTCHA proof-of-work payload (base64 `{challenge, solution}` JSON),
+    /// required when the tenant has `captcha_enabled`. This endpoint serves
+    /// sign-in AND sign-up (the mobile decides), so the one check gates both:
+    /// sign-up always proves a human, and the SMS OTP request can no longer
+    /// be used as an SMS-bombing tool. See `crate::captcha`.
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 #[derive(Deserialize, Debug, ToSchema)]
@@ -409,6 +416,27 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         };
+        // CAPTCHA gate (tenant opt-in): same two-step discipline as
+        // email/request — flag read under a short tenant guard, PoW
+        // verification with NO guard held (H6), and BEFORE the per-recipient
+        // throttle so a rejected captcha consumes no dispatch budget. The
+        // endpoint serves sign-in AND sign-up (the mobile decides), so this
+        // one check gates both modes.
+        let captcha_required = match state.storage.tenant_by_domain(domain.as_ref()) {
+            Some(mut tenant) => crate::captcha::required(&mut tenant).await,
+            None => false,
+        };
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref())
+        {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::BAD_REQUEST.as_u16(),
+                msg: e,
+                jwt: None,
+            }));
+            return;
+        }
         // per-recipient throttle on top of the per-IP quota —
         // distributed clients must not be able to SMS-bomb one phone.
         if !crate::utils::send_throttle_allows(

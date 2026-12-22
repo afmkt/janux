@@ -30,6 +30,12 @@ export interface Discovery {
    * ceremony can succeed. Absent on older servers; treat as provisioned.
    */
   janux_provisioned?: boolean
+  /**
+   * True when the tenant requires an ALTCHA proof-of-work captcha on the
+   * sign-in/sign-up request ceremonies (email link, SMS OTP, TOTP
+   * onboarding). Absent on older servers; treat as disabled.
+   */
+  janux_captcha_enabled?: boolean
   acr_values_supported: string[]
   janux_factors: Record<string, FactorInfo>
 }

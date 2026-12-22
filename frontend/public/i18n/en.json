@@ -36,6 +36,7 @@
   "login.otpNoToken": "OTP request succeeded but no ceremony token was issued",
   "login.onboardNoSecret": "Onboarding started but no secret was issued",
   "login.notProvisioned": "This site is not set up yet — the domain is not provisioned on this Janux server.",
+  "login.captchaRequired": "Please complete the human verification first.",
   "login.errors.session_expired": "Your session expired — please sign in again.",
   "login.errors.invalid_state": "This sign-in link is no longer valid — please try again.",
   "login.errors.social_no_binding": "This account is not linked to this social login, so it cannot be used to sign in. Link it from your profile instead.",

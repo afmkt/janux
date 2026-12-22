@@ -141,6 +141,17 @@ pub fn api(disable_rate_limits: bool) -> Router {
         crate::utils::JanuxIssuer,
         BasicQuota::per_minute(quota(disable_rate_limits, 120)),
     );
+    // The captcha challenge dispenser gets its own modest per-IP brake: the
+    // response is cheap (random nonce + HMAC, no DB), but the login page's
+    // widget refetches an expired challenge and a flood must not turn the
+    // endpoint into a CPU tax. The ceremony limiter's 6/min would 429 a
+    // legitimate solver mid-ceremony, so it cannot share that quota.
+    let captcha_limiter = RateLimiter::new(
+        FixedGuard::new(),
+        MokaStore::new(),
+        crate::utils::JanuxIssuer,
+        BasicQuota::per_minute(quota(disable_rate_limits, 30)),
+    );
 
     Router::with_path("api/v1")
         // metrics_hoop is outermost so it also observes 429s produced by
@@ -200,6 +211,19 @@ pub fn api(disable_rate_limits: bool) -> Router {
                                 .get(crate::apikey::list)
                                 .post(crate::apikey::mint)
                                 .push(Router::with_path("revoke").post(crate::apikey::revoke)),
+                        ),
+                )
+                // ── captcha challenge dispenser ──────────────────────────────
+                // Unauthenticated by design: the login page's ALTCHA widget
+                // fetches a signed PoW challenge before any sign-in/sign-up
+                // request. The payload it produces is verified inside the
+                // ceremony handlers below (tenant opt-in), never here.
+                .push(
+                    Router::with_path("captcha")
+                        .push(
+                            Router::with_path("challenge")
+                                .hoop(captcha_limiter)
+                                .get(crate::captcha::challenge),
                         ),
                 )
                 // ── unauthenticated login ceremony ────────────────────────────
@@ -742,6 +766,20 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::oidc_ext::set_oidc_config),
+                )
+                // captcha (ALTCHA PoW) tenant switch — the sign-in/sign-up
+                // flood brake, same admin-gated read/write shape as the OIDC
+                // feature switches above.
+                .push(
+                    Router::with_path("captcha/config")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::captcha::config),
+                )
+                .push(
+                    Router::with_path("captcha/config")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::captcha::set_config),
                 )
                 // observability (process-global telemetry, admin-gated)
                 .push(
