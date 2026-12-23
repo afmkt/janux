@@ -423,7 +423,7 @@ pub async fn audit(req: &mut Request, depot: &mut Depot, res: &mut Response, ctr
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use std::collections::HashSet;

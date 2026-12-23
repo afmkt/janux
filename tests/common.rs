@@ -260,7 +260,7 @@ async fn provision_sessions(
 ) -> anyhow::Result<(String, String, String)> {
     // Same key for every env (tests/test_config.toml); the setter is
     // process-wide first-call-wins and errors on later calls.
-    let _ = janux::crypto::setup_encryption_key(encryption_key);
+    let _ = crate::crypto::setup_encryption_key(encryption_key);
     // Occupy the process-wide revocation-store singleton with a SCRATCH dir
     // BEFORE `Storage::init`: the singleton outlives this function (and every
     // test in the process), so it must not hold the env data dir's janux.db —
@@ -269,17 +269,17 @@ async fn provision_sessions(
     // runtime, G-127).
     PROVISION_STORE_INIT
         .get_or_init(|| async {
-            janux::jwt::InvalidJwt::init_global(PROVISION_STORE_DIR.path())
+            crate::jwt::InvalidJwt::init_global(PROVISION_STORE_DIR.path())
                 .await
                 .expect("scratch revocation store");
         })
         .await;
 
-    let cfg = janux::server::JanuxConfig::load_from(
+    let cfg = crate::server::JanuxConfig::load_from(
         None,
         &[seed_config.to_str().expect("config path utf-8").to_string()],
     )?;
-    let mut storage = janux::db::Storage::init(data_dir).await?;
+    let mut storage = crate::db::Storage::init(data_dir).await?;
     storage = storage.seed(&cfg).await?;
     let mut tenant = storage
         .tenant_by_id("test-tenant")
@@ -287,7 +287,7 @@ async fn provision_sessions(
     tenant.key_create("localhost", "key1").await?;
     // Credential-first: seeded accounts are keyed by their external id
     // (the seed name), and sessions are minted BY ID.
-    async fn issue(tenant: &mut janux::db::Tenant, name: &str) -> anyhow::Result<String> {
+    async fn issue(tenant: &mut crate::db::Tenant, name: &str) -> anyhow::Result<String> {
         let id = tenant.user_by_external_id(name).await?.id;
         tenant
             .authenticate_jwt_by_id(

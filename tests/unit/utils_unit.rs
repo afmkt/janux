@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[test]
 fn test_api_problem_bad_request() {
-    let problem = janux::utils::ApiProblem::bad_request("something failed");
+    let problem = crate::utils::ApiProblem::bad_request("something failed");
     assert_eq!(problem.status, 400);
     assert_eq!(problem.r#type, "bad request");
     assert_eq!(problem.detail, Some("something failed".to_string()));
@@ -13,7 +13,7 @@ fn test_api_problem_bad_request() {
 
 #[test]
 fn test_api_problem_not_found() {
-    let problem = janux::utils::ApiProblem::not_found("user not found");
+    let problem = crate::utils::ApiProblem::not_found("user not found");
     assert_eq!(problem.status, 404);
     assert_eq!(problem.r#type, "not_found");
     assert_eq!(problem.detail, Some("user not found".to_string()));
@@ -21,7 +21,7 @@ fn test_api_problem_not_found() {
 
 #[test]
 fn test_api_problem_validation_error() {
-    let problem = janux::utils::ApiProblem::validation_error("invalid field: email");
+    let problem = crate::utils::ApiProblem::validation_error("invalid field: email");
     assert_eq!(problem.status, 422);
     assert_eq!(problem.r#type, "validation_error");
     assert_eq!(problem.detail, Some("invalid field: email".to_string()));
@@ -29,7 +29,7 @@ fn test_api_problem_validation_error() {
 
 #[test]
 fn test_api_problem_unauthorized_no_detail() {
-    let problem = janux::utils::ApiProblem::unauthorized();
+    let problem = crate::utils::ApiProblem::unauthorized();
     assert_eq!(problem.status, 401);
     assert_eq!(problem.r#type, "unauthorized");
     assert!(problem.detail.is_none());
@@ -37,7 +37,7 @@ fn test_api_problem_unauthorized_no_detail() {
 
 #[test]
 fn test_api_problem_server_error() {
-    let problem = janux::utils::ApiProblem::server_error("oom");
+    let problem = crate::utils::ApiProblem::server_error("oom");
     assert_eq!(problem.status, 500);
     assert_eq!(problem.r#type, "server_error");
     assert_eq!(problem.detail, Some("oom".to_string()));
@@ -47,12 +47,12 @@ fn test_api_problem_server_error() {
 fn test_api_problem_serialization_round_trip() {
     use serde_json;
 
-    let problem = janux::utils::ApiProblem::bad_request("test detail");
+    let problem = crate::utils::ApiProblem::bad_request("test detail");
     let json = serde_json::to_string(&problem).unwrap();
     assert!(json.contains("bad request"));
     assert!(json.contains("test detail"));
 
-    let restored: janux::utils::ApiProblem = serde_json::from_str(&json).unwrap();
+    let restored: crate::utils::ApiProblem = serde_json::from_str(&json).unwrap();
     assert_eq!(restored.status, problem.status);
     assert_eq!(restored.r#type, problem.r#type);
 }
@@ -61,15 +61,15 @@ fn test_api_problem_serialization_round_trip() {
 
 #[test]
 fn test_api_response_ok_wraps_data() {
-    let response: janux::utils::ApiResponse<Vec<&str>> =
-        janux::utils::ApiResponse::ok(vec!["a", "b"]);
+    let response: crate::utils::ApiResponse<Vec<&str>> =
+        crate::utils::ApiResponse::ok(vec!["a", "b"]);
     assert!(response.ok);
     assert_eq!(response.data, vec!["a", "b"]);
 }
 
 #[test]
 fn test_api_response_with_unit_data() {
-    let response: janux::utils::ApiResponse<()> = janux::utils::ApiResponse::ok(());
+    let response: crate::utils::ApiResponse<()> = crate::utils::ApiResponse::ok(());
     assert!(response.ok);
 
     // Should serialize to {"ok":true,"data":null}
@@ -89,7 +89,7 @@ fn test_api_response_with_struct_data() {
         id: "1".into(),
         name: "test".into(),
     };
-    let response: janux::utils::ApiResponse<TestData> = janux::utils::ApiResponse::ok(data.clone());
+    let response: crate::utils::ApiResponse<TestData> = crate::utils::ApiResponse::ok(data.clone());
 
     assert!(response.ok);
     assert_eq!(response.data, data);
@@ -100,16 +100,16 @@ fn test_api_response_with_struct_data() {
 #[test]
 fn test_http_method_all_variants() {
     // Verify all 9 HTTP methods are covered per the enum definition
-    let methods: [janux::db::HttpMethod; 9] = [
-        janux::db::HttpMethod::GET,
-        janux::db::HttpMethod::POST,
-        janux::db::HttpMethod::PUT,
-        janux::db::HttpMethod::DELETE,
-        janux::db::HttpMethod::PATCH,
-        janux::db::HttpMethod::OPTIONS,
-        janux::db::HttpMethod::CONNECT,
-        janux::db::HttpMethod::HEAD,
-        janux::db::HttpMethod::TRACE,
+    let methods: [crate::db::HttpMethod; 9] = [
+        crate::db::HttpMethod::GET,
+        crate::db::HttpMethod::POST,
+        crate::db::HttpMethod::PUT,
+        crate::db::HttpMethod::DELETE,
+        crate::db::HttpMethod::PATCH,
+        crate::db::HttpMethod::OPTIONS,
+        crate::db::HttpMethod::CONNECT,
+        crate::db::HttpMethod::HEAD,
+        crate::db::HttpMethod::TRACE,
     ];
     assert_eq!(methods.len(), 9);
 }
@@ -119,12 +119,12 @@ fn test_http_method_all_variants() {
 #[test]
 fn test_auth_type_as_str() {
     // Auth type conversions - verify all types have string representation
-    let auth_types: [(&str, &janux::db::AuthType); 5] = [
-        ("passkey", &janux::db::AuthType::PassKey),
-        ("email", &janux::db::AuthType::Email),
-        ("otp", &janux::db::AuthType::OTP),
-        ("oauth2", &janux::db::AuthType::OAuth2),
-        ("totp", &janux::db::AuthType::TOTP),
+    let auth_types: [(&str, &crate::db::AuthType); 5] = [
+        ("passkey", &crate::db::AuthType::PassKey),
+        ("email", &crate::db::AuthType::Email),
+        ("otp", &crate::db::AuthType::OTP),
+        ("oauth2", &crate::db::AuthType::OAuth2),
+        ("totp", &crate::db::AuthType::TOTP),
     ];
 
     for (str_val, _) in auth_types {
@@ -136,7 +136,7 @@ fn test_auth_type_as_str() {
 
 #[test]
 fn test_jwt_data_with_multiple_roles() {
-    let jwt = janux::db::JwtData {
+    let jwt = crate::db::JwtData {
         user: "admin@example.com".to_string(),
         username: "admin@example.com".to_string(),
         domain: "auth.example.com".to_string(),
@@ -156,7 +156,7 @@ fn test_jwt_data_with_multiple_roles() {
 
 #[test]
 fn test_jwt_data_empty_mfa() {
-    let jwt = janux::db::JwtData {
+    let jwt = crate::db::JwtData {
         user: "user".to_string(),
         username: "user".to_string(),
         domain: "example.com".to_string(),
@@ -172,9 +172,9 @@ fn test_jwt_data_empty_mfa() {
 
 #[test]
 fn test_jwt_verify_data_complete() {
-    let verify = janux::db::JwtVerify {
+    let verify = crate::db::JwtVerify {
         can_access: true,
-        jwt_data: janux::db::JwtData {
+        jwt_data: crate::db::JwtData {
             user: "alice".into(),
             username: "alice".into(),
             domain: "example.com".into(),
@@ -194,9 +194,9 @@ fn test_jwt_verify_data_complete() {
 
 #[test]
 fn test_jwt_verify_expect_mfa_flag() {
-    let verify = janux::db::JwtVerify {
+    let verify = crate::db::JwtVerify {
         can_access: false,
-        jwt_data: janux::db::JwtData {
+        jwt_data: crate::db::JwtData {
             user: "alice".into(),
             username: "alice".into(),
             domain: "example.com".into(),
@@ -217,7 +217,7 @@ fn test_jwt_verify_expect_mfa_flag() {
 
 #[test]
 fn test_bind_config_format() {
-    let bind = janux::server::BindConfig {
+    let bind = crate::server::BindConfig {
         address: "0.0.0.0".to_string(),
         port: 8080,
     };
@@ -227,7 +227,7 @@ fn test_bind_config_format() {
 
 #[test]
 fn test_default_port() {
-    let bind = janux::server::BindConfig {
+    let bind = crate::server::BindConfig {
         address: "127.0.0.1".to_string(),
         port: 8080,
     };

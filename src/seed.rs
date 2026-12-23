@@ -474,7 +474,7 @@ pub async fn bootstrap_tenant(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
 
     use crate::config::OnConflict;

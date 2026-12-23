@@ -2,6 +2,9 @@
 name = "janux"
 version = "0.1.0"
 edition = "2024"
+# Bin-only crate: tests/common.rs is a shared module included via #[path]
+# by the test targets below, not a standalone test target.
+autotests = false
 
 [dependencies]
 rsa = "0.9.10"
@@ -127,6 +130,14 @@ serde_cbor_2 = "*"
 [[test]]
 name = "all_tests"
 path = "tests/e2e/all_tests.rs"
+
+[[test]]
+name = "unit_tests"
+path = "tests/unit_tests.rs"
+
+[[test]]
+name = "z_integration_tests"
+path = "tests/z_integration_tests.rs"
 
 # ─── Release profile: small production binary ──────────────────────────
 [profile.release]

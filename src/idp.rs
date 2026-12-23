@@ -1807,7 +1807,7 @@ pub async fn rotate_oauth2client_secret(req: &mut Request, depot: &mut Depot, re
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 #[allow(unused_imports)]
 mod oauth2_client_lifecycle {
     use super::*;

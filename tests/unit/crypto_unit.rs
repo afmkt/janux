@@ -1,4 +1,4 @@
-//! Unit tests for the at-rest encryption module (`janux::crypto`).
+//! Unit tests for the at-rest encryption module (`crate::crypto`).
 //!
 //! G-137: this file used to be a 4-line stub while `tests/README.md`
 //! advertised "tampered ciphertext rejection" coverage. These tests
@@ -11,7 +11,7 @@
 //! WITHOUT consuming the lock (validation runs before the `set`).
 
 use base64::Engine;
-use janux::crypto::{
+use crate::crypto::{
     decrypt_secret, decrypt_secret_or_legacy, encrypt_secret, setup_encryption_key,
 };
 

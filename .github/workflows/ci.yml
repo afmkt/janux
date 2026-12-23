@@ -94,18 +94,18 @@ jobs:
       #   run: cargo fmt -- --check
 
       - name: Clippy lint check
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: JANUX_INTERNAL_TESTS=1 cargo clippy --all-targets --all-features -- -D warnings
 
       - name:
           Run unit tests (single-threaded)
-          # The lib suite is largely parallel-safe, but two subsystems are process-global
+          # The in-module suite is largely parallel-safe, but two subsystems are process-global
           # by design and make full parallel test execution flaky: the in-memory
           # rate-limit / verify-gate / client-map caches (no TTL; shared by tests that
           # collide on a key) and the single shared revocation store (one shared
           # database, write contention under concurrency). Isolating them needs
           # per-process cache/DB injection (a larger DI effort), deferred at G-127.
           # Until then, run single-threaded like the integration and e2e jobs.
-        run: cargo test --lib --test unit_tests --no-fail-fast -- --test-threads=1
+        run: JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests --no-fail-fast -- --test-threads=1
       # Build the single janux debug binary + embedded frontend that every
       # downstream job (integration/e2e/ui/compliance) reuses as the
       # `janux-build` artifact. Deps are rust-cache'd, so this is a quick

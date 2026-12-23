@@ -374,7 +374,7 @@ fn describe_resend_error(err: &resend_rs::Error) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

@@ -1,7 +1,7 @@
 //! Unit tests for the policy engine (RBAC access control).
-use janux::db::{HttpMethod, JwtData};
-use janux::policy::Source;
-use janux::policy::{Policy, SourceResolver, TargetResolver};
+use crate::db::{HttpMethod, JwtData};
+use crate::policy::Source;
+use crate::policy::{Policy, SourceResolver, TargetResolver};
 use std::collections::HashMap;
 
 #[allow(clippy::too_many_arguments)] // test helper mirroring the policy surface
@@ -523,7 +523,7 @@ fn test_totp_only_without_other_factor_rejected() {
 
     let access = result.unwrap_or(
         // No matching rules — acceptable; policy can be constructed correctly.
-        janux::policy::CanAccess {
+        crate::policy::CanAccess {
             can_access: false,
             expect_mfa: true,
         },

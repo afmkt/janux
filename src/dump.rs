@@ -957,7 +957,7 @@ fn redacted_or(plaintext: String, emit: bool) -> String {
 
 // ─── Tests ────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

@@ -629,7 +629,7 @@ impl Tenant {
             .map_err(Into::into)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_oauth2(&mut self, username: Option<&str>) -> Result<Vec<OAuth2>> {
         if let Some(user_name) = username {
@@ -690,7 +690,7 @@ impl Tenant {
             .ok_or_else(|| anyhow::anyhow!("no OAuth2 binding for subject"))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_create(
         &mut self,
@@ -725,7 +725,7 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_delete(
         &mut self,
@@ -766,7 +766,7 @@ impl Tenant {
     /// Test fixture: the session-scoped handler calls
     /// [`oauth2_delete_by_provider_for_user`](Self::oauth2_delete_by_provider_for_user)
     /// with the user in hand — this name-keyed entry exists for tests only.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn oauth2_delete_by_provider(
         &mut self,
@@ -2653,7 +2653,7 @@ pub async fn remove_provider(req: &mut Request, depot: &mut Depot, res: &mut Res
     res.render(Json(err))
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::conn::{Listener, TcpListener};

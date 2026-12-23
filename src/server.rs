@@ -698,7 +698,7 @@ impl ServerState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use std::io::Write;

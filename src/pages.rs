@@ -467,7 +467,7 @@ pub fn orphan_subdirs(root: &Path, domain_ids: &[String]) -> Vec<String> {
     orphans
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::test::ResponseExt;

@@ -434,7 +434,7 @@ pub struct ApiKeySeedDTO {
     pub roles: Vec<String>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod snippet_tests {
     use super::*;
     use crate::social::OAuth2Config;

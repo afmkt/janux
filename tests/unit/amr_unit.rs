@@ -7,9 +7,9 @@
 //! 3. A real sign/decode round-trip proving the claims reach the JWT,
 //!    including that a supplied `auth_time` is preserved (refresh semantics).
 
-use janux::db::{JwtData, acr_value, amr_values};
-use janux::jwt::{Claim, JwtOidcParams, jwt_authenticate};
-use janux::key::Key;
+use crate::db::{JwtData, acr_value, amr_values};
+use crate::jwt::{Claim, JwtOidcParams, jwt_authenticate};
+use crate::key::Key;
 use std::collections::HashSet;
 
 fn set(labels: &[&str]) -> HashSet<String> {

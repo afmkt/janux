@@ -1927,7 +1927,7 @@ pub async fn set_client_meta(req: &mut Request, depot: &mut Depot, res: &mut Res
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

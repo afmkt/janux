@@ -2,12 +2,16 @@
 
 Test tiers, from fastest to most end-to-end:
 
-- **Lib suite** (`cargo test --lib`) — ~310 tests living next to the code
+- **In-module suite** (`JANUX_INTERNAL_TESTS=1 cargo test --bin janux`) — ~310 tests living next to the code
   in `src/**` `#[cfg(test)]` modules: data-layer gates, factor ceremony
   semantics, OIDC handler behavior via salvo `TestClient` services.
+  There is no lib target: `janux` is a bin-only crate, and the test
+  harnesses below include `src/` directly via `#[path]` (same pattern
+  as `src/bin/openapi.rs`) instead of importing a library.
 - **Unit tests** (`tests/unit_tests.rs` → `tests/unit/*_unit.rs`) —
-  external-crate tests for pure contracts (policy engine, crypto,
-  at_hash, AMR/ACR, cache, API helpers). No DB, no network.
+  tests for pure contracts (policy engine, crypto, at_hash, AMR/ACR,
+  cache, API helpers), written against `crate::` with `src/` included
+  via `#[path]` at the harness root. No DB, no network.
 - **Integration tests** (`tests/z_integration_tests.rs`) — a real server
   subprocess is auto-started (`tests/common.rs` `TestEnv`), provisioned
   with a real root+admin session; API-level flows over HTTP.
@@ -32,7 +36,7 @@ the `just` targets and CI both do.
 ## Quick start
 
 ```bash
-just unit          # lib suite + tests/unit (matches the CI command)
+just unit          # in-module suite + tests/unit (matches the CI command)
 just integration   # integration tests
 just e2e           # HTTP-level e2e
 just ui            # browser-driven UI e2e (needs `just ui-deps` once)
@@ -70,7 +74,7 @@ Run one module: `cargo test --test unit_tests crypto_unit`.
 | `utils_unit` | ApiProblem/ApiResponse shapes, HttpMethod, JWT/JwtVerify construction |
 
 The RSA key LIFECYCLE (generation, encryption at rest, kid routing,
-retirement, JWKS) needs a database and lives in the lib suite
+retirement, JWKS) needs a database and lives in the in-module suite
 (`src/key.rs`, `src/db.rs`).
 
 ## Integration tests
@@ -118,7 +122,7 @@ certification driver under `tests/compliant/oidf/` is manual.
 ## CI
 
 `.github/workflows/ci.yml` runs: clippy (`-D warnings`) + OpenAPI
-drift check + frontend lint/test + lib/unit suites (single-threaded) →
+drift check + frontend lint/test + in-module/unit suites (single-threaded) →
 integration → e2e → Playwright UI tests → conformance, plus `cargo audit`.
 (The `cargo fmt` step is currently commented out.) The Docker image build
 + smoke test lives in the `release-docker` workflow. Release workflows
@@ -127,7 +131,7 @@ re-run the lib/unit suite before publishing and smoke-test every artifact
 
 ## Adding tests
 
-- **Lib/unit**: next to the code in `src/**` `mod tests`, or a new
+- **In-module/unit**: next to the code in `src/**` `mod tests`, or a new
   `tests/unit/<name>_unit.rs` registered in `tests/unit_tests.rs`
   (`#[path = "unit/<name>_unit.rs"] mod <name>_unit;`).
 - **Integration**: add to `tests/z_integration_tests.rs` using

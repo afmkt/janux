@@ -21,13 +21,15 @@ openapi:
 # ─── Test commands ─────────────────────────────────────────────
 #
 # G-159: `unit` used to run only the tests/unit_tests target and skip
-# the lib suite (~300 tests, the bulk of coverage) that CI runs. Both
-# tiers now match the CI command exactly. The suites share process-wide
-# singletons (revocation store, throttle caches), hence --test-threads=1.
+# the in-module suite (~300 tests, the bulk of coverage) that CI runs.
+# Both tiers now match the CI command exactly. The suites share
+# process-wide singletons (revocation store, throttle caches), hence
+# --test-threads=1. (No lib target: the in-module suite runs via
+# --bin janux, and tests/unit includes src/ via #[path].)
 
 unit:
-    @echo "Running unit tests (lib suite + tests/unit)..."
-    cargo test --lib --test unit_tests -- --test-threads=1
+    @echo "Running unit tests (in-module suite + tests/unit)..."
+    JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests -- --test-threads=1
 
 
 integration:

@@ -943,7 +943,7 @@ pub async fn snippet(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod snippet_tests {
     use super::*;
 

@@ -1,6 +1,6 @@
 //! Unit tests for the pure key-material contract: `at_hash` computation
 //! (OIDC Core §3.1.3.6/§3.3.2), the function all three token-mint sites
-//! in `oidc.rs` call via `janux::jwt::compute_at_hash`.
+//! in `oidc.rs` call via `crate::jwt::compute_at_hash`.
 //!
 //! G-137: this file used to never import janux — it re-implemented the
 //! hash locally and asserted tautologies (`EXPECTED_ALG.len() == 5`,
@@ -10,7 +10,7 @@
 //! tests in `src/key.rs` / `src/db.rs`.
 
 use base64::Engine;
-use janux::jwt::compute_at_hash;
+use crate::jwt::compute_at_hash;
 use sha2::Digest;
 
 /// Independent reference construction: left half of SHA-256 over the

@@ -66,7 +66,7 @@ pub async fn cors_middleware(
     ctrl.call_next(req, depot, res).await;
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

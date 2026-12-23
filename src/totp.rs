@@ -113,7 +113,7 @@ impl Tenant {
     /// primary key so pages are stable and disjoint. The `limit + 1` probe
     /// row (see [`crate::utils::Page`]) is fetched and folded into
     /// `next_offset` internally.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totps_page(
         &mut self,
@@ -181,7 +181,7 @@ impl Tenant {
         Ok(Page::from_rows(rows, limit, offset))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totp_of(&mut self, user: &str, domain: &str, name: Option<&str>) -> Result<Totp> {
         // Test fixture: resolve by external join key, then look up by id. Credential-first
@@ -310,7 +310,7 @@ impl Tenant {
             totp.secret = encrypted;
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn new_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<Totp> {
         let secret = Secret::generate_secret().to_string();
@@ -329,7 +329,7 @@ impl Tenant {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn add_totp(
         &mut self,
@@ -369,7 +369,7 @@ impl Tenant {
 
     /// record the accepted time step. From then on, codes from this
     /// step or an earlier one are refused — TOTP codes are one-shot.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn totp_mark_used(
         &mut self,
@@ -405,7 +405,7 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn delete_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<()> {
         // Test fixture: resolve by external join key, then delete by id.
@@ -433,7 +433,7 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn active_totp(&mut self, user: &str, name: &str, domain: &str) -> Result<Totp> {
         // Test fixture: resolve by external join key, then activate by id.
@@ -1385,7 +1385,7 @@ pub async fn remove_self(req: &mut Request, depot: &mut Depot, res: &mut Respons
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use crate::db::{JwtData, JwtVerify};

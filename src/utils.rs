@@ -1406,7 +1406,7 @@ pub async fn clear_verify_failures(key: &str) {
     VERIFY_FAILURES.remove(key).await;
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::http::header::HOST;

@@ -488,7 +488,7 @@ pub fn mark_reauth_required(res: &mut Response) {
     let _ = res.add_header(REAUTH_HEADER, "true", true);
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use std::collections::HashSet;

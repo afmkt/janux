@@ -401,7 +401,7 @@ pub async fn send_otp(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     /// M6: the chrono→jiff migration must not change the `x-acs-date`
     /// wire format — ACS expects UTC `YYYY-MM-DDTHH:MM:SSZ` exactly.

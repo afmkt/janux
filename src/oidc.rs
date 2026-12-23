@@ -4582,7 +4582,7 @@ fn generate_user_code() -> String {
     format!("{}-{}", &s[..4], &s[4..])
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::test::ResponseExt;

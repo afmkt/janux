@@ -231,7 +231,7 @@ pub struct InvalidJwt {
 /// don't propagate between them.
 static INVALID_JWT: tokio::sync::OnceCell<InvalidJwt> = tokio::sync::OnceCell::const_new();
 
-/// Under `#[cfg(test)]` the revocation store's toasty connection task is
+/// Under `janux_internal_tests` the revocation store's toasty connection task is
 /// forked on THIS process-lifetime runtime instead of the caller's. A per-
 /// test `#[tokio::test]` runtime dies at end-of-test, so when a test first
 /// touches the store (many `db`/`oidc`/`scim` cases call `Storage::init`
@@ -240,10 +240,10 @@ static INVALID_JWT: tokio::sync::OnceCell<InvalidJwt> = tokio::sync::OnceCell::c
 /// (toasty connection.rs:57). This runtime lives as long as the static (the
 /// whole test binary); blocking it from within any short-lived caller runtime
 /// is unnecessary here because we spawn on it and await the join elsewhere.
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 static TEST_STORE_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 #[allow(dead_code)] // fixture: not exercised by every target's tests
 fn test_store_runtime() -> &'static tokio::runtime::Runtime {
     TEST_STORE_RT.get_or_init(|| {
@@ -292,7 +292,7 @@ impl InvalidJwt {
         let dir = dir.to_path_buf();
         INVALID_JWT
             .get_or_try_init(|| async {
-                #[cfg(test)]
+                #[cfg(all(test, janux_internal_tests))]
                 {
                     // Spawn on the process-lifetime runtime so the toasty
                     // connections the open + cache hydration fork outlive every
@@ -308,7 +308,7 @@ impl InvalidJwt {
                         .map_err(|e| anyhow::anyhow!("revocation store init: {e}"))?
                         .map_err(|e| anyhow::anyhow!("revocation store init: {e}"))
                 }
-                #[cfg(not(test))]
+                #[cfg(not(all(test, janux_internal_tests)))]
                 {
                     let db = InvalidJwt::open(&dir).await?;
                     InvalidJwt::build(db).await
@@ -522,7 +522,7 @@ impl InvalidJwt {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

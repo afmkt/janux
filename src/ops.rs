@@ -457,7 +457,7 @@ pub async fn metrics(depot: &mut Depot, res: &mut Response) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

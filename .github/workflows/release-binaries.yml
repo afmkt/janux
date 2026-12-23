@@ -57,7 +57,7 @@ jobs:
           npm run build
 
       - name: Run test suite (single-threaded, matches CI)
-        run: cargo test --lib --test unit_tests --no-fail-fast -- --test-threads=1
+        run: JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests --no-fail-fast -- --test-threads=1
 
   # ═══════════════ Native binaries ═══════════════
 

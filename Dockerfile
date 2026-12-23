@@ -39,7 +39,6 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src/bin frontend/dist \
     && echo 'fn main() {}' > src/main.rs \
     && echo 'fn main() {}' > src/bin/openapi.rs \
-    && touch src/lib.rs \
     && cargo build --release
 
 # ── 2. Spec: backend -> fresh OpenAPI spec ─────────────────────────

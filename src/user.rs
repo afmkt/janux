@@ -405,14 +405,14 @@ impl Tenant {
     /// through [`user_create_external`](Self::user_create_external) /
     /// [`signup_provision_nameless`](Self::signup_provision_nameless) —
     /// there is no login name to pass any more.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_create(&mut self, name: &str) -> Result<User> {
         self.user_create_external(Some(&name.to_lowercase())).await
     }
 
     /// Test fixture: lookup by external join key (see [`user_create`]).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user(&mut self, name: &str) -> Result<User> {
         self.user_by_external_id(&name.to_lowercase()).await
@@ -742,7 +742,7 @@ impl Tenant {
     /// their own effective level — self-escalation is impossible because the
     /// level test applies to the caller as well.
     /// Test fixture: grant by external join key (see [`user_create`]).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_add_role(
         &mut self,
@@ -800,7 +800,7 @@ impl Tenant {
     }
 
     /// Test fixture: revoke by external join key (see [`user_create`]).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_del_role(
         &mut self,
@@ -1345,7 +1345,7 @@ pub async fn user_roles(req: &mut Request, depot: &mut Depot, res: &mut Response
     res.render(Json(err))
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use crate::db::{JwtData, JwtVerify};

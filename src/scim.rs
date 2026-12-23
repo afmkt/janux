@@ -959,7 +959,7 @@ pub fn router(disable_rate_limits: bool) -> Router {
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::test::ResponseExt;

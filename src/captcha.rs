@@ -233,7 +233,7 @@ pub async fn set_config(req: &mut Request, depot: &mut Depot, res: &mut Response
     res.render(Json(ApiResponse::ok(())));
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use altcha::{SolveChallengeOptions, solve_challenge};

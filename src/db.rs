@@ -307,7 +307,7 @@ impl Tenant {
         Ok(all_data.claims.data)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn authenticate_jwt(
         &mut self,
@@ -1669,7 +1669,7 @@ pub async fn export_jwks(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use std::collections::HashMap;

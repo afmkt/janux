@@ -85,7 +85,7 @@ impl Tenant {
     /// tenant with `None`). Production callers hold the user and call
     /// [`all_mobiles_for_user`](Self::all_mobiles_for_user) — credential-first
     /// (D1): there is no name-keyed listing in the product.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_mobiles(&mut self, username: Option<&str>) -> Result<Vec<OTP>> {
         if let Some(user_name) = username {
@@ -108,7 +108,7 @@ impl Tenant {
     /// user with `None`) — the list-API sibling of [`all_mobiles`].
     /// Production callers hold the user and call
     /// [`mobiles_page_for_user`](Self::mobiles_page_for_user).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobiles_page(
         &mut self,
@@ -155,7 +155,7 @@ impl Tenant {
         Ok(Page::from_rows(rows, limit, offset))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobile_create(&mut self, user_name: &str, mobile: &str) -> Result<()> {
         // Test fixture: resolve by external join key, then attach by id.
@@ -209,7 +209,7 @@ impl Tenant {
             .map_err(Into::into),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn mobile_delete(&mut self, user_name: &str, mobile: &str) -> Result<()> {
         // Test fixture: resolve by external join key, then delete by id.
@@ -1758,7 +1758,7 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }));
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::test::ResponseExt;

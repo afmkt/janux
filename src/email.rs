@@ -92,7 +92,7 @@ impl Tenant {
     /// address in the tenant with `None`). Production paths hold the user
     /// already and call [`all_emails_for_user`](Self::all_emails_for_user) —
     /// credential-first (D1): there is no name-keyed listing in the product.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_emails(&mut self, username: Option<&str>) -> Result<Vec<Email>> {
         if let Some(user_name) = username {
@@ -120,7 +120,7 @@ impl Tenant {
     /// Test fixture: paginated email list by external join key (or every
     /// user with `None`) — the list-API sibling of [`all_emails`]. Production
     /// callers hold the user and call [`emails_page_for_user`](Self::emails_page_for_user).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn emails_page(
         &mut self,
@@ -172,7 +172,7 @@ impl Tenant {
     /// `email_verified: false` for it (M3). Re-attaching an address the same
     /// user already owns is an idempotent no-op — it never downgrades a
     /// verified row.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_create(&mut self, user_name: &str, email: &str) -> Result<()> {
         self.email_create_inner(user_name, email, false).await
@@ -183,13 +183,13 @@ impl Tenant {
     /// during social provisioning. Re-attaching an address the same user
     /// already owns UPGRADES it to verified: the self-service convergence
     /// path for SCIM-provisioned and pre-M3 legacy rows.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_create_verified(&mut self, user_name: &str, email: &str) -> Result<()> {
         self.email_create_inner(user_name, email, true).await
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     async fn email_create_inner(
         &mut self,
@@ -283,7 +283,7 @@ impl Tenant {
             _ => Ok(()),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_delete(&mut self, user_name: &str, email: &str) -> Result<()> {
         let email = email.trim().to_lowercase(); // G-105
@@ -1872,7 +1872,7 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
     }));
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use std::collections::HashSet;

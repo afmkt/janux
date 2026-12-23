@@ -67,7 +67,7 @@ impl Tenant {
     /// Legacy name-based entry: resolve, then attach by id. Credential-first
     /// callers hold the user already (a fresh nameless signup or a session's
     /// own user) and call [`passkey_create_for_user`] directly.
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn passkey_create(
         &mut self,
@@ -105,7 +105,7 @@ impl Tenant {
         .await
         .map_err(Into::into)
     }
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn active_passkey(
         &mut self,
@@ -120,7 +120,7 @@ impl Tenant {
     /// Test fixture: list passkeys by external join key (optionally scoped
     /// to realm). Production callers hold the user and use the id-keyed
     /// cores — credential-first (D1).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn passkey(
         &mut self,
@@ -173,7 +173,7 @@ impl Tenant {
 
     /// Test fixture: deactivate by external join key. Production callers
     /// hold the user and call [`deactivate_passkeys_for_user_id`](Self::deactivate_passkeys_for_user_id).
-    #[cfg(test)]
+    #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn deactivate_passkeys(&mut self, user: &str, domain: &str) -> Result<()> {
         let user = self.user(user).await?;
@@ -991,7 +991,7 @@ pub async fn remove(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     res.render(Json(ApiProblem::unauthorized()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
     use salvo::test::ResponseExt;

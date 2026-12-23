@@ -926,7 +926,7 @@ pub fn api_with_doc(disable_rate_limits: bool) -> Router {
         .push(frontend())
 }
 
-#[cfg(test)]
+#[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
 

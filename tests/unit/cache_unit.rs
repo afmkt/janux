@@ -1,5 +1,5 @@
 //! Unit tests for the EphemCache (Moka-based in-memory cache).
-use janux::cache::EphemCache;
+use crate::cache::EphemCache;
 
 // ─── Insert / get operations ──────────────────────────────────────────────────
 
