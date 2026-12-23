@@ -4,6 +4,7 @@ import {
   Button,
   Code,
   Group,
+  Paper,
   PasswordInput,
   Stack,
   Table,
@@ -15,6 +16,7 @@ import {
 import {
   openapiSocialAddProvider,
   openapiSocialAllProviders,
+  openapiSocialDcrRegister,
   openapiSocialProviderSnippet,
   openapiSocialRemoveProvider,
   openapiSocialSocialPresets,
@@ -204,6 +206,52 @@ function ProvidersTab() {
     void load()
   }
 
+  // ── DCR segment (RFC 7591) ────────────────────────────────────────────
+  // A separate path to the SAME SocialProvider row: the IdP issues the
+  // credentials through dynamic client registration, so there is nothing to
+  // paste here. Most IdPs (Okta, Entra, Google…) publish no registration
+  // endpoint — the server answers with an actionable message pointing at the
+  // manual form above.
+  const [dcrIssuerUrl, setDcrIssuerUrl] = useState('')
+  const [dcrName, setDcrName] = useState('')
+  const [dcrRedirectUri, setDcrRedirectUri] = useState('')
+  const [dcrCopied, setDcrCopied] = useState(false)
+  const { run: runDcr, error: dcrError, busy: dcrBusy } = useApi()
+
+  // The callback is a FIXED slug — the verify handler resolves the provider
+  // from `state`, not the path — so unlike the name-dependent suggestion
+  // above, this one is always showable. Keep in sync with the server's
+  // DCR_CALLBACK_PATH (src/social.rs).
+  const dcrSuggestedRedirect = `${window.location.origin}/api/v1/auth/social/dcr/verify`
+
+  const copyDcrSuggested = async () => {
+    try {
+      await navigator.clipboard.writeText(dcrSuggestedRedirect)
+      setDcrCopied(true)
+      window.setTimeout(() => setDcrCopied(false), 1500)
+    } catch {
+      // non-secure context: the chip still shows the URL for manual selection
+    }
+  }
+
+  const dcrRegister = async () => {
+    if (dcrIssuerUrl.trim() === '') return
+    const { ok } = await runDcr(() =>
+      openapiSocialDcrRegister({
+        body: {
+          issuer_url: dcrIssuerUrl.trim(),
+          ...(dcrName.trim() !== '' ? { name: dcrName.trim() } : {}),
+          ...(dcrRedirectUri.trim() !== '' ? { redirect_uri: dcrRedirectUri.trim() } : {}),
+        },
+      }),
+    )
+    if (!ok) return
+    setDcrIssuerUrl('')
+    setDcrName('')
+    setDcrRedirectUri('')
+    void load()
+  }
+
   return (
     <Stack gap="md">
       <ErrorAlert error={error || presetError} />
@@ -311,6 +359,79 @@ function ProvidersTab() {
           <Code block>{snippet}</Code>
         </Stack>
       ) : null}
+      <Paper withBorder radius="sm" p="md">
+        <Stack gap="sm">
+          <Text size="sm" fw={600}>
+            Register via Dynamic Client Registration
+          </Text>
+          <Text size="xs" c="dimmed">
+            For IdPs that publish a registration endpoint (Keycloak,
+            Zitadel, …), janux registers itself and receives the client
+            credentials automatically — nothing to paste. IdPs without one
+            (Okta, Entra, Google, …) answer with a message pointing at the
+            manual form above.
+          </Text>
+          <ErrorAlert error={dcrError} />
+          <Group align="flex-end">
+            <TextInput
+              label="Issuer URL"
+              placeholder="https://idp.example.com"
+              description="Must publish /.well-known/openid-configuration with a registration_endpoint"
+              value={dcrIssuerUrl}
+              onChange={(e) => setDcrIssuerUrl(e.currentTarget.value)}
+              className="field-grow-180"
+              disabled={dcrBusy}
+            />
+            <TextInput
+              label="Name"
+              placeholder="Provider name (defaults to the issuer host)"
+              value={dcrName}
+              onChange={(e) => setDcrName(e.currentTarget.value)}
+              className="field-grow-180"
+              disabled={dcrBusy}
+            />
+          </Group>
+          <Group align="center" gap="xs" wrap="wrap">
+            <Code block className="url-suggest">
+              {dcrSuggestedRedirect}
+            </Code>
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={copyDcrSuggested}
+              disabled={dcrBusy}
+            >
+              {dcrCopied ? 'Copied' : 'Copy URL'}
+            </Button>
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() => setDcrRedirectUri(dcrSuggestedRedirect)}
+              disabled={dcrBusy}
+            >
+              Use URL
+            </Button>
+          </Group>
+          <Group align="flex-end">
+            <TextInput
+              label="Redirect URI"
+              placeholder="Leave empty to use the suggested callback"
+              description="janux's callback, registered at the IdP; host must be one of this tenant's domains"
+              value={dcrRedirectUri}
+              onChange={(e) => setDcrRedirectUri(e.currentTarget.value)}
+              className="field-grow-180"
+              disabled={dcrBusy}
+            />
+            <Button
+              onClick={dcrRegister}
+              loading={dcrBusy}
+              disabled={dcrIssuerUrl.trim() === ''}
+            >
+              Register
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
       <Table>
         <Table.Thead>
           <Table.Tr>

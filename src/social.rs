@@ -2653,6 +2653,397 @@ pub async fn remove_provider(req: &mut Request, depot: &mut Depot, res: &mut Res
     res.render(Json(err))
 }
 
+// ── Dynamic Client Registration (RFC 7591) ───────────────────────────────────
+
+/// The fixed callback path DCR-registered providers use.
+///
+/// The `social/{id}/verify` handler resolves the provider from the `state`
+/// parameter (the path segment serves audit attribution only — see G-166), so
+/// one slug can serve every DCR provider — and, unlike the UUID-path callback
+/// manual providers use, the callback URI is knowable BEFORE the provider row
+/// exists. That is what dissolves the RFC 7591 chicken-and-egg: the IdP needs
+/// the exact `redirect_uri` at registration time, while the row id only exists
+/// after the insert.
+///
+/// The admin console proposes `{origin}` + this path — keep both sides in sync.
+pub const DCR_CALLBACK_PATH: &str = "/api/v1/auth/social/dcr/verify";
+
+/// The token-client auth method janux's dance uses for EVERY social provider:
+/// credentials go in the form body ([`AuthType::RequestBody`], see
+/// [`SocialProvider::build`]). DCR registration requests this method and fails
+/// closed when the IdP insists on another.
+const DCR_AUTH_METHOD: &str = "client_secret_post";
+
+#[derive(Deserialize, Serialize, Debug, ToSchema)]
+pub struct DcrRegister {
+    /// The upstream IdP issuer. Must publish
+    /// `/.well-known/openid-configuration` with a `registration_endpoint`.
+    /// A path is allowed (Entra-style `/{tid}/v2.0`); normalized to an
+    /// absolute http(s) URL with the trailing slash trimmed.
+    pub issuer_url: String,
+    /// Display name (the login button's label). Defaults to the issuer's host.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The callback URI to register at the IdP and store on the provider row.
+    /// Defaults to this request's client-visible origin +
+    /// [`DCR_CALLBACK_PATH`]. Must be one of the tenant's domains — validated
+    /// BEFORE the IdP is called, so a callback janux would refuse never leaves
+    /// an orphan client upstream.
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
+    /// Scopes to request at registration and for the dance. Defaults to
+    /// [`default_scopes`].
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+}
+
+/// A successful RFC 7591 registration: the credentials the IdP issued.
+/// `Debug` masks the secret — it must never reach a log line or a panic
+/// dump (the same hygiene as `client_secret` never crossing the wire, G-147).
+struct DcrRegistration {
+    client_id: String,
+    client_secret: String,
+}
+
+impl std::fmt::Debug for DcrRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DcrRegistration")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[redacted]")
+            .finish()
+    }
+}
+
+/// Why a DCR attempt failed. Every variant renders an actionable admin message
+/// — in particular [`DcrError::Unsupported`] is the COMMON case (most IdPs
+/// publish no registration endpoint) and must point at the manual provider
+/// form rather than look like a janux fault.
+#[derive(Debug)]
+enum DcrError {
+    /// The discovery document was unreachable, unparseable, or its issuer did
+    /// not match the requested one.
+    Discovery(String),
+    /// The issuer publishes no `registration_endpoint`.
+    Unsupported,
+    /// The IdP rejected the registration request: (HTTP status, body snippet).
+    /// Status 0 means the request itself never completed.
+    Rejected(u16, String),
+    /// The IdP registered a public client (no `client_secret`). The dance
+    /// authenticates every provider with `client_secret_post`, so v1 requires
+    /// a confidential client.
+    PublicClient,
+    /// The IdP insists on a `token_endpoint_auth_method` other than
+    /// [`DCR_AUTH_METHOD`] — the dance's token exchange would fail.
+    AuthMethod(String),
+    /// The registration response was unparseable or lacked a `client_id`.
+    BadResponse(String),
+}
+
+impl std::fmt::Display for DcrError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Discovery(e) => write!(f, "OIDC discovery failed: {}", e),
+            Self::Unsupported => write!(
+                f,
+                "issuer does not publish a registration_endpoint — \
+                 Dynamic Client Registration is not supported; add the provider \
+                 manually instead"
+            ),
+            Self::Rejected(0, body) => {
+                write!(f, "registration request to the IdP failed: {}", body)
+            }
+            Self::Rejected(status, body) => write!(
+                f,
+                "IdP rejected the registration (HTTP {}): {}",
+                status, body
+            ),
+            Self::PublicClient => write!(
+                f,
+                "IdP registered a public client (no client_secret); janux \
+                 authenticates social providers with {} — add the provider \
+                 manually instead",
+                DCR_AUTH_METHOD
+            ),
+            Self::AuthMethod(m) => write!(
+                f,
+                "IdP requires token_endpoint_auth_method '{}'; janux's dance \
+                 uses {} — add the provider manually instead",
+                m, DCR_AUTH_METHOD
+            ),
+            Self::BadResponse(e) => write!(f, "unusable registration response: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for DcrError {}
+
+/// Normalize an operator-declared upstream issuer: absolute http(s) URL,
+/// trailing slash trimmed so the stored value and the discovery document's
+/// `issuer` match byte-for-byte (discovery validates exactly that). Unlike
+/// janux's own issuer ([`crate::utils::canonical_issuer_url`]), a PATH is
+/// allowed — upstream IdPs legitimately carry one (Entra-style `/{tid}/v2.0`)
+/// — while userinfo, query, and fragment are rejected as typos.
+fn normalize_upstream_issuer(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("issuer_url is required".to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| format!("issuer_url is not a valid absolute URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "issuer_url must use http or https (got '{}')",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() {
+        return Err("issuer_url must not carry userinfo".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("issuer_url must not carry a query or fragment".to_string());
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Trim a verbose IdP error page so it cannot bloat the problem response.
+/// Char-boundary safe.
+fn truncate_detail(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(max).collect();
+        format!("{}…", cut)
+    }
+}
+
+/// Discover the issuer's metadata and register janux as a confidential client
+/// via RFC 7591. Network-only — no tenant, no DB — so it runs without holding
+/// the write guard (G-153) and is directly testable against a mock IdP.
+async fn dcr_register_with_idp(
+    issuer: &str,
+    redirect_uri: &str,
+    client_name: &str,
+    scopes: &[String],
+) -> Result<DcrRegistration, DcrError> {
+    let http = social_http_client();
+
+    // 1. Discovery — the same path [`SocialProvider::build`] uses: the
+    //    bounded-timeout client, issuer-match validation, and the JWKS fetch.
+    let issuer_url = IssuerUrl::new(issuer.to_string())
+        .map_err(|e| DcrError::Discovery(format!("invalid issuer URL: {}", e)))?;
+    let metadata: CoreProviderMetadata = ProviderMetadata::discover_async(issuer_url, &http)
+        .await
+        .map_err(|e| DcrError::Discovery(e.to_string()))?;
+
+    // 2. RFC 7591 requires the discovery document to carry a registration
+    //    endpoint. Its absence is the common case and operator-actionable —
+    //    not a server error.
+    let Some(registration_endpoint) = metadata.registration_endpoint() else {
+        return Err(DcrError::Unsupported);
+    };
+
+    // 3. Register. `client_secret_post` is requested up front because the dance
+    //    sends credentials in the form body; an IdP that cannot accommodate
+    //    fails HERE with a clear message instead of mysteriously at first
+    //    login. The oauth2-reexported reqwest lacks the `json` feature, so the
+    //    body is serialized by hand.
+    let body = serde_json::json!({
+        "client_name": client_name,
+        "redirect_uris": [redirect_uri],
+        "token_endpoint_auth_method": DCR_AUTH_METHOD,
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+        "scope": scopes.join(" "),
+    });
+    let response = http
+        .post(registration_endpoint.as_str())
+        .header(oauth2::reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| DcrError::Rejected(0, e.to_string()))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(DcrError::Rejected(status, truncate_detail(&text, 200)));
+    }
+
+    // 4. Parse the registration response (RFC 7591 §3.2.1). `client_secret` is
+    //    required (v1 is confidential-clients-only), and an echoed
+    //    `token_endpoint_auth_method` must match what the dance sends. Absence
+    //    is tolerated: post was requested, and a conforming server overrides
+    //    only when it cannot accommodate.
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| DcrError::BadResponse(format!("response is not JSON: {}", e)))?;
+    let client_id = parsed
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DcrError::BadResponse("response has no client_id".to_string()))?;
+    let client_secret = parsed
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or(DcrError::PublicClient)?;
+    if let Some(method) = parsed
+        .get("token_endpoint_auth_method")
+        .and_then(|v| v.as_str())
+        && method != DCR_AUTH_METHOD
+    {
+        return Err(DcrError::AuthMethod(method.to_string()));
+    }
+    Ok(DcrRegistration {
+        client_id: client_id.to_string(),
+        client_secret: client_secret.to_string(),
+    })
+}
+
+/// Render a DCR failure in the same shape the manual provider form uses
+/// (HTTP 400 + validation-error detail), so the console renders it identically.
+fn fail_dcr(res: &mut Response, msg: &str) {
+    res.status_code(StatusCode::BAD_REQUEST);
+    res.render(Json(ApiProblem::validation_error(msg)));
+}
+
+#[endpoint(
+    summary = "Add external IdP via Dynamic Client Registration (RFC 7591)",
+    description = "Admin-only shortcut for IdPs that publish a registration_endpoint: \
+        janux discovers the issuer's metadata, registers itself as a confidential client \
+        (client_secret_post, authorization code), and stores the resulting SocialProvider — \
+        the login page picks it up through the normal social flow with no further setup. \
+        IdPs without DCR (the majority) fail with an actionable message pointing at the \
+        manual provider form. The callback defaults to a fixed DCR slug: the verify handler \
+        resolves the provider from `state`, so one path serves every DCR provider and the \
+        URI is known before the row exists.",
+    request_body = DcrRegister,
+    responses(
+        (status_code = 200, description = "Success — provider created", body = ApiResponse<()>),
+        (status_code = 400, description = "Bad request / unsupported issuer / IdP rejected registration", body = ApiProblem),
+    )
+)]
+pub async fn dcr_register(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state)
+        .unwrap_or("")
+        .to_string();
+
+    let input = match crate::utils::extract::<DcrRegister>(req, None).await {
+        Some(i) => i,
+        None => {
+            fail_dcr(res, "Failed to parse request body");
+            return;
+        }
+    };
+    let issuer = match normalize_upstream_issuer(&input.issuer_url) {
+        Ok(i) => i,
+        Err(e) => {
+            fail_dcr(res, &e);
+            return;
+        }
+    };
+
+    // Callback: operator-supplied, or the fixed DCR slug on this request's
+    // client-visible origin. Validated against the tenant's domains BEFORE any
+    // network call, so a callback janux would refuse never leaves an orphan
+    // client registered upstream.
+    let redirect_uri = match input.redirect_uri.filter(|s| !s.trim().is_empty()) {
+        Some(r) => r.trim().to_string(),
+        None => match crate::utils::get_issuer(req, state) {
+            Some(origin) => format!("{}{}", origin, DCR_CALLBACK_PATH),
+            None => {
+                fail_dcr(
+                    res,
+                    "cannot derive a callback origin for this request — set redirect_uri explicitly",
+                );
+                return;
+            }
+        },
+    };
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
+        Some(t) => t,
+        None => {
+            fail_dcr(res, "tenant not found");
+            return;
+        }
+    };
+    if let Err(e) = tenant.validate_provider_redirect_uri(&redirect_uri).await {
+        fail_dcr(res, &e.to_string());
+        return;
+    }
+    // G-153: the tenant write guard is DROPPED before the discovery and
+    // registration network hops — a slow or hung IdP must not stall every
+    // other request for this tenant.
+    drop(tenant);
+
+    let scopes = input.scopes.unwrap_or_else(default_scopes);
+    let name = input
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            url::Url::parse(&issuer)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+        })
+        .filter(|n| !n.is_empty());
+    let Some(name) = name else {
+        fail_dcr(res, "name is required (the issuer has no usable host)");
+        return;
+    };
+
+    let reg = match dcr_register_with_idp(&issuer, &redirect_uri, &name, &scopes).await {
+        Ok(r) => r,
+        Err(e) => {
+            fail_dcr(res, &e.to_string());
+            return;
+        }
+    };
+
+    // Store the row through the SAME path the manual form uses — encryption,
+    // redirect validation, and the unique constraint all apply unchanged. A
+    // failure here leaves the IdP-side client orphaned (deletable in the IdP's
+    // dashboard): the accepted register-then-insert trade.
+    let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
+        Some(t) => t,
+        None => {
+            fail_dcr(res, "tenant not found");
+            return;
+        }
+    };
+    if let Err(e) = tenant
+        .provider_create(
+            &name,
+            &reg.client_id,
+            &reg.client_secret,
+            &issuer,
+            &redirect_uri,
+            scopes,
+            String::new(),
+        )
+        .await
+    {
+        fail_dcr(
+            res,
+            &format!(
+                "registered at the IdP but janux could not store the provider: {}",
+                e
+            ),
+        );
+        return;
+    }
+    // Invalidate the TTL cache so the next login page fetch offers the new
+    // provider immediately (same as the manual create/delete).
+    let _ = tenant.invalidate_social_cache(domain.as_ref()).await;
+    crate::audit::record_target_detail(
+        res,
+        "provider",
+        &name,
+        &format!("via=dcr,client_id={}", reg.client_id),
+    );
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(())));
+}
+
 #[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
@@ -2850,6 +3241,281 @@ mod tests {
             Server::new(acceptor).serve(router).await;
         });
         format!("http://{}", addr)
+    }
+
+    // ── DCR (RFC 7591) test mocks ─────────────────────────────────────
+
+    /// Configurable reply for the mock IdP's `POST /register`: (HTTP status,
+    /// JSON body). The suite runs single-threaded (`--test-threads=1`, see
+    /// justfile), so the process-wide static is safe under the same contract
+    /// as the revocation-store singleton.
+    static DCR_REGISTER_REPLY: LazyLock<std::sync::RwLock<(u16, serde_json::Value)>> =
+        LazyLock::new(|| {
+            std::sync::RwLock::new((
+                201,
+                serde_json::json!({
+                    "client_id": "dcr-client-1",
+                    "client_secret": "dcr-secret-1",
+                    "token_endpoint_auth_method": "client_secret_post",
+                }),
+            ))
+        });
+
+    /// The last registration request body the mock IdP received — tests assert
+    /// what janux SENT (callback, auth method, scopes), not just the reply.
+    static DCR_LAST_REQUEST: LazyLock<std::sync::RwLock<Option<serde_json::Value>>> =
+        LazyLock::new(|| std::sync::RwLock::new(None));
+
+    fn set_dcr_register_reply(status: u16, body: serde_json::Value) {
+        *DCR_REGISTER_REPLY.write().expect("reply lock") = (status, body);
+    }
+
+    fn last_dcr_request() -> Option<serde_json::Value> {
+        DCR_LAST_REQUEST.read().expect("request lock").clone()
+    }
+
+    /// Discovery document ADVERTISING a `registration_endpoint`, built from the
+    /// request's Host exactly like [`mock_discovery`]. For an issuer WITHOUT
+    /// DCR, use [`spawn_mock_issuer`] (its document has no registration
+    /// endpoint).
+    #[handler]
+    async fn mock_dcr_discovery(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        let host = req
+            .headers()
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1")
+            .to_string();
+        let base = format!("http://{}", host);
+        res.render(Json(serde_json::json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{}/authorize", base),
+            "token_endpoint": format!("{}/token", base),
+            "jwks_uri": format!("{}/jwks", base),
+            "registration_endpoint": format!("{}/register", base),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        })));
+    }
+
+    /// `POST /register`: records the request body, then replies with the
+    /// configured [`DCR_REGISTER_REPLY`].
+    #[handler]
+    async fn mock_dcr_register(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        let body: Option<serde_json::Value> = req.parse_json().await.ok();
+        *DCR_LAST_REQUEST.write().expect("request lock") = body;
+        let (status, reply) = DCR_REGISTER_REPLY.read().expect("reply lock").clone();
+        res.status_code(StatusCode::from_u16(status).unwrap_or(StatusCode::OK));
+        res.render(Json(reply));
+    }
+
+    /// Spawn a DCR-capable mock IdP: discovery advertises the registration
+    /// endpoint, and `POST /register` replies per [`DCR_REGISTER_REPLY`].
+    async fn spawn_mock_dcr_issuer() -> String {
+        let router = Router::new()
+            .push(
+                Router::with_path(".well-known/openid-configuration")
+                    .get(mock_dcr_discovery),
+            )
+            .push(Router::with_path("jwks").get(mock_jwks))
+            .push(Router::with_path("register").post(mock_dcr_register));
+        let acceptor = TcpListener::new("127.0.0.1:0").bind().await;
+        let addr = acceptor.local_addr().expect("bound addr");
+        tokio::spawn(async move {
+            Server::new(acceptor).serve(router).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    // ── DCR (RFC 7591) tests ───────────────────────────────────────────
+
+    /// Issuer normalization: trailing slash trimmed, paths allowed (Entra-style),
+    /// and typos fail loudly instead of becoming confusing discovery errors.
+    #[test]
+    fn normalizes_upstream_issuer_variants() {
+        assert_eq!(
+            normalize_upstream_issuer("https://idp.example.com/").unwrap(),
+            "https://idp.example.com"
+        );
+        assert_eq!(
+            normalize_upstream_issuer("https://idp.example.com/tenant/v2.0").unwrap(),
+            "https://idp.example.com/tenant/v2.0"
+        );
+        assert_eq!(
+            normalize_upstream_issuer(" http://localhost:8080 ").unwrap(),
+            "http://localhost:8080"
+        );
+        assert!(normalize_upstream_issuer("").is_err());
+        assert!(normalize_upstream_issuer("idp.example.com").is_err());
+        assert!(normalize_upstream_issuer("ftp://idp.example.com").is_err());
+        assert!(normalize_upstream_issuer("https://user@idp.example.com").is_err());
+        assert!(normalize_upstream_issuer("https://idp.example.com?q=1").is_err());
+    }
+
+    /// Happy path: the IdP's credentials come back, and the registration
+    /// request carried the callback, auth method, grant, and scopes janux
+    /// requires.
+    #[tokio::test]
+    async fn dcr_register_returns_credentials_and_requests_post_auth() {
+        set_dcr_register_reply(
+            201,
+            serde_json::json!({
+                "client_id": "dcr-client-1",
+                "client_secret": "dcr-secret-1",
+                "token_endpoint_auth_method": "client_secret_post",
+            }),
+        );
+        let issuer = spawn_mock_dcr_issuer().await;
+        let redirect = format!("https://{}{}", DOMAIN, DCR_CALLBACK_PATH);
+        let reg = dcr_register_with_idp(&issuer, &redirect, DOMAIN, &default_scopes())
+            .await
+            .expect("registration succeeds");
+        assert_eq!(reg.client_id, "dcr-client-1");
+        assert_eq!(reg.client_secret, "dcr-secret-1");
+
+        let sent = last_dcr_request().expect("register request was recorded");
+        assert_eq!(sent["redirect_uris"][0], serde_json::json!(redirect));
+        assert_eq!(
+            sent["token_endpoint_auth_method"],
+            serde_json::json!("client_secret_post")
+        );
+        assert_eq!(sent["grant_types"][0], serde_json::json!("authorization_code"));
+        assert_eq!(sent["scope"], serde_json::json!("openid email profile"));
+    }
+
+    /// An issuer without a registration endpoint is the COMMON case: fail with
+    /// `Unsupported` — the message points at the manual form, never at a
+    /// generic error.
+    #[tokio::test]
+    async fn dcr_unsupported_issuer_fails_cleanly() {
+        let issuer = spawn_mock_issuer().await; // no registration_endpoint
+        let err = dcr_register_with_idp(
+            &issuer,
+            &format!("https://{}{}", DOMAIN, DCR_CALLBACK_PATH),
+            DOMAIN,
+            &default_scopes(),
+        )
+        .await
+        .expect_err("must not register");
+        assert!(
+            matches!(err, DcrError::Unsupported),
+            "expected Unsupported, got {:?}",
+            err
+        );
+        assert!(
+            err.to_string().contains("manually"),
+            "message must point at the manual form: {}",
+            err
+        );
+    }
+
+    /// An IdP rejection (non-2xx) surfaces the status and a body snippet.
+    #[tokio::test]
+    async fn dcr_idp_rejection_surfaces_status_and_body() {
+        set_dcr_register_reply(400, serde_json::json!({ "error": "invalid_client_metadata" }));
+        let issuer = spawn_mock_dcr_issuer().await;
+        let err = dcr_register_with_idp(
+            &issuer,
+            &format!("https://{}{}", DOMAIN, DCR_CALLBACK_PATH),
+            DOMAIN,
+            &default_scopes(),
+        )
+        .await
+        .expect_err("must not register");
+        match err {
+            DcrError::Rejected(status, body) => {
+                assert_eq!(status, 400);
+                assert!(
+                    body.contains("invalid_client_metadata"),
+                    "body snippet: {}",
+                    body
+                );
+            }
+            other => panic!("expected Rejected, got {:?}", other),
+        }
+    }
+
+    /// A public-client response (no secret) is refused: the dance authenticates
+    /// every provider with client_secret_post.
+    #[tokio::test]
+    async fn dcr_public_client_response_is_rejected() {
+        set_dcr_register_reply(201, serde_json::json!({ "client_id": "dcr-pub" }));
+        let issuer = spawn_mock_dcr_issuer().await;
+        let err = dcr_register_with_idp(
+            &issuer,
+            &format!("https://{}{}", DOMAIN, DCR_CALLBACK_PATH),
+            DOMAIN,
+            &default_scopes(),
+        )
+        .await
+        .expect_err("must not register");
+        assert!(matches!(err, DcrError::PublicClient), "got {:?}", err);
+    }
+
+    /// A foreign token_endpoint_auth_method is refused up front rather than
+    /// failing mysteriously at the first login's token exchange.
+    #[tokio::test]
+    async fn dcr_foreign_auth_method_is_rejected() {
+        set_dcr_register_reply(
+            201,
+            serde_json::json!({
+                "client_id": "dcr-basic",
+                "client_secret": "s",
+                "token_endpoint_auth_method": "client_secret_basic",
+            }),
+        );
+        let issuer = spawn_mock_dcr_issuer().await;
+        let err = dcr_register_with_idp(
+            &issuer,
+            &format!("https://{}{}", DOMAIN, DCR_CALLBACK_PATH),
+            DOMAIN,
+            &default_scopes(),
+        )
+        .await
+        .expect_err("must not register");
+        assert!(matches!(err, DcrError::AuthMethod(_)), "got {:?}", err);
+    }
+
+    /// A successful registration feeds `provider_create` unchanged: the row
+    /// stores the IdP's credentials and the registered callback, and lands in
+    /// the tenant's provider list — the source the login page's factor
+    /// discovery reads through the cache.
+    #[tokio::test]
+    async fn dcr_registration_feeds_provider_create() {
+        set_dcr_register_reply(
+            201,
+            serde_json::json!({
+                "client_id": "dcr-stored",
+                "client_secret": "dcr-stored-secret",
+            }),
+        );
+        let issuer = spawn_mock_dcr_issuer().await;
+        let (state, _tmp) = social_test_env_for(&issuer, "dcr-store.test").await;
+        let redirect = format!("https://dcr-store.test{}", DCR_CALLBACK_PATH);
+        let reg = dcr_register_with_idp(&issuer, &redirect, "dcr-store.test", &default_scopes())
+            .await
+            .expect("registration");
+        let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+        tenant
+            .provider_create(
+                "dcrp",
+                &reg.client_id,
+                &reg.client_secret,
+                &issuer,
+                &redirect,
+                default_scopes(),
+                String::new(),
+            )
+            .await
+            .expect("provider_create accepts DCR credentials");
+        let providers = tenant.all_providers().await;
+        let stored = providers
+            .iter()
+            .find(|p| p.name == "dcrp")
+            .expect("DCR provider is listed");
+        assert_eq!(stored.client_id, "dcr-stored");
+        assert_eq!(stored.redirect_uri, redirect);
     }
 
     // ── regression tests ─────────────────────────────────────────────

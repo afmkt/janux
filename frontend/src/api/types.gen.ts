@@ -655,6 +655,33 @@ export type OpenapiSocialAllIdentityRequest = {
     identifier?: string | null;
 };
 
+export type OpenapiSocialDcrRegister = {
+    /**
+     * The upstream IdP issuer. Must publish
+     * `/.well-known/openid-configuration` with a `registration_endpoint`.
+     * A path is allowed (Entra-style `/{tid}/v2.0`); normalized to an
+     * absolute http(s) URL with the trailing slash trimmed.
+     */
+    issuer_url: string;
+    /**
+     * Display name (the login button's label). Defaults to the issuer's host.
+     */
+    name?: string | null;
+    /**
+     * The callback URI to register at the IdP and store on the provider row.
+     * Defaults to this request's client-visible origin +
+     * [`DCR_CALLBACK_PATH`]. Must be one of the tenant's domains — validated
+     * BEFORE the IdP is called, so a callback janux would refuse never leaves
+     * an orphan client upstream.
+     */
+    redirect_uri?: string | null;
+    /**
+     * Scopes to request at registration and for the dance. Defaults to
+     * [`default_scopes`].
+     */
+    scopes?: Array<string> | null;
+};
+
 /**
  * One social binding of the listed target. No owner label: the listing is
  * already scoped to one user.
@@ -2368,6 +2395,31 @@ export type OpenapiSocialAddProviderResponses = {
 };
 
 export type OpenapiSocialAddProviderResponse = OpenapiSocialAddProviderResponses[keyof OpenapiSocialAddProviderResponses];
+
+export type OpenapiSocialDcrRegisterData = {
+    body: OpenapiSocialDcrRegister;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provider/dcr';
+};
+
+export type OpenapiSocialDcrRegisterErrors = {
+    /**
+     * Bad request / unsupported issuer / IdP rejected registration
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiSocialDcrRegisterError = OpenapiSocialDcrRegisterErrors[keyof OpenapiSocialDcrRegisterErrors];
+
+export type OpenapiSocialDcrRegisterResponses = {
+    /**
+     * Success — provider created
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiSocialDcrRegisterResponse = OpenapiSocialDcrRegisterResponses[keyof OpenapiSocialDcrRegisterResponses];
 
 export type OpenapiSocialRemoveProviderData = {
     body: OpenapiSocialRemoveProvider;

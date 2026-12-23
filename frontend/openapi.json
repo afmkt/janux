@@ -1369,6 +1369,42 @@
         },
         "type": "object"
       },
+      "openapi.social.DcrRegister": {
+        "properties": {
+          "issuer_url": {
+            "description": "The upstream IdP issuer. Must publish\n`/.well-known/openid-configuration` with a `registration_endpoint`.\nA path is allowed (Entra-style `/{tid}/v2.0`); normalized to an\nabsolute http(s) URL with the trailing slash trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name (the login button's label). Defaults to the issuer's host.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_uri": {
+            "description": "The callback URI to register at the IdP and store on the provider row.\nDefaults to this request's client-visible origin +\n[`DCR_CALLBACK_PATH`]. Must be one of the tenant's domains — validated\nBEFORE the IdP is called, so a callback janux would refuse never leaves\nan orphan client upstream.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "description": "Scopes to request at registration and for the dance. Defaults to\n[`default_scopes`].",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issuer_url"
+        ],
+        "type": "object"
+      },
       "openapi.social.IdentityEntry": {
         "description": "One social binding of the listed target. No owner label: the listing is\nalready scoped to one user.",
         "properties": {
@@ -4470,6 +4506,45 @@
           }
         },
         "summary": "Add external IdP"
+      }
+    },
+    "/api/v1/admin/provider/dcr": {
+      "post": {
+        "description": "Admin-only shortcut for IdPs that publish a registration_endpoint: janux discovers the issuer's metadata, registers itself as a confidential client (client_secret_post, authorization code), and stores the resulting SocialProvider — the login page picks it up through the normal social flow with no further setup. IdPs without DCR (the majority) fail with an actionable message pointing at the manual provider form. The callback defaults to a fixed DCR slug: the verify handler resolves the provider from `state`, so one path serves every DCR provider and the URI is known before the row exists.",
+        "operationId": "openapi.social.dcr_register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.social.DcrRegister"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success — provider created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request / unsupported issuer / IdP rejected registration"
+          }
+        },
+        "summary": "Add external IdP via Dynamic Client Registration (RFC 7591)"
       }
     },
     "/api/v1/admin/provider/delete": {
