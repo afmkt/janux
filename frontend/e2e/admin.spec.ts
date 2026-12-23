@@ -27,8 +27,10 @@ async function signIn(page: Page): Promise<void> {
    await expect(page).toHaveURL(/\/admin/)
    await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
    // The console header carries the shared language selector (like the
-   // ceremony pages) — visible whenever ≥2 locale files ship.
-   await expect(page.getByLabel('Language')).toBeVisible()
+   // ceremony pages) — visible whenever ≥2 locale files ship. Target the
+   // combobox by role: Mantine stamps aria-label="Language" on both the
+   // input and its options dropdown, so getByLabel matches two elements.
+   await expect(page.getByRole('combobox', { name: 'Language' })).toBeVisible()
 }
 
 test.describe('admin SPA', () => {
