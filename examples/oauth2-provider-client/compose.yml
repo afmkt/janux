@@ -131,19 +131,19 @@ services:
   # stands in for "your app" and serves ./site over plain HTTP INSIDE the
   # network (no published port); app-nginx.conf maps /app/ onto the static
   # root so Caddy can forward-auth the request WITHOUT stripping the path.
-  app:
-    image: nginx:alpine
-    container_name: app
-    restart: unless-stopped
-    depends_on:
-      - auth
-    networks:
-      - default
-    volumes:
-      - ./site:/usr/share/nginx/html:ro
-      - ./app-nginx.conf:/etc/nginx/conf.d/default.conf:ro
-    expose:
-      - "80"
+  # app:
+  #   image: nginx:alpine
+  #   container_name: app
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - auth
+  #   networks:
+  #     - default
+  #   volumes:
+  #     - ./site:/usr/share/nginx/html:ro
+  #     - ./app-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+  #   expose:
+  #     - "80"
 
   # Caddy: the public front-end / forward-auth gate.
   caddy:
