@@ -14,7 +14,9 @@ import {
 } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import '@mantine/core/styles.css'
+import { useTranslation } from 'react-i18next'
 import { BrandName } from '../shared/Brand'
+import { LanguageSwitcher } from '../shared/LanguageSwitcher'
 import { setSignalHandler, setupAuth, type AuthSignal } from './api'
 import { clearSession, hasSession, markSession } from '../shared/session'
 import { fetchDiscovery } from '../login/api'
@@ -60,29 +62,38 @@ type Section =
 
 interface NavEntry {
   section: Section
-  label: string
-  group: string
+  labelKey: string
+  groupKey: string
 }
 
+// Labels/groups are i18n keys (admin.nav.* / admin.group.*) so the shell
+// chrome follows the LanguageSwitcher; the tab panels themselves are still
+// English-only (phase 1 i18n covered the ceremony pages).
 const NAV: NavEntry[] = [
-  { section: 'users', label: 'Users', group: 'Identity' },
-  { section: 'roles', label: 'Roles', group: 'Identity' },
-  { section: 'policies', label: 'Policies', group: 'Identity' },
-  { section: 'security', label: 'Security', group: 'Identity' },
-  { section: 'tenants', label: 'Domains', group: 'Tenants' },
-  { section: 'providers', label: 'Social providers', group: 'OAuth' },
-  { section: 'clients', label: 'OAuth2 clients', group: 'OAuth' },
-  { section: 'keys', label: 'Signing keys', group: 'Setup' },
-  { section: 'metrics', label: 'Metrics', group: 'Setup' },
-  { section: 'account', label: 'My account', group: 'Account' },
+  { section: 'users', labelKey: 'admin.nav.users', groupKey: 'admin.group.identity' },
+  { section: 'roles', labelKey: 'admin.nav.roles', groupKey: 'admin.group.identity' },
+  { section: 'policies', labelKey: 'admin.nav.policies', groupKey: 'admin.group.identity' },
+  { section: 'security', labelKey: 'admin.nav.security', groupKey: 'admin.group.identity' },
+  { section: 'tenants', labelKey: 'admin.nav.domains', groupKey: 'admin.group.tenants' },
+  { section: 'providers', labelKey: 'admin.nav.providers', groupKey: 'admin.group.oauth' },
+  { section: 'clients', labelKey: 'admin.nav.clients', groupKey: 'admin.group.oauth' },
+  { section: 'keys', labelKey: 'admin.nav.keys', groupKey: 'admin.group.setup' },
+  { section: 'metrics', labelKey: 'admin.nav.metrics', groupKey: 'admin.group.setup' },
+  { section: 'account', labelKey: 'admin.nav.account', groupKey: 'admin.group.account' },
 ]
 
-const GROUPS = ['Account', 'Identity', 'Tenants', 'OAuth', 'Setup']
+const GROUPS = [
+  'admin.group.account',
+  'admin.group.identity',
+  'admin.group.tenants',
+  'admin.group.oauth',
+  'admin.group.setup',
+]
 
 // The nav group that holds a section — the accordion keeps the group of the
 // active section open so the current panel is always visible.
 const groupFor = (section: Section): string | undefined =>
-  NAV.find((n) => n.section === section)?.group
+  NAV.find((n) => n.section === section)?.groupKey
 
 interface RouteState {
   section: Section
@@ -176,6 +187,7 @@ function Sidebar({
    *  everyone else only the self-service `account` panel. */
   items: NavEntry[]
 }) {
+  const { t } = useTranslation()
   return (
     <Accordion
       variant="separator"
@@ -184,13 +196,13 @@ function Sidebar({
       onChange={onToggleGroup}
     >
       {GROUPS.map((group) => {
-        const groupItems = items.filter((n) => n.group === group)
+        const groupItems = items.filter((n) => n.groupKey === group)
         if (groupItems.length === 0) return null
         return (
           <Accordion.Item key={group} value={group}>
             <Accordion.Control>
               <Text size="xs" fw={700} c="dimmed" tt="uppercase" lh="1.5">
-                {group}
+                {t(group)}
               </Text>
             </Accordion.Control>
             <Accordion.Panel>
@@ -202,7 +214,7 @@ function Sidebar({
                     variant={section === item.section ? 'filled' : 'subtle'}
                     onClick={() => onNavigate(item.section)}
                   >
-                    {item.label}
+                    {t(item.labelKey)}
                   </Button>
                 ))}
               </Stack>
@@ -215,6 +227,7 @@ function Sidebar({
 }
 
 function UserMenu({ me }: { me: SessionMe | null }) {
+  const { t } = useTranslation()
   const signOut = () => {
     clearSession()
     window.location.assign('/login')
@@ -226,13 +239,13 @@ function UserMenu({ me }: { me: SessionMe | null }) {
           variant="subtle"
           size="compact"
           leftSection={<Avatar size={28} name={me?.username} />}
-          aria-label="Account menu"
+          aria-label={t('admin.accountMenu')}
         >
-          {me ? me.username : 'Loading…'}
+          {me ? me.username : t('common.loading')}
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
-        <Text fw={600}>{me ? me.username : 'Signed out'}</Text>
+        <Text fw={600}>{me ? me.username : t('admin.signedOut')}</Text>
         {me?.roles?.length ? (
           <Group gap="xs" mt="xs" wrap="wrap">
             {me.roles.map((role) => (
@@ -244,12 +257,12 @@ function UserMenu({ me }: { me: SessionMe | null }) {
         ) : null}
         {me?.mfa?.length ? (
           <Text size="xs" c="dimmed" mt="xs">
-            MFA: {me.mfa.join(', ')}
+            {t('admin.mfa')}: {me.mfa.join(', ')}
           </Text>
         ) : null}
         <Menu.Divider />
         <Menu.Item color="red" onClick={signOut}>
-          Sign out
+          {t('admin.signOut')}
         </Menu.Item>
       </Menu.Dropdown>
     </Menu>
@@ -263,6 +276,7 @@ function UserMenu({ me }: { me: SessionMe | null }) {
 // sidebar overlapping it. A static, bundle-shipped layout reproduces the same
 // frame (and the mobile overlay) without any runtime-injected style.
 function Console() {
+  const { t } = useTranslation()
   const [route, setRoute] = useState<RouteState>(routeFromHash)
   const [opened, setOpened] = useState(false)
   const [signal, setSignal] = useState<AuthSignal | null>(null)
@@ -304,8 +318,8 @@ function Console() {
     ? {
         color: linkMarker.color,
         text: linkMarker.linked
-          ? `Social provider “${linkLabel ?? linkMarker.id}” linked to your account.`
-          : `Linking “${linkLabel ?? linkMarker.id}” did not complete — it may already be linked to another account.`,
+          ? t('admin.socialLinked', { name: linkLabel ?? linkMarker.id })
+          : t('admin.socialLinkFailed', { name: linkLabel ?? linkMarker.id }),
       }
     : null
   const { me } = useWhoami()
@@ -371,14 +385,14 @@ function Console() {
     window.location.hash = hashFor('users', username)
     setRoute({ section: 'users', user: username })
     // A user detail lives under Users (Identity); open its group so the path shows.
-    if (username) setOpenGroup('Identity')
+    if (username) setOpenGroup('admin.group.identity')
   }
 
   const active = NAV.find((n) => n.section === route.section)
   const subtitle = route.section === 'users' && route.user
-    ? `Identity / Users / ${route.user}`
+    ? `${t('admin.group.identity')} / ${t('admin.nav.users')} / ${route.user}`
     : active
-      ? `${active.group} / ${active.label}`
+      ? `${t(active.groupKey)} / ${t(active.labelKey)}`
       : ''
 
   return (
@@ -391,7 +405,7 @@ function Console() {
               size="compact"
               color="gray"
               onClick={() => setOpened((o) => !o)}
-              aria-label="Toggle navigation"
+              aria-label={t('admin.toggleNavigation')}
             >
               ☰
             </Button>
@@ -399,10 +413,11 @@ function Console() {
           <Avatar src="/favicon.svg" size={30} radius="md" />
           <BrandName />
           <Badge variant="subtle" color="gray">
-            console
+            {t('admin.badge')}
           </Badge>
         </Group>
         <Group gap="xs">
+          <LanguageSwitcher />
           <ColorSchemeToggle />
           <UserMenu me={me} />
         </Group>
@@ -411,7 +426,7 @@ function Console() {
       <div className="shell-body">
         <aside
           className={mobile && opened ? 'shell-nav shell-nav--open' : 'shell-nav'}
-          aria-label="Navigation"
+          aria-label={t('admin.navigation')}
         >
           <Sidebar
             section={route.section}
@@ -434,7 +449,7 @@ function Console() {
           <Stack gap="md">
             <div>
               <Title order={2} mb="xs">
-                Admin console
+                {t('admin.title')}
               </Title>
               <Text c="dimmed" size="sm">
                 {subtitle}
@@ -443,7 +458,7 @@ function Console() {
             {linkNotice && (
               <Alert
                 color={linkNotice.color}
-                title="Social provider"
+                title={t('admin.socialProvider')}
                 withCloseButton
                 onClose={() => setLinkMarker(null)}
               >
@@ -468,12 +483,13 @@ function Console() {
 // the navigation; the visible text covers the brief window before it fires so a
 // no-session load never looks like a dead page.
 function RedirectToLogin() {
+  const { t } = useTranslation()
   useEffect(() => {
     window.location.href = '/login?redirect_uri=%2Fadmin'
   }, [])
   return (
     <Container size="xs" py="xl">
-      <Text c="dimmed">Redirecting to sign-in…</Text>
+      <Text c="dimmed">{t('admin.redirecting')}</Text>
     </Container>
   )
 }
@@ -486,6 +502,7 @@ function RedirectToLogin() {
 // let it decide (the probe is the same single `auth/session` read the console
 // makes on every load; the per-IP limiter sees no extra traffic).
 function App() {
+  const { t } = useTranslation()
   const [stage, setStage] = useState<'authed' | 'anon' | 'checking'>(() =>
     hasSession() ? 'authed' : 'checking',
   )
@@ -517,7 +534,7 @@ function App() {
         <AuthenticatedConsole />
       ) : stage === 'checking' ? (
         <Container size="xs" py="xl">
-          <Text c="dimmed">Checking your session…</Text>
+          <Text c="dimmed">{t('admin.checkingSession')}</Text>
         </Container>
       ) : (
         <RedirectToLogin />

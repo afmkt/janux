@@ -26,6 +26,9 @@ async function signIn(page: Page): Promise<void> {
    // "Signed in." screen — so a completed login lands on the console itself.
    await expect(page).toHaveURL(/\/admin/)
    await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
+   // The console header carries the shared language selector (like the
+   // ceremony pages) — visible whenever ≥2 locale files ship.
+   await expect(page.getByLabel('Language')).toBeVisible()
 }
 
 test.describe('admin SPA', () => {
