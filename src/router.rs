@@ -627,43 +627,49 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 // outbound SCIM provisioning (provision.rs) — the source half:
                 // targets janux pushes user lifecycle TO
                 .push(
-                    Router::with_path("provisioning/target/list")
+                    Router::with_path("scim/outbound/target/list")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .get(crate::provision::list_targets),
                 )
                 .push(
-                    Router::with_path("provisioning/target/create")
+                    Router::with_path("scim/outbound/target/create")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::provision::create_target),
                 )
                 .push(
-                    Router::with_path("provisioning/target/delete")
+                    Router::with_path("scim/outbound/target/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::provision::delete_target),
                 )
                 .push(
-                    Router::with_path("provisioning/target/set_enabled")
+                    Router::with_path("scim/outbound/target/set_enabled")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::provision::set_target_enabled),
                 )
                 .push(
-                    Router::with_path("provisioning/target/test")
+                    Router::with_path("scim/outbound/target/update_secret")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::update_target_secret),
+                )
+                .push(
+                    Router::with_path("scim/outbound/target/test")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::provision::test_target),
                 )
                 .push(
-                    Router::with_path("provisioning/status")
+                    Router::with_path("scim/outbound/status")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .get(crate::provision::provisioning_status),
                 )
                 .push(
-                    Router::with_path("provisioning/sync")
+                    Router::with_path("scim/outbound/sync")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
                         .post(crate::provision::sync_provisioning),

@@ -97,7 +97,7 @@ pub struct ScimTarget {
     pub enabled: bool,
 
     /// Circuit breaker: set after [`MAX_CONSECUTIVE_FAILURES`] consecutive
-    /// event failures; cleared by an admin enable-toggle or `provisioning/sync`.
+    /// event failures; cleared by an admin enable-toggle or `scim/outbound/sync`.
     pub paused: bool,
 
     pub consecutive_failures: i32,
@@ -239,7 +239,7 @@ const MAX_CONSECUTIVE_FAILURES: i32 = 8;
 /// Events applied per target per worker pass (politeness + pass-length bound).
 const EVENTS_PER_PASS: usize = 200;
 
-/// Worker tick. Manual `provisioning/sync` wakes the loop immediately via
+/// Worker tick. Manual `scim/outbound/sync` wakes the loop immediately via
 /// [`PROVISION_NOTIFY`], so this is the latency floor for un-woken targets.
 const WORKER_INTERVAL_SECS: u64 = 30;
 
@@ -990,7 +990,7 @@ fn coalesce(
 // ── The drain worker ─────────────────────────────────────────────────────────
 
 /// Interval wrapper around [`provision_pass`] — the backchannel pattern.
-/// `provisioning/sync` wakes the loop immediately via [`PROVISION_NOTIFY`].
+/// `scim/outbound/sync` wakes the loop immediately via [`PROVISION_NOTIFY`].
 pub async fn run_scim_provision_worker(state: crate::server::ServerState) {
     let mut ticker =
         tokio::time::interval(std::time::Duration::from_secs(WORKER_INTERVAL_SECS));
@@ -1172,6 +1172,14 @@ pub struct CreateScimTarget {
 #[derive(Deserialize, ToSchema)]
 pub struct TargetId {
     pub id: Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateTargetSecret {
+    pub id: Uuid,
+    /// The NEW bearer token for the target. Encrypted at rest, write-only on
+    /// the wire (G-147) — like creation, the value is never echoed back.
+    pub auth_secret: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1504,6 +1512,68 @@ pub async fn delete_target(req: &mut Request, depot: &mut Depot, res: &mut Respo
 }
 
 #[endpoint(
+    summary = "Rotate a SCIM provisioning target's bearer token",
+    description = "Replaces the stored secret (encrypted at rest, never \
+        returned). Rotation is an explicit operator fix: it clears the \
+        circuit breaker and last error so the next pass retries with the new \
+        credentials. Backoff timers on queued events are NOT cleared — \
+        `scim/outbound/sync` does that.",
+    request_body = UpdateTargetSecret,
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<()>),
+        (status_code = 400, description = "Validation failure", body = ApiProblem),
+        (status_code = 404, description = "Target not found", body = ApiProblem),
+    )
+)]
+pub async fn update_target_secret(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot.get_typed_mut::<ServerState>().unwrap();
+    let domain = crate::utils::get_domain(req, state).unwrap_or("").to_string();
+    let body = match crate::utils::extract::<UpdateTargetSecret>(req, None).await {
+        Some(b) => b,
+        None => {
+            fail_bad_request(res, "Failed to parse request body");
+            return;
+        }
+    };
+    if body.auth_secret.trim().is_empty() {
+        fail_bad_request(res, "auth_secret is required");
+        return;
+    }
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) else {
+        fail_bad_request(res, "tenant not found");
+        return;
+    };
+    let target = match tenant_target(&mut tenant, body.id).await {
+        Ok(t) => t,
+        Err(_) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(ApiProblem::not_found("target not found")));
+            return;
+        }
+    };
+    let encrypted = match encrypt_secret(body.auth_secret.trim()) {
+        Ok(s) => s,
+        Err(e) => {
+            fail_bad_request(res, &format!("secret encryption failed: {e}"));
+            return;
+        }
+    };
+    // The new credential IS the fix: clear the breaker so the next pass
+    // retries instead of staying paused on a secret that no longer exists.
+    let _ = ScimTarget::update_by_id(body.id)
+        .auth_secret(encrypted)
+        .paused(false)
+        .consecutive_failures(0)
+        .last_error(None::<String>)
+        .exec(&mut tenant.database)
+        .await;
+    // The secret itself is never an audit detail — identity + action only.
+    crate::audit::record_target_detail(res, "scim_target", &target.name, "rotate-secret");
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(())));
+}
+
+#[endpoint(
     summary = "Test a SCIM provisioning target's connectivity",
     description = "GETs the target's ServiceProviderConfig with the stored \
         bearer token — the RFC 7644 §2 discovery probe. The secret is never \
@@ -1723,11 +1793,23 @@ mod tests {
     /// not a funnel table, so direct creation here is fine). The secret is
     /// stored encrypted, exactly as the admin handlers will store it.
     async fn seed_target_at(tenant: &mut Tenant, name: &str, base_url: &str, enabled: bool) -> Uuid {
+        seed_target_with_secret(tenant, name, base_url, enabled, "secret").await
+    }
+
+    /// Like `seed_target_at`, with an explicit plaintext secret — the
+    /// rotation test seeds an "old" secret and swaps it like the handler does.
+    async fn seed_target_with_secret(
+        tenant: &mut Tenant,
+        name: &str,
+        base_url: &str,
+        enabled: bool,
+        secret: &str,
+    ) -> Uuid {
         let target = toasty::create!(ScimTarget {
             tenant_id: tenant.name.clone(),
             name: name.to_string(),
             base_url: base_url.to_string(),
-            auth_secret: crate::crypto::encrypt_secret("secret").expect("encrypt"),
+            auth_secret: crate::crypto::encrypt_secret(secret).expect("encrypt"),
             enabled,
             paused: false,
             consecutive_failures: 0,
@@ -2150,6 +2232,9 @@ mod tests {
         patch_fail: Vec<String>,
         /// Resources a `GET /Users?filter=…` replies with.
         filter_resources: Vec<JsonValue>,
+        /// The Authorization header of the most recent request — rotation
+        /// tests assert the worker presents the CURRENT secret.
+        last_auth: Option<String>,
     }
 
     static MOCK_SCIM: LazyLock<std::sync::Mutex<MockScim>> =
@@ -2163,6 +2248,7 @@ mod tests {
             post_status,
             patch_fail: Vec::new(),
             filter_resources: Vec::new(),
+            last_auth: None,
         };
     }
 
@@ -2174,12 +2260,25 @@ mod tests {
         MOCK_SCIM.lock().expect("mock lock").users.clone()
     }
 
+    fn mock_last_auth() -> Option<String> {
+        MOCK_SCIM.lock().expect("mock lock").last_auth.clone()
+    }
+
+    /// Record the Authorization header of one request (called at the top of
+    /// every mock handler).
+    fn mock_capture_auth(req: &Request) {
+        if let Some(v) = req.headers().get("authorization").and_then(|v| v.to_str().ok()) {
+            MOCK_SCIM.lock().expect("mock lock").last_auth = Some(v.to_string());
+        }
+    }
+
     fn mock_mut(f: impl FnOnce(&mut MockScim)) {
         f(&mut MOCK_SCIM.lock().expect("mock lock"));
     }
 
     #[handler]
     async fn mock_scim_list(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
         let query = req.uri().query().unwrap_or("").to_string();
         let resources = {
             let mut m = MOCK_SCIM.lock().expect("mock lock");
@@ -2197,6 +2296,7 @@ mod tests {
 
     #[handler]
     async fn mock_scim_create(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
         // salvo's parse_json only accepts `application/json`; real SCIM
         // clients send `application/scim+json` — same workaround as the
         // inbound `extract_scim` (which also proves the worker's content
@@ -2230,6 +2330,7 @@ mod tests {
 
     #[handler]
     async fn mock_scim_patch(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
         let id = req.param::<String>("id").unwrap_or_default();
         let body: JsonValue = req
             .payload()
@@ -2249,18 +2350,17 @@ mod tests {
             .users
             .iter_mut()
             .find(|u| u.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
+            && let Some(ops) = body.get("Operations").and_then(|o| o.as_array())
         {
-            if let Some(ops) = body.get("Operations").and_then(|o| o.as_array()) {
-                for op in ops {
-                    match op.get("path").and_then(|p| p.as_str()).unwrap_or("") {
-                        "active" => {
-                            user["active"] = op.get("value").cloned().unwrap_or(json!(false))
-                        }
-                        "emails" => {
-                            user["emails"] = op.get("value").cloned().unwrap_or(json!([]))
-                        }
-                        _ => {}
+            for op in ops {
+                match op.get("path").and_then(|p| p.as_str()).unwrap_or("") {
+                    "active" => {
+                        user["active"] = op.get("value").cloned().unwrap_or(json!(false))
                     }
+                    "emails" => {
+                        user["emails"] = op.get("value").cloned().unwrap_or(json!([]))
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2271,6 +2371,7 @@ mod tests {
 
     #[handler]
     async fn mock_scim_delete(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
         let id = req.param::<String>("id").unwrap_or_default();
         let mut m = MOCK_SCIM.lock().expect("mock lock");
         m.calls.push(format!("DELETE /Users/{id}"));
@@ -2305,7 +2406,7 @@ mod tests {
             return;
         };
         let pending: Vec<ScimOutboxEvent> = ScimOutboxEvent::filter(
-            ScimOutboxEvent::fields().target_id().eq(&target_id),
+            ScimOutboxEvent::fields().target_id().eq(target_id),
         )
         .exec(&mut t.database)
         .await
@@ -2647,5 +2748,64 @@ mod tests {
         assert_eq!(evs.len(), 1, "the fan-out writes to the migrated tables");
         assert_eq!(evs[0].op, "create");
         assert_eq!(evs[0].user_id, user.id);
+    }
+
+    /// Token rotation, end to end at the worker level: the first pass fails
+    /// with the OLD secret (breaker counts), the rotation swaps the stored
+    /// secret and clears the breaker (exactly what `update_target_secret`
+    /// does), and the next pass presents the NEW bearer token and resets the
+    /// failure state on success.
+    #[tokio::test]
+    async fn worker_uses_rotated_secret_and_clears_breaker() {
+        let base = spawn_mock_scim(500).await; // every POST fails at first
+        let (storage, _tmp) = provision_env().await;
+        let (user_id, target_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid =
+                seed_target_with_secret(&mut t, "t", &base, true, "old-secret").await;
+            let u = t.funnel_insert_user(Some("ext"), true).await.expect("insert");
+            (u.id, tid)
+        };
+
+        // Pass 1: fails under the old secret → attempts + breaker counter.
+        provision_pass(&storage).await;
+        assert_eq!(mock_last_auth().as_deref(), Some("Bearer old-secret"));
+        let row = target_row(&storage, target_id).await.expect("target");
+        assert_eq!(row.consecutive_failures, 1);
+        assert!(row.last_error.is_some());
+
+        // Rotate: new secret + cleared breaker (the handler's exact writes).
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let _ = ScimTarget::update_by_id(target_id)
+                .auth_secret(
+                    crate::crypto::encrypt_secret("new-secret").expect("encrypt"),
+                )
+                .paused(false)
+                .consecutive_failures(0)
+                .last_error(None::<String>)
+                .exec(&mut t.database)
+                .await;
+        }
+        // The failed pass backed the event off; rotation does NOT un-block
+        // backoffs (sync does) — simulate the window elapsing, and the target
+        // coming back healthy.
+        unblock_events(&storage, "test-tenant", target_id).await;
+        mock_mut(|m| m.post_status = 201);
+
+        // Pass 2: the NEW bearer token goes out, the event applies, and the
+        // failure state resets.
+        provision_pass(&storage).await;
+        assert_eq!(mock_last_auth().as_deref(), Some("Bearer new-secret"));
+        let row = target_row(&storage, target_id).await.expect("target");
+        assert_eq!(row.consecutive_failures, 0, "success resets the breaker");
+        assert!(row.last_sync_at.is_some());
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            assert!(events(&mut t).await.is_empty(), "event applied");
+        }
+        assert!(binding_get(&storage, "test-tenant", target_id, user_id)
+            .await
+            .is_some());
     }
 }

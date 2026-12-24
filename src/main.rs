@@ -436,7 +436,7 @@ async fn main() {
 
     // Outbound SCIM provisioning worker — drains the outbox the user/email
     // funnel writes (provision.rs). Same shape as the back-channel worker:
-    // interval sweep plus an immediate wakeup for `provisioning/sync`.
+    // interval sweep plus an immediate wakeup for `scim/outbound/sync`.
     tokio::spawn(crate::provision::run_scim_provision_worker(state.clone()));
 
     // Hourly garbage collection of expired revocation records: keeps the

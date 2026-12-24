@@ -18,6 +18,7 @@ import {
   openapiProvisionSetTargetEnabled,
   openapiProvisionSyncProvisioning,
   openapiProvisionTestTarget,
+  openapiProvisionUpdateTargetSecret,
   type OpenapiProvisionScimTargetStatus,
 } from '../../api'
 import { envelope } from '../api'
@@ -90,6 +91,35 @@ function ProvisioningTab() {
       openapiProvisionSyncProvisioning({ body: { id } }),
     )
     if (ok) flash('Worker woken — retries are due now')
+    void load()
+  }
+
+  // Token rotation: the row's action cell swaps to a secret input while
+  // `rotatingId` matches. The server re-encrypts the new token, clears the
+  // circuit breaker, and never echoes the value back.
+  const [rotatingId, setRotatingId] = useState<string | null>(null)
+  const [rotatingSecret, setRotatingSecret] = useState('')
+
+  const startRotate = (id: string) => {
+    setRotatingId(id)
+    setRotatingSecret('')
+  }
+
+  const cancelRotate = () => {
+    setRotatingId(null)
+    setRotatingSecret('')
+  }
+
+  const rotate = async (id: string) => {
+    if (rotatingSecret.trim() === '') return
+    const { ok } = await run(() =>
+      openapiProvisionUpdateTargetSecret({
+        body: { id, auth_secret: rotatingSecret.trim() },
+      }),
+    )
+    if (!ok) return
+    cancelRotate()
+    flash('Token rotated — circuit breaker cleared')
     void load()
   }
 
@@ -215,33 +245,70 @@ function ProvisioningTab() {
                 </Text>
               </Table.Td>
               <Table.Td>
-                <Group gap="xs">
-                  <Button
-                    size="xs"
-                    variant="default"
-                    disabled={busy}
-                    onClick={() => void test(t.id)}
-                  >
-                    Test
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    disabled={busy}
-                    onClick={() => void sync(t.id)}
-                  >
-                    Sync
-                  </Button>
-                  <Button
-                    size="xs"
-                    color="red"
-                    variant="default"
-                    disabled={busy}
-                    onClick={() => void remove(t.id, t.name)}
-                  >
-                    Delete
-                  </Button>
-                </Group>
+                {rotatingId === t.id ? (
+                  <Group gap="xs" wrap="wrap">
+                    <PasswordInput
+                      placeholder="New bearer token"
+                      aria-label={`New bearer token for ${t.name}`}
+                      value={rotatingSecret}
+                      onChange={(e) => setRotatingSecret(e.currentTarget.value)}
+                      style={{ width: 220 }}
+                      disabled={busy}
+                    />
+                    <Button
+                      size="xs"
+                      loading={busy}
+                      disabled={busy || rotatingSecret.trim() === ''}
+                      onClick={() => void rotate(t.id)}
+                    >
+                      Save
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      disabled={busy}
+                      onClick={cancelRotate}
+                    >
+                      Cancel
+                    </Button>
+                  </Group>
+                ) : (
+                  <Group gap="xs">
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => void test(t.id)}
+                    >
+                      Test
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => void sync(t.id)}
+                    >
+                      Sync
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => startRotate(t.id)}
+                    >
+                      Rotate
+                    </Button>
+                    <Button
+                      size="xs"
+                      color="red"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => void remove(t.id, t.name)}
+                    >
+                      Delete
+                    </Button>
+                  </Group>
+                )}
               </Table.Td>
             </Table.Tr>
           ))}

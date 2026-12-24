@@ -1441,6 +1441,23 @@
         ],
         "type": "object"
       },
+      "openapi.provision.UpdateTargetSecret": {
+        "properties": {
+          "auth_secret": {
+            "description": "The NEW bearer token for the target. Encrypted at rest, write-only on\nthe wire (G-147) — like creation, the value is never echoed back.",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "auth_secret"
+        ],
+        "type": "object"
+      },
       "openapi.role.AddRole": {
         "properties": {
           "level": {
@@ -4940,258 +4957,6 @@
         "summary": "Render a janux.toml providers snippet for a provider form (no DB write)"
       }
     },
-    "/api/v1/admin/provisioning/status": {
-      "get": {
-        "description": "Queue depth (pending events), backing-off events (attempts > 0), binding count, and breaker state — everything the console's status column needs.",
-        "operationId": "openapi.provision.provisioning_status",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetStatus>>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Bad request"
-          }
-        },
-        "summary": "Provisioning status per target"
-      }
-    },
-    "/api/v1/admin/provisioning/sync": {
-      "post": {
-        "description": "Notify-triggered drain instead of waiting for the interval tick. With an id: clears that target's breaker and un-blocks its backoffs first (immediate retry of everything queued).",
-        "operationId": "openapi.provision.sync_provisioning",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.provision.SyncProvisioning"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Bad request"
-          }
-        },
-        "summary": "Wake the provisioning worker (optionally per target)"
-      }
-    },
-    "/api/v1/admin/provisioning/target/create": {
-      "post": {
-        "description": "Creates the target (enabled defaults to false: create → test → enable is the deliberate order). Enabling at create time triggers the tenant-wide backfill — one CREATE event per user without a binding.",
-        "operationId": "openapi.provision.create_target",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.provision.CreateScimTarget"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.provision.ScimTargetEntry>"
-                }
-              }
-            },
-            "description": "Success — target created"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Validation failure"
-          }
-        },
-        "summary": "Create a SCIM provisioning target"
-      }
-    },
-    "/api/v1/admin/provisioning/target/delete": {
-      "post": {
-        "description": "Removes the target with its bindings and outbox events. Users already provisioned on the target side are NOT deleted there — removal stops future sync, it does not reconcile the remote directory.",
-        "operationId": "openapi.provision.delete_target",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.provision.TargetId"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Target not found"
-          }
-        },
-        "summary": "Delete a SCIM provisioning target"
-      }
-    },
-    "/api/v1/admin/provisioning/target/list": {
-      "get": {
-        "operationId": "openapi.provision.list_targets",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetEntry>>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Bad request"
-          }
-        },
-        "summary": "List SCIM provisioning targets"
-      }
-    },
-    "/api/v1/admin/provisioning/target/set_enabled": {
-      "post": {
-        "description": "Disabling stops fan-out and drains the worker's attention. Enabling clears the circuit breaker, backfills every user without a binding, and wakes the worker immediately.",
-        "operationId": "openapi.provision.set_target_enabled",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.provision.SetTargetEnabled"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Validation failure"
-          }
-        },
-        "summary": "Enable or disable a SCIM provisioning target"
-      }
-    },
-    "/api/v1/admin/provisioning/target/test": {
-      "post": {
-        "description": "GETs the target's ServiceProviderConfig with the stored bearer token — the RFC 7644 §2 discovery probe. The secret is never returned or logged.",
-        "operationId": "openapi.provision.test_target",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/openapi.provision.TargetId"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
-                }
-              }
-            },
-            "description": "Success — reachable"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
-                }
-              }
-            },
-            "description": "Unreachable or rejected"
-          }
-        },
-        "summary": "Test a SCIM provisioning target's connectivity"
-      }
-    },
     "/api/v1/admin/role/create": {
       "post": {
         "operationId": "openapi.role.add_role",
@@ -5346,6 +5111,307 @@
           }
         },
         "summary": "List all roles in a tenant"
+      }
+    },
+    "/api/v1/admin/scim/outbound/status": {
+      "get": {
+        "description": "Queue depth (pending events), backing-off events (attempts > 0), binding count, and breaker state — everything the console's status column needs.",
+        "operationId": "openapi.provision.provisioning_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetStatus>>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Provisioning status per target"
+      }
+    },
+    "/api/v1/admin/scim/outbound/sync": {
+      "post": {
+        "description": "Notify-triggered drain instead of waiting for the interval tick. With an id: clears that target's breaker and un-blocks its backoffs first (immediate retry of everything queued).",
+        "operationId": "openapi.provision.sync_provisioning",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.SyncProvisioning"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Wake the provisioning worker (optionally per target)"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/create": {
+      "post": {
+        "description": "Creates the target (enabled defaults to false: create → test → enable is the deliberate order). Enabling at create time triggers the tenant-wide backfill — one CREATE event per user without a binding.",
+        "operationId": "openapi.provision.create_target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.CreateScimTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.provision.ScimTargetEntry>"
+                }
+              }
+            },
+            "description": "Success — target created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Validation failure"
+          }
+        },
+        "summary": "Create a SCIM provisioning target"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/delete": {
+      "post": {
+        "description": "Removes the target with its bindings and outbox events. Users already provisioned on the target side are NOT deleted there — removal stops future sync, it does not reconcile the remote directory.",
+        "operationId": "openapi.provision.delete_target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.TargetId"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Target not found"
+          }
+        },
+        "summary": "Delete a SCIM provisioning target"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/list": {
+      "get": {
+        "operationId": "openapi.provision.list_targets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetEntry>>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "List SCIM provisioning targets"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/set_enabled": {
+      "post": {
+        "description": "Disabling stops fan-out and drains the worker's attention. Enabling clears the circuit breaker, backfills every user without a binding, and wakes the worker immediately.",
+        "operationId": "openapi.provision.set_target_enabled",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.SetTargetEnabled"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Validation failure"
+          }
+        },
+        "summary": "Enable or disable a SCIM provisioning target"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/test": {
+      "post": {
+        "description": "GETs the target's ServiceProviderConfig with the stored bearer token — the RFC 7644 §2 discovery probe. The secret is never returned or logged.",
+        "operationId": "openapi.provision.test_target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.TargetId"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success — reachable"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unreachable or rejected"
+          }
+        },
+        "summary": "Test a SCIM provisioning target's connectivity"
+      }
+    },
+    "/api/v1/admin/scim/outbound/target/update_secret": {
+      "post": {
+        "description": "Replaces the stored secret (encrypted at rest, never returned). Rotation is an explicit operator fix: it clears the circuit breaker and last error so the next pass retries with the new credentials. Backoff timers on queued events are NOT cleared — `scim/outbound/sync` does that.",
+        "operationId": "openapi.provision.update_target_secret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.provision.UpdateTargetSecret"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Validation failure"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Target not found"
+          }
+        },
+        "summary": "Rotate a SCIM provisioning target's bearer token"
       }
     },
     "/api/v1/admin/social/list": {
