@@ -162,7 +162,7 @@ pub fn render_admin_error(res: &mut Response, err: anyhow::Error) {
 ///
 /// `toml::to_string` emits expanded `[[key]]`-style tables; this reparses
 /// into a [`toml::Table`] and re-emits each row as one inline table, matching
-/// the compact style of `examples/oauth2-provider-client/janux.example.toml`. Fields carrying
+/// the compact style of the example template `janux.example.toml`. Fields carrying
 /// `skip_serializing_if` at their defaults are omitted. Keys sort
 /// alphabetically (`toml::Table` is a `BTreeMap`); values travel through
 /// serde, so externally tagged enums (`source = "User"`,

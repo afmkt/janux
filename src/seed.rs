@@ -481,6 +481,28 @@ mod tests {
     use crate::server::JanuxConfig;
     use std::sync::LazyLock;
 
+    /// Recursively collect the committed example templates (`*.example.toml`)
+    /// under `dir`. Discovering them by naming convention — rather than
+    /// pinning a path — keeps the seed fixture test working when the
+    /// examples/ tree is reorganized or the template moves.
+    fn find_example_templates(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                find_example_templates(&path, out);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".example.toml"))
+            {
+                out.push(path);
+            }
+        }
+    }
+
     /// The `[[seed]]` shape in janux.toml is the RBAC bootstrap source of
     /// truth: guard it so a typo surfaces at `cargo test` time instead of as
     /// a lockout on first boot. janux.toml is gitignored (local
@@ -492,8 +514,21 @@ mod tests {
             vec!["janux".into()]
         } else {
             // On a fresh clone / CI the committed example config is the
-            // fixture; the canonical one lives in examples/.
-            vec!["examples/janux.example".into()]
+            // fixture. Find it by the `*.example.toml` convention under
+            // examples/ instead of hardcoding its path, so relocating the
+            // template never breaks this test. Sorted for determinism should
+            // more than one template ever be committed.
+            let mut templates = Vec::new();
+            find_example_templates(std::path::Path::new("examples"), &mut templates);
+            templates.sort();
+            let fixture = templates
+                .into_iter()
+                .next()
+                .expect("no *.example.toml template committed under examples/");
+            let name = fixture.to_str().expect("template path is utf-8");
+            // Strip `.toml` so config-rs resolves it exactly like the `janux`
+            // branch above (File::with_name appends the extension).
+            vec![name.strip_suffix(".toml").unwrap_or(name).to_string()]
         };
         let cfg = JanuxConfig::load_from(None, &files)
             .expect("janux.toml must load through the production config path");

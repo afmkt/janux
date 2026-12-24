@@ -105,7 +105,7 @@ fn policy_default_allow() -> bool {
 
 /// `skip_serializing_if` predicates for [`PolicyDTO`]: a seeded snippet shows
 /// only fields that deviate from the documented defaults, keeping generated
-/// `policies = [...]` rows as compact as `examples/oauth2-provider-client/janux.example.toml`.
+/// `policies = [...]` rows as compact as the example template `janux.example.toml`.
 fn is_false(v: &bool) -> bool {
     !*v
 }

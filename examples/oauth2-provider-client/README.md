@@ -47,7 +47,6 @@ examples/oauth2-provider-client/
   site/index.html      # the protected static file
   config/janux.toml    # A's config + seed (committed; local-only secrets)
   config-b/janux.toml  # B's config + seed (committed; local-only secrets)
-  janux.example.toml   # annotated field reference / starting template
 ```
 
 Request routing on `localhost` (the workhorse site):
