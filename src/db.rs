@@ -955,6 +955,40 @@ async fn migrate_captcha(path: &Path) {
     }
 }
 
+/// Default-roles micro-migration: adds the `tenant_records.default_roles`
+/// column (TEXT — how toasty stores a `Vec<String>`; JSON document) to
+/// databases that predate it. Same shape and tolerance rules as
+/// [`migrate_captcha`]: fresh DBs get the column from `push_schema`,
+/// pre-existing DBs get it added here, re-runs tolerate the duplicate.
+/// Default `'["guest"]'` — the historical hardcoded signup floor — so an
+/// upgraded tenant keeps provisioning new accounts onto `guest` until an
+/// admin retargets the set via the admin API.
+async fn migrate_default_roles(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            "ALTER TABLE tenant_records ADD COLUMN default_roles TEXT NOT NULL DEFAULT '[\"guest\"]'",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("duplicate column")
+            || msg.contains("already exists")
+            || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "default-roles migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// Outbound-SCIM-provisioning micro-migration (provision.rs): creates the
 /// `scim_targets` / `scim_bindings` / `scim_outbox_events` tables on
 /// databases that predate the feature. toasty's `push_schema` emits every
@@ -1140,6 +1174,7 @@ async fn open_shared_db(
         migrate_oidc_state(default_path).await;
         migrate_self_service_clients(default_path).await;
         migrate_captcha(default_path).await;
+        migrate_default_roles(default_path).await;
         drop_config_store(default_path).await;
     }
     match database_url {
@@ -4025,6 +4060,51 @@ mod tests {
             "the JSON-array text must read back as the Vec<String> column"
         );
         assert!(meta.dynamic, "dynamic provenance must survive the lift");
+    }
+
+    /// `migrate_default_roles` adds the `tenant_records.default_roles` column
+    /// to a pre-existing database with the `'["guest"]'` floor as its default,
+    /// so an upgraded tenant keeps provisioning signups onto `guest` until an
+    /// admin retargets the set via the admin API. Simulates the pre-migration
+    /// database by dropping the column (a fresh schema always carries it),
+    /// runs the migration, and reads the state back through the model.
+    #[tokio::test]
+    async fn migrate_default_roles_adds_the_guest_floor_column() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        {
+            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("mig").await.expect("tenant");
+            let mut tenant = storage.tenant_by_id("mig").expect("tenant");
+            assert_eq!(
+                tenant.default_roles().await,
+                vec!["guest".to_string()],
+                "a fresh tenant starts on the guest floor"
+            );
+        } // storage dropped — the migration opens its own connection.
+
+        // Simulate the pre-migration database: the column this feature adds
+        // does not exist yet.
+        {
+            let db = turso::Builder::new_local(&tmp.path().join("janux.db").display().to_string())
+                .build()
+                .await
+                .expect("turso open");
+            let conn = db.connect().expect("connect");
+            conn.execute("ALTER TABLE tenant_records DROP COLUMN default_roles", ())
+                .await
+                .expect("drop column");
+        } // connection dropped.
+
+        crate::db::migrate_default_roles(&tmp.path().join("janux.db")).await;
+
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
+        let mut tenant = storage.tenant_by_id("mig").expect("tenant");
+        assert_eq!(
+            tenant.default_roles().await,
+            vec!["guest".to_string()],
+            "the migration must land existing tenants on the guest floor"
+        );
     }
 
     /// M8: `new_tenant`'s duplicate check must consult the TENANT map. A

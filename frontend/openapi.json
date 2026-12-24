@@ -1968,6 +1968,21 @@
         ],
         "type": "object"
       },
+      "openapi.user.DefaultRolesConfig": {
+        "properties": {
+          "default_roles": {
+            "description": "Role names granted to every newly provisioned account. An empty list\nprovisions role-less accounts. Names must exist on the tenant and each\nmust be strictly below the caller's role level (R1 gate) — the same\nrules as `user/add_role`. Duplicates are collapsed on save.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "default_roles"
+        ],
+        "type": "object"
+      },
       "openapi.user.DeleteUser": {
         "properties": {
           "identifier": {
@@ -5950,6 +5965,80 @@
           }
         },
         "summary": "Add user to tenant"
+      }
+    },
+    "/api/v1/admin/user/default_roles": {
+      "get": {
+        "operationId": "openapi.user.default_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<String>>"
+                }
+              }
+            },
+            "description": "Current default-role set"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Read the tenant default-role set for new users"
+      },
+      "post": {
+        "operationId": "openapi.user.set_default_roles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.user.DefaultRolesConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Default-role set updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Level gate refused a role"
+          }
+        },
+        "summary": "Update the tenant default-role set for new users"
       }
     },
     "/api/v1/admin/user/delete": {

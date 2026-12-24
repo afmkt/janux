@@ -156,6 +156,7 @@ const POLICY_ROWS: [string, string][] = [
            ['/api/v1/admin/user/delete', 'admin'],
             ['/api/v1/admin/user/add_role', 'admin'],
              ['/api/v1/admin/user/remove_role', 'admin'],
+             ['/api/v1/admin/user/default_roles', 'admin'],
               ['/api/v1/admin/email/remove', 'admin'],
               ['/api/v1/admin/email/attach', 'admin'],
               ['/api/v1/admin/mobile/remove', 'admin'],

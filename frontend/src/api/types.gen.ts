@@ -990,6 +990,16 @@ export type OpenapiUserAddUser = {
     external_id: string;
 };
 
+export type OpenapiUserDefaultRolesConfig = {
+    /**
+     * Role names granted to every newly provisioned account. An empty list
+     * provisions role-less accounts. Names must exist on the tenant and each
+     * must be strictly below the caller's role level (R1 gate) — the same
+     * rules as `user/add_role`. Duplicates are collapsed on save.
+     */
+    default_roles: Array<string>;
+};
+
 export type OpenapiUserDeleteUser = {
     /**
      * Target identifier: UUID, email, mobile, or external id.
@@ -3268,6 +3278,60 @@ export type OpenapiUserAddUserResponses = {
 };
 
 export type OpenapiUserAddUserResponse = OpenapiUserAddUserResponses[keyof OpenapiUserAddUserResponses];
+
+export type OpenapiUserDefaultRolesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/user/default_roles';
+};
+
+export type OpenapiUserDefaultRolesErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiUserDefaultRolesError = OpenapiUserDefaultRolesErrors[keyof OpenapiUserDefaultRolesErrors];
+
+export type OpenapiUserDefaultRolesResponses = {
+    /**
+     * Current default-role set
+     */
+    200: OpenapiUtilsApiResponse_allocVecVec_String__;
+};
+
+export type OpenapiUserDefaultRolesResponse = OpenapiUserDefaultRolesResponses[keyof OpenapiUserDefaultRolesResponses];
+
+export type OpenapiUserSetDefaultRolesData = {
+    body: OpenapiUserDefaultRolesConfig;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/user/default_roles';
+};
+
+export type OpenapiUserSetDefaultRolesErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused a role
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiUserSetDefaultRolesError = OpenapiUserSetDefaultRolesErrors[keyof OpenapiUserSetDefaultRolesErrors];
+
+export type OpenapiUserSetDefaultRolesResponses = {
+    /**
+     * Default-role set updated
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiUserSetDefaultRolesResponse = OpenapiUserSetDefaultRolesResponses[keyof OpenapiUserSetDefaultRolesResponses];
 
 export type OpenapiUserDeleteUserData = {
     body: OpenapiUserDeleteUser;

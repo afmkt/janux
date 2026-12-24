@@ -357,6 +357,115 @@ async fn admin_list_roles_returns_builtin_catalog() {
     }
 }
 
+// ─── Default-role set tests ──────────────────────────────────────────────────
+// The `tenant_records.default_roles` knob: the role set every newly
+// provisioned account lands on (signup via any factor, SCIM provisioning),
+// replacing the historical hardcoded `guest` floor.
+
+#[tokio::test]
+async fn admin_default_roles_requires_auth() {
+    let env = TestEnv::new().await;
+    let resp = Client::new()
+        .get(format!(
+            "{}/api/v1/admin/user/default_roles",
+            env.base_url()
+        ))
+        .header("Host", "localhost")
+        .send()
+        .await;
+
+    assert!(resp.is_ok());
+    // Without auth should return 401
+    let status = resp.unwrap().status();
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn admin_default_roles_roundtrip() {
+    let env = TestEnv::new_with_auth().await;
+    let client = Client::new();
+    let auth = format!("Bearer {}", env.admin_token.clone().unwrap());
+    let url = format!("{}/api/v1/admin/user/default_roles", env.base_url());
+
+    // The seeded tenant starts on the historical guest floor.
+    let resp = client
+        .get(&url)
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .expect("default roles get request");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.json::<serde_json::Value>().await.expect("json");
+    assert_eq!(body["ok"], true, "get body: {body}");
+    assert_eq!(body["data"], json!(["guest"]), "get body: {body}");
+
+    // The admin retargets the set for every future new account.
+    let resp = client
+        .post(&url)
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .json(&json!({ "default_roles": ["user"] }))
+        .send()
+        .await
+        .expect("default roles set request");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    let resp = client
+        .get(&url)
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .expect("default roles get request");
+    let body = resp.json::<serde_json::Value>().await.expect("json");
+    assert_eq!(body["data"], json!(["user"]), "get body: {body}");
+}
+
+#[tokio::test]
+async fn admin_default_roles_refuses_unknown_role() {
+    let env = TestEnv::new_with_auth().await;
+    let resp = Client::new()
+        .post(format!(
+            "{}/api/v1/admin/user/default_roles",
+            env.base_url()
+        ))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.admin_token.clone().unwrap()),
+        )
+        .json(&json!({ "default_roles": ["phantom-role"] }))
+        .send()
+        .await
+        .expect("default roles set request");
+    // An unknown role name never lands in the column.
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn admin_default_roles_level_gate() {
+    let env = TestEnv::new_with_auth().await;
+    let resp = Client::new()
+        .post(format!(
+            "{}/api/v1/admin/user/default_roles",
+            env.base_url()
+        ))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.admin_token.clone().unwrap()),
+        )
+        .json(&json!({ "default_roles": ["root"] }))
+        .send()
+        .await
+        .expect("default roles set request");
+    // The session is root@test.local (root+admin, effective level 100):
+    // `root` is not strictly below it, so the R1 gate refuses — an admin
+    // cannot preset a role it could not grant by hand.
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+}
+
 // ─── Policy management tests ────────────────────────────────────────────────
 
 #[tokio::test]

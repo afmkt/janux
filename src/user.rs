@@ -331,11 +331,13 @@ pub fn mask_mobile(mobile: &str) -> String {
 impl Tenant {
     // user CRUD
     /// Provision a NAMELESS self-signup user (G-99 + credential-first D1):
-    /// creates the identity with `name = NULL`, grants the builtin `guest`
-    /// floor by id, and returns the created user so the caller can mint a
-    /// session (`authenticate_jwt_by_id`) and attach credentials to it.
-    /// All-or-nothing: a role-grant failure rolls the user back (delete by id)
-    /// so no half-provisioned identity is left behind.
+    /// creates the identity with `name = NULL`, grants the tenant's
+    /// configured default role set — the `default_roles` column, defaulted
+    /// to the builtin `guest` floor — by id, and returns the created user so
+    /// the caller can mint a session (`authenticate_jwt_by_id`) and attach
+    /// credentials to it.
+    /// All-or-nothing: a role-grant failure rolls the user back (delete by
+    /// id) so no half-provisioned identity is left behind.
     ///
     /// Unlike [`signup_provision`](Self::signup_provision) this takes no login
     /// name — the account is anchored by the credentials attached after
@@ -345,20 +347,25 @@ impl Tenant {
         // below deletes through the funnel too; a pending create+delete pair
         // for an unbound user cancels out in the worker (no HTTP at all).
         let user = self.funnel_insert_user(None, true).await?;
+        // The tenant's default-role set (default: the builtin `guest` floor).
         // Builtins are immutable (`role_delete` refuses them), so `guest`
-        // exists on every bootstrapped tenant; should it somehow be missing,
-        // the signup stands as a roleless identity rather than failing.
-        if self.role("guest").await.is_ok()
-            && let Err(e) = self
-                .user_add_role_by_id(&crate::role::Caller::Bootstrap, user.id, "guest")
-                .await
-        {
-            // All-or-nothing like the factor signup helpers: don't leave a
-            // half-provisioned user behind.
-            self.user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
-                .await
-                .ok();
-            return Err(e);
+        // exists on every bootstrapped tenant; a configured role that is
+        // somehow missing is skipped — the signup stands as a roleless
+        // identity rather than failing — while a genuine grant failure rolls
+        // the user back.
+        for name in self.default_roles().await {
+            if self.role(&name).await.is_ok()
+                && let Err(e) = self
+                    .user_add_role_by_id(&crate::role::Caller::Bootstrap, user.id, &name)
+                    .await
+            {
+                // All-or-nothing like the factor signup helpers: don't leave a
+                // half-provisioned user behind.
+                self.user_delete_by_id(&crate::role::Caller::Bootstrap, user.id)
+                    .await
+                    .ok();
+                return Err(e);
+            }
         }
         Ok(user)
     }
@@ -1320,6 +1327,86 @@ pub async fn user_roles(req: &mut Request, depot: &mut Depot, res: &mut Response
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+// ── Tenant default-role set for new users ────────────────────────────────────
+// The `tenant_records.default_roles` column: the role set every newly
+// provisioned account (self-signup via any factor, SCIM user provisioning)
+// lands on. Replaces the historical hardcoded `guest` floor, so an admin no
+// longer has to edit each fresh account by hand. Admin-gated like the rest of
+// the in-tenant surface; the setter validates names and the R1 level gate.
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DefaultRolesConfig {
+    /// Role names granted to every newly provisioned account. An empty list
+    /// provisions role-less accounts. Names must exist on the tenant and each
+    /// must be strictly below the caller's role level (R1 gate) — the same
+    /// rules as `user/add_role`. Duplicates are collapsed on save.
+    pub default_roles: Vec<String>,
+}
+
+#[endpoint(
+    summary = "Read the tenant default-role set for new users",
+    responses(
+        (status_code = 200, description = "Current default-role set", body = ApiResponse<Vec<String>>),
+        (status_code = 400, description = "Bad request", body = ApiProblem)
+    )
+)]
+pub async fn default_roles(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    let domain = crate::utils::get_domain(req, state).unwrap_or("");
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    let cfg = tenant.default_roles().await;
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(cfg)));
+}
+
+#[endpoint(
+    summary = "Update the tenant default-role set for new users",
+    request_body = DefaultRolesConfig,
+    responses(
+        (status_code = 200, description = "Default-role set updated", body = ApiResponse<()>),
+        (status_code = 400, description = "Bad request", body = ApiProblem),
+        (status_code = 403, description = "Level gate refused a role", body = ApiProblem)
+    )
+)]
+pub async fn set_default_roles(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let Some(body) = extract::<DefaultRolesConfig>(req, None).await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::validation_error(
+            "Failed to parse request body",
+        )));
+        return;
+    };
+    let caller = match crate::utils::caller_from_depot(depot) {
+        Some(c) => c,
+        None => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+            return;
+        }
+    };
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    let domain = crate::utils::get_domain(req, state).unwrap_or("");
+    let Some(mut tenant) = state.storage.tenant_by_domain(domain) else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::not_found("Unknown domain")));
+        return;
+    };
+    if let Err(e) = tenant.set_default_roles(&caller, &body.default_roles).await {
+        crate::utils::render_admin_error(res, e);
+        return;
+    }
+    res.status_code(StatusCode::OK);
+    res.render(Json(ApiResponse::ok(())));
 }
 
 #[cfg(all(test, janux_internal_tests))]
@@ -2761,6 +2848,102 @@ mod tests {
         let roles = tenant.user_roles(user.id).await.expect("roles");
         let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(names, vec!["guest"], "nameless signup lands on guest");
+    }
+
+    /// The `default_roles` column replaces the hardcoded floor: a tenant
+    /// whose admin retargets the set provisions signups onto exactly those
+    /// roles — no per-account editing needed.
+    #[tokio::test]
+    async fn signup_lands_on_configured_default_roles() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        for (name, _) in crate::role::BUILTIN_ROLES {
+            tenant
+                .role_create(&bootstrap, name, 0)
+                .await
+                .expect("builtin role");
+        }
+        tenant
+            .set_default_roles(&bootstrap, &["user".to_string()])
+            .await
+            .expect("set default roles");
+        let user = tenant
+            .signup_provision_nameless()
+            .await
+            .expect("nameless signup");
+        let roles = tenant.user_roles(user.id).await.expect("roles");
+        let names: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["user"],
+            "signup lands on the configured default set"
+        );
+    }
+
+    /// The setter is the column's guard: unknown names never land, duplicates
+    /// collapse order-preserving, and a non-Bootstrap caller may only store
+    /// roles strictly below its own level (R1 — the same funnel
+    /// `user_add_role_by_id` applies), so an admin cannot preset a role it
+    /// could not grant by hand. A refused call leaves the stored set intact.
+    #[tokio::test]
+    async fn set_default_roles_validates_names_dedupes_and_gates() {
+        let (state, _tmp) = user_test_env().await;
+        let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        for (name, _) in crate::role::BUILTIN_ROLES {
+            tenant
+                .role_create(&bootstrap, name, 0)
+                .await
+                .expect("builtin role");
+        }
+        // Bootstrap is unrestricted; duplicates collapse, order preserved.
+        tenant
+            .set_default_roles(
+                &bootstrap,
+                &["guest".to_string(), "user".to_string(), "guest".to_string()],
+            )
+            .await
+            .expect("bootstrap stores any builtin");
+        assert_eq!(
+            tenant.default_roles().await,
+            vec!["guest".to_string(), "user".to_string()],
+            "deduped, order-preserving"
+        );
+        // An unknown name is refused — no phantom roles in the column.
+        assert!(
+            tenant
+                .set_default_roles(&bootstrap, &["phantom".to_string()])
+                .await
+                .is_err(),
+            "unknown role names must be refused"
+        );
+        // The refused call left the stored set untouched.
+        assert_eq!(
+            tenant.default_roles().await,
+            vec!["guest".to_string(), "user".to_string()],
+            "a refused update must not half-apply"
+        );
+        // R1 gate: an admin (level 80) may preset roles strictly below
+        // itself, but not `admin` (80) or `root` (100).
+        let admin = crate::role::Caller::Jwt(crate::db::JwtData {
+            roles: ["admin".to_string()].into_iter().collect(),
+            ..Default::default()
+        });
+        assert!(
+            tenant
+                .set_default_roles(&admin, &["guest".to_string()])
+                .await
+                .is_ok(),
+            "guest (20) is below admin (80)"
+        );
+        assert!(
+            tenant
+                .set_default_roles(&admin, &["root".to_string()])
+                .await
+                .is_err(),
+            "root (100) is not below admin (80)"
+        );
     }
 
     /// Pins the external-join-key contract (D1): many unkeyed accounts

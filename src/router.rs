@@ -568,6 +568,21 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::verify::protect_admin)
                         .get(crate::user::user_roles),
                 )
+                // Default role set for newly provisioned users — the tenant
+                // knob that replaces the hardcoded `guest` signup floor.
+                // Admin-gated like the rest of the in-tenant surface (the
+                // tenant/* lifecycle routes above stay root-only).
+                .push(
+                    Router::with_path("user/default_roles")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::user::default_roles),
+                )
+                .push(
+                    Router::with_path("user/default_roles")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::user::set_default_roles),
+                )
                 // role
                 .push(
                     Router::with_path("role/list")

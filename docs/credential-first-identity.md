@@ -139,7 +139,10 @@ is verified out-of-band.** That class of problem is deleted, not mitigated.
 One population. Every account is anchored by its verified credentials; there is
 no provisioned-vs-self-signup split, because no account carries a stored name.
 An account is created by a completed ceremony (G-99: the ceremony is
-proof-of-personhood for an identity) and holds the builtin `guest` role floor.
+proof-of-personhood for an identity) and lands on the tenant's configured
+default role set — the `tenant_records.default_roles` column, defaulted to the
+builtin `guest` floor, retargetable per tenant by an admin without touching
+individual accounts.
 Account consolidation remains explicit and sudo-gated (the G-162 add-credential
 flow today; a merge ceremony, if ever, later) — see hard problem 1.
 
@@ -477,7 +480,7 @@ complete and secure without discoverable login.
 | src/user.rs `valid_username` | G-105 charset gate; deleted with the column |
 | src/user.rs `user_create` / `user_rename` / `user` | G-145 case-fold choke points; name lookup replaced by `resolve` |
 | src/user.rs `user_by_email` / `user_by_mobile` / `user_by_id` | the credential-chain resolvers `resolve` is built from |
-| src/user.rs `signup_provision` | G-99: ceremony = proof-of-personhood for an identity; `guest` floor |
+| src/user.rs `signup_provision` | G-99: ceremony = proof-of-personhood for an identity; tenant `default_roles` set (default: `guest` floor) |
 | src/db.rs `JwtData` | authorization keys off `user` UUID; `username` informational |
 | src/email.rs `request` / `verify` | signin-vs-signup ceremony split; magic-link URL → token-only (D10) |
 | src/email.rs `email_create_inner` | `Email` PK = `(tenant_id, email)`; cross-user attach refused; case-fold |

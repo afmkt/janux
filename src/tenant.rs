@@ -53,6 +53,20 @@ pub struct TenantRecord {
     #[default(false)]
     pub captcha_enabled: bool,
 
+    /// The default role set granted to every newly provisioned account —
+    /// self-signup through any factor (email magic link, SMS OTP, TOTP,
+    /// passkey, social) and SCIM user provisioning. Replaces the previously
+    /// hardcoded `guest` floor: per-tenant admins retarget new-user
+    /// onboarding via `GET/POST /api/v1/admin/user/default_roles` instead of
+    /// editing each account by hand. Stored as a JSON document (same codec
+    /// as `OAuth2Client::post_logout_redirect_uris`). Default is the builtin
+    /// `guest` floor — the historical behaviour — and an empty list
+    /// provisions role-less accounts. The signup funnel skips roles the
+    /// tenant does not have; the setter validates names and applies the R1
+    /// level gate, so a stored list is always grantable by whoever set it.
+    #[default(vec!["guest".to_string()])]
+    pub default_roles: Vec<String>,
+
     #[auto]
     pub created_at: jiff::Timestamp,
 

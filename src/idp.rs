@@ -1268,6 +1268,50 @@ impl crate::db::Tenant {
         Ok(())
     }
 
+    /// The tenant's default role set for newly provisioned accounts — the
+    /// `default_roles` column on its [`TenantRecord`] row. Every signup path
+    /// (and SCIM user provisioning) grants exactly this set to the fresh
+    /// identity; the column defaults to the builtin `guest` floor, so an
+    /// untouched tenant keeps the historical behaviour. An empty list
+    /// provisions role-less accounts.
+    pub async fn default_roles(&mut self) -> Vec<String> {
+        TenantRecord::get_by_id(&mut self.database, &self.name)
+            .await
+            .map(|r| r.default_roles)
+            .unwrap_or_default()
+    }
+
+    /// Replace the tenant's default role set (see [`Self::default_roles`]).
+    /// Validates that every name exists on this tenant and that the caller
+    /// may grant each role — the R1 level gate, the same funnel
+    /// `user_add_role_by_id` applies — and de-duplicates preserving order,
+    /// so the stored set is always a grantable, duplicate-free list. Roles
+    /// deleted between save and a signup are skipped by the grant funnel
+    /// rather than failing the account.
+    pub async fn set_default_roles(
+        &mut self,
+        caller: &crate::role::Caller,
+        roles: &[String],
+    ) -> anyhow::Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        let mut deduped: Vec<String> = Vec::with_capacity(roles.len());
+        for name in roles {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // Unknown names fail here — the column never stores a phantom
+            // role; the R1 gate refuses roles at or above the caller's level.
+            let role = self.role(name).await?;
+            self.require_below(caller, &role).await?;
+            deduped.push(name.clone());
+        }
+        TenantRecord::update_by_id(&self.name)
+            .default_roles(deduped)
+            .exec(&mut self.database)
+            .await?;
+        Ok(())
+    }
+
     /// All non-revoked consent grants for a user, across clients. The
     /// back-channel logout fan-out uses this to find every RP that holds
     /// an active authorization for the user being logged out.
