@@ -16,12 +16,12 @@ use salvo::http::header;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const SCIM_CONTENT_TYPE: &str = "application/scim+json";
+pub(crate) const SCIM_CONTENT_TYPE: &str = "application/scim+json";
 
-const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+pub(crate) const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
-const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+pub(crate) const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 const SPC_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
 
 /// SCIM bulk syncs and IdP retry storms must not share the tight admin
@@ -475,11 +475,9 @@ async fn apply_attrs(
             Some(external_id.clone())
         };
         if user.external_id != value {
-            User::update_by_id(user.id)
-                .external_id(value)
-                .exec(&mut tenant.database)
-                .await
-                .map_err(anyhow::Error::from)?;
+            // Funnel (provision.rs): the only writer of User field changes —
+            // an externalId replace is a provisioned change (UPDATE event).
+            tenant.funnel_update_user(user.id, None, Some(value)).await?;
             user = tenant.user_by_id(user.id).await?;
         }
     }

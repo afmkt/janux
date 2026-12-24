@@ -624,6 +624,50 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .get(crate::social::social_presets),
                 )
+                // outbound SCIM provisioning (provision.rs) — the source half:
+                // targets janux pushes user lifecycle TO
+                .push(
+                    Router::with_path("provisioning/target/list")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::provision::list_targets),
+                )
+                .push(
+                    Router::with_path("provisioning/target/create")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::create_target),
+                )
+                .push(
+                    Router::with_path("provisioning/target/delete")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::delete_target),
+                )
+                .push(
+                    Router::with_path("provisioning/target/set_enabled")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::set_target_enabled),
+                )
+                .push(
+                    Router::with_path("provisioning/target/test")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::test_target),
+                )
+                .push(
+                    Router::with_path("provisioning/status")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::provision::provisioning_status),
+                )
+                .push(
+                    Router::with_path("provisioning/sync")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::provision::sync_provisioning),
+                )
                 // policy
                 .push(
                     Router::with_path("policy/list")

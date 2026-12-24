@@ -608,6 +608,86 @@ export type OpenapiPolicyResolverTargetResolver = 'Nothing' | {
     };
 };
 
+export type OpenapiProvisionCreateScimTarget = {
+    /**
+     * Bearer token for the target. Encrypted at rest, write-only on the wire.
+     */
+    auth_secret: string;
+    /**
+     * SCIM base URL (e.g. `https://api.example.com/scim/v2`); janux appends
+     * `/Users`. A path is allowed — unlike an issuer, a SCIM base routinely
+     * carries one.
+     */
+    base_url: string;
+    /**
+     * Default false: create → test → enable is the deliberate order (enabling
+     * triggers the backfill of every user to the target).
+     */
+    enabled?: boolean | null;
+    name: string;
+};
+
+/**
+ * Wire entry for a target — `auth_secret` NEVER appears (G-147). Timestamps
+ * render as RFC 9555 strings (no jiff in the OpenAPI schema).
+ */
+export type OpenapiProvisionScimTargetEntry = {
+    base_url: string;
+    consecutive_failures: number;
+    created_at: string;
+    enabled: boolean;
+    id: string;
+    last_error?: string | null;
+    last_sync_at?: string | null;
+    name: string;
+    paused: boolean;
+};
+
+/**
+ * Status row: the entry plus the queue/join-key counts the console shows.
+ */
+export type OpenapiProvisionScimTargetStatus = {
+    base_url: string;
+    /**
+     * Join-key rows: users provisioned to this target.
+     */
+    bindings: number;
+    consecutive_failures: number;
+    created_at: string;
+    enabled: boolean;
+    /**
+     * Pending events with at least one failed attempt (backing off).
+     */
+    failed_events: number;
+    id: string;
+    last_error?: string | null;
+    last_sync_at?: string | null;
+    name: string;
+    paused: boolean;
+    /**
+     * Pending outbox events (applied events are deleted — every row is
+     * pending by construction).
+     */
+    pending_events: number;
+};
+
+export type OpenapiProvisionSetTargetEnabled = {
+    enabled: boolean;
+    id: string;
+};
+
+export type OpenapiProvisionSyncProvisioning = {
+    /**
+     * Scope the wake to one target (also clears its breaker and un-blocks
+     * its backoffs); omit to just wake the worker for everyone.
+     */
+    id?: string | null;
+};
+
+export type OpenapiProvisionTargetId = {
+    id: string;
+};
+
 export type OpenapiRoleAddRole = {
     /**
      * Privilege level of the new role; must lie in `[0, caller level)`.
@@ -955,6 +1035,16 @@ export type OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__ = 
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetEntry__ = {
+    data: Array<OpenapiProvisionScimTargetEntry>;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetStatus__ = {
+    data: Array<OpenapiProvisionScimTargetStatus>;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__ = {
     data: Array<OpenapiSocialIdentityEntry>;
     ok: boolean;
@@ -977,6 +1067,11 @@ export type OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_ = {
 
 export type OpenapiUtilsApiResponse_openapiOidcExtSelfServiceRegistered_ = {
     data: OpenapiOidcExtSelfServiceRegistered;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiProvisionScimTargetEntry_ = {
+    data: OpenapiProvisionScimTargetEntry;
     ok: boolean;
 };
 
@@ -2529,6 +2624,181 @@ export type OpenapiSocialProviderSnippetResponses = {
 };
 
 export type OpenapiSocialProviderSnippetResponse = OpenapiSocialProviderSnippetResponses[keyof OpenapiSocialProviderSnippetResponses];
+
+export type OpenapiProvisionProvisioningStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/status';
+};
+
+export type OpenapiProvisionProvisioningStatusErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionProvisioningStatusError = OpenapiProvisionProvisioningStatusErrors[keyof OpenapiProvisionProvisioningStatusErrors];
+
+export type OpenapiProvisionProvisioningStatusResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetStatus__;
+};
+
+export type OpenapiProvisionProvisioningStatusResponse = OpenapiProvisionProvisioningStatusResponses[keyof OpenapiProvisionProvisioningStatusResponses];
+
+export type OpenapiProvisionSyncProvisioningData = {
+    body: OpenapiProvisionSyncProvisioning;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/sync';
+};
+
+export type OpenapiProvisionSyncProvisioningErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionSyncProvisioningError = OpenapiProvisionSyncProvisioningErrors[keyof OpenapiProvisionSyncProvisioningErrors];
+
+export type OpenapiProvisionSyncProvisioningResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiProvisionSyncProvisioningResponse = OpenapiProvisionSyncProvisioningResponses[keyof OpenapiProvisionSyncProvisioningResponses];
+
+export type OpenapiProvisionCreateTargetData = {
+    body: OpenapiProvisionCreateScimTarget;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/target/create';
+};
+
+export type OpenapiProvisionCreateTargetErrors = {
+    /**
+     * Validation failure
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionCreateTargetError = OpenapiProvisionCreateTargetErrors[keyof OpenapiProvisionCreateTargetErrors];
+
+export type OpenapiProvisionCreateTargetResponses = {
+    /**
+     * Success — target created
+     */
+    200: OpenapiUtilsApiResponse_openapiProvisionScimTargetEntry_;
+};
+
+export type OpenapiProvisionCreateTargetResponse = OpenapiProvisionCreateTargetResponses[keyof OpenapiProvisionCreateTargetResponses];
+
+export type OpenapiProvisionDeleteTargetData = {
+    body: OpenapiProvisionTargetId;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/target/delete';
+};
+
+export type OpenapiProvisionDeleteTargetErrors = {
+    /**
+     * Target not found
+     */
+    404: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionDeleteTargetError = OpenapiProvisionDeleteTargetErrors[keyof OpenapiProvisionDeleteTargetErrors];
+
+export type OpenapiProvisionDeleteTargetResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiProvisionDeleteTargetResponse = OpenapiProvisionDeleteTargetResponses[keyof OpenapiProvisionDeleteTargetResponses];
+
+export type OpenapiProvisionListTargetsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/target/list';
+};
+
+export type OpenapiProvisionListTargetsErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionListTargetsError = OpenapiProvisionListTargetsErrors[keyof OpenapiProvisionListTargetsErrors];
+
+export type OpenapiProvisionListTargetsResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetEntry__;
+};
+
+export type OpenapiProvisionListTargetsResponse = OpenapiProvisionListTargetsResponses[keyof OpenapiProvisionListTargetsResponses];
+
+export type OpenapiProvisionSetTargetEnabledData = {
+    body: OpenapiProvisionSetTargetEnabled;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/target/set_enabled';
+};
+
+export type OpenapiProvisionSetTargetEnabledErrors = {
+    /**
+     * Validation failure
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionSetTargetEnabledError = OpenapiProvisionSetTargetEnabledErrors[keyof OpenapiProvisionSetTargetEnabledErrors];
+
+export type OpenapiProvisionSetTargetEnabledResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiProvisionSetTargetEnabledResponse = OpenapiProvisionSetTargetEnabledResponses[keyof OpenapiProvisionSetTargetEnabledResponses];
+
+export type OpenapiProvisionTestTargetData = {
+    body: OpenapiProvisionTargetId;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/provisioning/target/test';
+};
+
+export type OpenapiProvisionTestTargetErrors = {
+    /**
+     * Unreachable or rejected
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiProvisionTestTargetError = OpenapiProvisionTestTargetErrors[keyof OpenapiProvisionTestTargetErrors];
+
+export type OpenapiProvisionTestTargetResponses = {
+    /**
+     * Success — reachable
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiProvisionTestTargetResponse = OpenapiProvisionTestTargetResponses[keyof OpenapiProvisionTestTargetResponses];
 
 export type OpenapiRoleAddRoleData = {
     body: OpenapiRoleAddRole;

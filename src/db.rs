@@ -955,6 +955,48 @@ async fn migrate_captcha(path: &Path) {
     }
 }
 
+/// Outbound-SCIM-provisioning micro-migration (provision.rs): creates the
+/// `scim_targets` / `scim_bindings` / `scim_outbox_events` tables on
+/// databases that predate the feature. toasty's `push_schema` emits every
+/// CREATE TABLE as ONE atomic batch with no IF NOT EXISTS, so the restart
+/// path against an existing DB rolls the batch back — without this function
+/// a new feature's tables would never appear on an upgraded DB, and
+/// provisioning would fail on the first target create. The DDL is dumped
+/// verbatim from a fresh `push_schema` run (uuid → BLOB, jiff timestamps →
+/// TEXT), so migrated and fresh DBs end byte-identical. Same tolerance rules
+/// as [`migrate_captcha`]; `IF NOT EXISTS` makes re-runs no-ops by
+/// construction.
+async fn migrate_provision_tables(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            r#"CREATE TABLE IF NOT EXISTS "scim_targets" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "name" TEXT NOT NULL, "base_url" TEXT NOT NULL, "auth_secret" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL, "paused" BOOLEAN NOT NULL, "consecutive_failures" INTEGER NOT NULL, "last_error" TEXT, "last_sync_at" TEXT, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_targets_by_tenant_id" ON "scim_targets" ("tenant_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "scim_bindings" ("target_id" BLOB NOT NULL, "user_id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "target_resource_id" TEXT NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("target_id", "user_id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_bindings_by_target_id" ON "scim_bindings" ("target_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_bindings_by_tenant_id" ON "scim_bindings" ("tenant_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "scim_outbox_events" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "target_id" BLOB NOT NULL, "user_id" BLOB NOT NULL, "op" TEXT NOT NULL, "snapshot" TEXT NOT NULL, "attempts" INTEGER NOT NULL, "next_attempt_at" TEXT, "last_error" TEXT, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_outbox_events_by_tenant_id" ON "scim_outbox_events" ("tenant_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_outbox_events_by_target_id" ON "scim_outbox_events" ("target_id")"#,
+        ] {
+            conn.execute(sql, ()).await?;
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("already exists") || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "scim provisioning migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
 /// so the OIDC rows it still owned have been lifted onto their columns by
 /// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
@@ -1105,7 +1147,22 @@ async fn open_shared_db(
         // Never log the URL itself: it may carry credentials.
         Some(_) => info!("opening shared tenant database from database_url"),
     }
-    open_toasty_db(toasty::models!(crate::*), database_url, default_path).await
+    let db = open_toasty_db(toasty::models!(crate::*), database_url, default_path).await?;
+    // Table-creation migrations run AFTER the schema push — the opposite
+    // order from the column ALTERs above, deliberately: `push_schema` emits
+    // every CREATE TABLE as ONE atomic batch with no IF NOT EXISTS, so
+    // pre-creating a new feature's tables here would fail the batch on a
+    // FRESH db and roll back every table with it. On a fresh db the push
+    // creates all tables (the models are registered via `models!`) and this
+    // migration is a no-op; on an UPGRADED db the push rolls back wholesale
+    // ("table already exists" — the tolerated restart path), and this
+    // migration is what adds the new tables. Default local file only, like
+    // the rest: an explicit `database_url` names a database this process did
+    // not create.
+    if database_url.is_none() {
+        migrate_provision_tables(default_path).await;
+    }
+    Ok(db)
 }
 
 pub struct Storage {
@@ -3553,16 +3610,12 @@ mod tests {
         tenant.user_create("alice").await.expect("user");
         let alice = tenant.user("alice").await.expect("alice");
 
-        // Direct TenantRecord child (no domain in the path).
-        toasty::create!(Email {
-            id: "alice@example.com".to_string(),
-            tenant_id: "test-tenant".to_string(),
-            user_id: alice.id,
-            verified: false,
-        })
-        .exec(&mut tenant.database)
-        .await
-        .expect("email");
+        // Direct TenantRecord child (no domain in the path) — created through
+        // the email funnel: provision.rs owns every Email write.
+        tenant
+            .email_create_for_user(alice.id, "alice@example.com", false)
+            .await
+            .expect("email");
 
         // Domain child: a passkey (two levels below the tenant).
         toasty::create!(Passkey {

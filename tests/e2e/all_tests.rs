@@ -52,6 +52,8 @@ mod pages;
 mod passkey;
 #[path = "../../src/policy.rs"]
 mod policy;
+#[path = "../../src/provision.rs"]
+mod provision;
 #[path = "../../src/role.rs"]
 mod role;
 #[path = "../../src/router.rs"]

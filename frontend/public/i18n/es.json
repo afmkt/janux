@@ -90,6 +90,7 @@
   "admin.nav.security": "Seguridad",
   "admin.nav.domains": "Dominios",
   "admin.nav.providers": "Proveedores sociales",
+  "admin.nav.provisioning": "Aprovisionamiento",
   "admin.nav.clients": "Clientes OAuth2",
   "admin.nav.keys": "Claves de firma",
   "admin.nav.metrics": "Métricas",

@@ -5,6 +5,7 @@ use crate::key::Key;
 use crate::oidc_ext::BackchannelTask;
 use crate::otp::OTP;
 use crate::policy::Policy;
+use crate::provision::ScimTarget;
 use crate::role::{Role, UserRole};
 use crate::social::SocialProvider;
 use crate::user::User;
@@ -97,4 +98,9 @@ pub struct TenantRecord {
     // TenantRecord cascades to these rows through toasty's lowering).
     #[has_many]
     pub providers: Deferred<Vec<SocialProvider>>,
+
+    /// Outbound SCIM provisioning targets (provision.rs) — same schema-
+    /// completeness pairing as the children above.
+    #[has_many]
+    pub scim_targets: Deferred<Vec<ScimTarget>>,
 }

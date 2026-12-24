@@ -33,7 +33,7 @@ use oauth2::{AuthType, AuthorizationCode, CsrfToken, RedirectUrl};
 /// own request builder (the only reason the code/token exchange above still
 /// got a UA). A generic agent is accepted by every provider, so a client-level
 /// default covers discovery, token, and user/email calls alike.
-fn social_http_client() -> HttpClient {
+pub(crate) fn social_http_client() -> HttpClient {
     let mut headers = oauth2::reqwest::header::HeaderMap::new();
     headers.insert(
         oauth2::reqwest::header::USER_AGENT,

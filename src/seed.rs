@@ -459,7 +459,7 @@ pub async fn bootstrap_tenant(
         let mut tenant = storage
             .tenant_by_id(tenant_name)
             .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant_name))?;
-        let user = tenant.user_create_external(Some(admin)).await?;
+        let user = tenant.user_create_external(Some(admin), false).await?;
         tenant
             .user_add_role_by_id(&Caller::Bootstrap, user.id, "admin")
             .await?;

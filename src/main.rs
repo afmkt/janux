@@ -23,6 +23,7 @@ mod otp;
 mod pages;
 mod passkey;
 mod policy;
+mod provision;
 mod role;
 mod router;
 mod scim;
@@ -432,6 +433,11 @@ async fn main() {
     // old detached 3-attempt task that lost notifications on restart or
     // any RP outage longer than a few seconds.
     tokio::spawn(crate::oidc_ext::run_backchannel_worker(state.clone()));
+
+    // Outbound SCIM provisioning worker — drains the outbox the user/email
+    // funnel writes (provision.rs). Same shape as the back-channel worker:
+    // interval sweep plus an immediate wakeup for `provisioning/sync`.
+    tokio::spawn(crate::provision::run_scim_provision_worker(state.clone()));
 
     // Hourly garbage collection of expired revocation records: keeps the
     // persistent InvalidJwt store and its in-memory cache bounded to the

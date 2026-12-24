@@ -51,6 +51,9 @@ pub mod role;
 #[path = "../policy.rs"]
 pub mod policy;
 
+#[path = "../provision.rs"]
+pub mod provision;
+
 #[path = "../cors.rs"]
 mod cors;
 

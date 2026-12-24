@@ -203,11 +203,12 @@ impl Tenant {
     }
 
     /// UUID-keyed core (credential-first): attaches an email to the user with
-    /// the given id. G-105 canonicalization lives here — the single choke
-    /// point where every attach path (signup, add flow, admin vouch, social
-    /// provisioning, SCIM) agrees on ONE spelling per mailbox: ASCII
-    /// case-fold and trim — the ceremony already proved deliverability, so
-    /// there is no syntax policing here. Nameless signup passes a freshly-provisioned
+    /// the given id. Delegates to the email funnel ([`Tenant::funnel_upsert_email`],
+    /// provision.rs) — the single choke point where every attach path (signup,
+    /// add flow, admin vouch, social provisioning, SCIM) agrees on ONE spelling
+    /// per mailbox (G-105: ASCII case-fold and trim — the ceremony already
+    /// proved deliverability, so there is no syntax policing) AND emits the
+    /// outbound-provisioning event. Nameless signup passes a freshly-provisioned
     /// identity's id directly, with no name to resolve.
     pub async fn email_create_for_user(
         &mut self,
@@ -215,29 +216,7 @@ impl Tenant {
         email: &str,
         verified: bool,
     ) -> Result<()> {
-        let email = email.trim().to_lowercase();
-        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
-            Ok(e) => {
-                if e.user_id != user_id {
-                    Err(anyhow::anyhow!("Email already exist"))
-                } else {
-                    if verified && !e.verified {
-                        self.email_mark_verified(&email).await?;
-                    }
-                    Ok(())
-                }
-            }
-            Err(_) => toasty::create!(Email {
-                id: email,
-                tenant_id: self.name.clone(),
-                user_id,
-                verified,
-            })
-            .exec(&mut self.database)
-            .await
-            .map(|_| ())
-            .map_err(Into::into),
-        }
+        self.funnel_upsert_email(user_id, email, verified).await
     }
 
     /// Flip an existing row to verified. Update-only: a missing row is a
@@ -245,19 +224,16 @@ impl Tenant {
     /// magic-link signin proves ownership of an already-attached address —
     /// legacy and SCIM-provisioned rows converge to verified on the next
     /// successful ceremony (M3).
+    ///
+    /// Non-owner-scoped convenience over the funnel; production callers use
+    /// [`email_mark_verified_for`] (the ceremony knows the session's user),
+    /// so this is fixture-only now — same gating as [`user_create`].
+    #[cfg(all(test, janux_internal_tests))]
+    #[allow(dead_code)]
     pub async fn email_mark_verified(&mut self, email: &str) -> Result<()> {
-        // G-105: fold so a mixed-case ceremony email converges the
-        // canonically-stored row.
-        let email = email.trim().to_lowercase();
-        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
-            Ok(e) if !e.verified => Email::update_by_tenant_id_and_id(&self.name, &email)
-                .verified(true)
-                .exec(&mut self.database)
-                .await
-                .map(|_| ())
-                .map_err(Into::into),
-            _ => Ok(()),
-        }
+        // Funnel (provision.rs): the only writer of `Email.verified`. The
+        // G-105 fold and the no-op-on-already-verified guard live there.
+        self.funnel_update_email_verified(email).await
     }
 
     /// Owner-scoped variant of [`email_mark_verified`]: flips the row only
@@ -270,53 +246,23 @@ impl Tenant {
         user_id: uuid::Uuid,
         email: &str,
     ) -> Result<()> {
-        let email = email.trim().to_lowercase(); // G-105
-        match Email::get_by_tenant_id_and_id(&mut self.database, &self.name, &email).await {
-            Ok(e) if e.user_id == user_id && !e.verified => {
-                Email::update_by_tenant_id_and_id(&self.name, &email)
-                    .verified(true)
-                    .exec(&mut self.database)
-                    .await
-                    .map(|_| ())
-                    .map_err(Into::into)
-            }
-            _ => Ok(()),
-        }
+        // Funnel (provision.rs): owner-scoped verified flip.
+        self.funnel_update_email_verified_for(user_id, email).await
     }
     #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn email_delete(&mut self, user_name: &str, email: &str) -> Result<()> {
-        let email = email.trim().to_lowercase(); // G-105
         let user = self.user(user_name).await?;
-        Email::filter(
-            Email::fields()
-                .id()
-                .eq(email)
-                .and(Email::fields().user_id().eq(user.id)),
-        )
-        .delete()
-        .exec(&mut self.database)
-        .await
-        .map(|_| ())
-        .map_err(Into::into)
+        // Funnel (provision.rs): the only writer of Email row removal.
+        self.funnel_delete_email(user.id, email).await
     }
 
     /// UUID-keyed delete (credential-first): removes the row only when
     /// `user_id` owns it — the rollback path for a failed social provisioning
     /// never touches another user's address, and works for nameless accounts.
     pub async fn email_delete_for_user(&mut self, user_id: uuid::Uuid, email: &str) -> Result<()> {
-        let email = email.trim().to_lowercase(); // G-105
-        Email::filter(
-            Email::fields()
-                .id()
-                .eq(email)
-                .and(Email::fields().user_id().eq(user_id)),
-        )
-        .delete()
-        .exec(&mut self.database)
-        .await
-        .map(|_| ())
-        .map_err(Into::into)
+        // Funnel (provision.rs): owner-scoped removal.
+        self.funnel_delete_email(user_id, email).await
     }
 }
 

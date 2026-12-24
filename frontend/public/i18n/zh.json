@@ -90,6 +90,7 @@
   "admin.nav.security": "安全",
   "admin.nav.domains": "域名",
   "admin.nav.providers": "社交提供商",
+  "admin.nav.provisioning": "预配",
   "admin.nav.clients": "OAuth2 客户端",
   "admin.nav.keys": "签名密钥",
   "admin.nav.metrics": "指标",

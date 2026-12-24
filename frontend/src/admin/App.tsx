@@ -31,6 +31,7 @@ import PoliciesTab from './tabs/PoliciesTab'
 import SecurityTab from './tabs/SecurityTab'
 import ClientsTab from './tabs/ClientsTab'
 import ProvidersTab from './tabs/ProvidersTab'
+import ProvisioningTab from './tabs/ProvisioningTab'
 import KeysTab from './tabs/KeysTab'
 import TenantsSection from './tabs/TenantsSection'
 import MetricsTab from './tabs/MetricsTab'
@@ -55,6 +56,7 @@ type Section =
   | 'security'
   | 'tenants'
   | 'providers'
+  | 'provisioning'
   | 'keys'
   | 'clients'
   | 'metrics'
@@ -76,6 +78,7 @@ const NAV: NavEntry[] = [
   { section: 'security', labelKey: 'admin.nav.security', groupKey: 'admin.group.identity' },
   { section: 'tenants', labelKey: 'admin.nav.domains', groupKey: 'admin.group.tenants' },
   { section: 'providers', labelKey: 'admin.nav.providers', groupKey: 'admin.group.oauth' },
+  { section: 'provisioning', labelKey: 'admin.nav.provisioning', groupKey: 'admin.group.oauth' },
   { section: 'clients', labelKey: 'admin.nav.clients', groupKey: 'admin.group.oauth' },
   { section: 'keys', labelKey: 'admin.nav.keys', groupKey: 'admin.group.setup' },
   { section: 'metrics', labelKey: 'admin.nav.metrics', groupKey: 'admin.group.setup' },
@@ -153,6 +156,8 @@ function SectionContent({
       return <TenantsSection />
     case 'providers':
       return <ProvidersTab />
+    case 'provisioning':
+      return <ProvisioningTab />
     case 'keys':
       return <KeysTab />
     case 'clients':

@@ -65,7 +65,7 @@ impl UserDTO {
         let existed = existing.is_some();
         let user = match existing {
             Some(u) => Ok(u),
-            None => tenant.user_create_external(Some(&self.external_id)).await,
+            None => tenant.user_create_external(Some(&self.external_id), false).await,
         };
         if let Ok(user) = user {
             // Seeding must be idempotent across restarts: query the roles
@@ -341,12 +341,10 @@ impl Tenant {
     /// name — the account is anchored by the credentials attached after
     /// provisioning, never by a stored name.
     pub async fn signup_provision_nameless(&mut self) -> Result<User> {
-        let user = toasty::create!(User {
-            tenant_id: self.name.clone(),
-            active: true
-        })
-        .exec(&mut self.database)
-        .await?;
+        // Funnel (provision.rs): dynamic signup — always emits. The rollback
+        // below deletes through the funnel too; a pending create+delete pair
+        // for an unbound user cancels out in the worker (no HTTP at all).
+        let user = self.funnel_insert_user(None, true).await?;
         // Builtins are immutable (`role_delete` refuses them), so `guest`
         // exists on every bootstrapped tenant; should it somehow be missing,
         // the signup stands as a roleless identity rather than failing.
@@ -372,20 +370,21 @@ impl Tenant {
     /// source or a repeated admin call cannot bind two accounts to one
     /// external identity. Roles are NOT granted here — callers that need
     /// the guest floor use [`signup_provision_nameless`](Self::signup_provision_nameless).
-    pub async fn user_create_external(&mut self, external_id: Option<&str>) -> Result<User> {
+    /// `emit = false` is the SEED path — seeded users are static and outbound
+    /// provisioning carries dynamic changes only. The admin `user/add`,
+    /// inbound-SCIM, and social-provisioning paths pass `true`.
+    pub async fn user_create_external(
+        &mut self,
+        external_id: Option<&str>,
+        emit: bool,
+    ) -> Result<User> {
         if let Some(eid) = external_id
             && self.user_by_external_id(eid).await.is_ok()
         {
             return Err(anyhow::anyhow!("external id '{eid}' already exists"));
         }
-        toasty::create!(User {
-            tenant_id: self.name.clone(),
-            external_id: external_id.map(|s| s.to_string()),
-            active: true
-        })
-        .exec(&mut self.database)
-        .await
-        .map_err(Into::into)
+        // Funnel (provision.rs): the only writer of User rows.
+        self.funnel_insert_user(external_id, emit).await
     }
 
     /// Join-key lookup (seed idempotency, SCIM `externalId`, admin target
@@ -408,7 +407,8 @@ impl Tenant {
     #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn user_create(&mut self, name: &str) -> Result<User> {
-        self.user_create_external(Some(&name.to_lowercase())).await
+        self.user_create_external(Some(&name.to_lowercase()), true)
+            .await
     }
 
     /// Test fixture: lookup by external join key (see [`user_create`]).
@@ -447,12 +447,8 @@ impl Tenant {
         user_id: uuid::Uuid,
     ) -> Result<()> {
         self.require_above_user(caller, user_id).await?;
-        User::update_by_id(user_id)
-            .active(true)
-            .exec(&mut self.database)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        // Funnel (provision.rs): the only writer of User field changes.
+        self.funnel_update_user(user_id, Some(true), None).await
     }
 
     /// UUID-keyed core (credential-first): deactivates by id. The API-key
@@ -464,12 +460,8 @@ impl Tenant {
     ) -> Result<()> {
         self.require_above_user(caller, user_id).await?;
         self.retire_user_api_keys(user_id).await?;
-        User::update_by_id(user_id)
-            .active(false)
-            .exec(&mut self.database)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        // Funnel (provision.rs): the only writer of User field changes.
+        self.funnel_update_user(user_id, Some(false), None).await
     }
 
     /// UUID-keyed core (credential-first): deletes the user by id with all
@@ -492,10 +484,8 @@ impl Tenant {
         // rows removed) BEFORE the user goes; a revocation failure aborts the
         // deletion, same posture as G-123.
         self.revoke_user_api_keys(user_id).await?;
-        User::delete_by_id(&mut self.database, user_id)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        // Funnel (provision.rs): the only writer of User row removal.
+        self.funnel_delete_user(user_id).await
     }
 
     /// Self-service lifecycle: the session identity IS the
@@ -518,12 +508,7 @@ impl Tenant {
     ) -> Result<()> {
         let user = self.user_by_id(user_id).await?;
         Self::require_self(caller, &user)?;
-        User::update_by_id(user.id)
-            .active(true)
-            .exec(&mut self.database)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        self.funnel_update_user(user.id, Some(true), None).await
     }
 
     /// UUID-keyed core (credential-first): self-deactivation by id. The
@@ -536,12 +521,7 @@ impl Tenant {
         let user = self.user_by_id(user_id).await?;
         Self::require_self(caller, &user)?;
         self.retire_user_api_keys(user_id).await?;
-        User::update_by_id(user.id)
-            .active(false)
-            .exec(&mut self.database)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        self.funnel_update_user(user.id, Some(false), None).await
     }
 
     /// UUID-keyed core (credential-first): self-deletion by id. Same owned-
@@ -556,10 +536,7 @@ impl Tenant {
         Self::require_self(caller, &user)?;
         self.oauth2client_cascade_delete_owned(user.id).await?;
         self.revoke_user_api_keys(user.id).await?;
-        User::delete_by_id(&mut self.database, user.id)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        self.funnel_delete_user(user.id).await
     }
 
     #[allow(dead_code)] // data-layer primitive; production paths use the
@@ -880,7 +857,7 @@ pub async fn add_user(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
             && tenant
-                .user_create_external(Some(&body.external_id))
+                .user_create_external(Some(&body.external_id), true)
                 .await
                 .is_ok()
         {
