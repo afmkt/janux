@@ -485,9 +485,10 @@ pub fn to_toml(report: &DumpReport) -> Result<String> {
 /// Build a per-tenant `TenantConfig`. Every tenant-level loader runs
 /// here: mail/SMS/social providers/signing keys/domains/OAuth2 clients
 /// and the RBAC policy graph. Decryption-bearing fields are gated on --secrets.
-/// Mail/SMS come from the source janux.toml's seed entry (file-based
-/// configuration — janux.toml is the single source of truth for them);
-/// everything else is tenant DATA read from the store.
+/// Mail/SMS come from the tenant's DRIVER ROWS (D2: the database is the
+/// source of truth — a row may carry runtime admin edits), with the source
+/// janux.toml's seed entry as the fallback for tenants that never
+/// bootstrapped a row; everything else is tenant DATA read from the store.
 async fn build_tenant_config(
     tenant: &mut crate::db::Tenant,
     id: &str,
@@ -496,8 +497,8 @@ async fn build_tenant_config(
 ) -> Result<TenantConfig> {
     Ok(TenantConfig {
         name: id.to_string(),
-        mail: mail_from_seed(seed_entry, secrets),
-        sms: sms_from_seed(seed_entry, secrets),
+        mail: load_mail_entry(tenant, seed_entry, secrets).await?,
+        sms: load_sms_entry(tenant, seed_entry, secrets).await?,
         social_providers: load_social_providers(tenant, secrets).await?,
         signing_keys: load_signing_keys(tenant, secrets).await?,
         domains: load_domains(tenant).await,
@@ -508,65 +509,111 @@ async fn build_tenant_config(
 
 // ─── Tenant-level loaders ─────────────────────────────────────────────────
 
-/// The tenant's mail config from the seed file, if any. Reports the *first
-/// configured* backend in the same priority order `build_mailer` uses
-/// (resend → zonemail → smtp); only that backend's transport fields are
-/// populated.
-fn mail_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<MailEntry> {
-    let cfg = dto?.mail_config()?;
-    if let Some(d) = &cfg.resend {
-        return Some(MailEntry {
-            backend: "resend".to_string(),
-            from: d.from.clone(),
-            resend_key: Some(redacted_or(d.resend_key.clone(), secrets)),
-            template: d.template.clone(),
-            verify_url: d.verify_url.clone(),
-            base_url: d.base_url.clone(),
-            api_token: None,
-            smtp: None,
-            status: Class::Portable,
-        });
+/// The tenant's mail config — D2: the driver ROW is the source of truth (it
+/// may carry runtime admin edits), with the seed file's config as the
+/// fallback for tenants that never bootstrapped a row. A row that fails
+/// reconstruction fails the dump LOUDLY — a dump that silently drops the
+/// tenant's mail credential is a migration trap.
+async fn load_mail_entry(
+    tenant: &mut crate::db::Tenant,
+    seed_entry: Option<&TenantDTO>,
+    secrets: bool,
+) -> Result<Option<MailEntry>> {
+    if let Some(row) = tenant.email_driver_row().await? {
+        let cfg = crate::driver::mail_config_from_row(&row)
+            .map_err(|e| anyhow::anyhow!("tenant '{}' mail driver row: {e}", tenant.name))?;
+        return Ok(mail_entry_from_config(&cfg, secrets));
     }
-    if let Some(d) = &cfg.zonemail {
-        return Some(MailEntry {
-            backend: "zonemail".to_string(),
-            from: d.from.clone(),
-            resend_key: None,
-            template: d.template.clone(),
-            verify_url: d.verify_url.clone(),
-            base_url: Some(d.base_url.clone()),
-            api_token: d.api_token.clone().map(|t| redacted_or(t, secrets)),
-            smtp: None,
-            status: Class::Portable,
-        });
-    }
-    if let Some(d) = &cfg.smtp {
-        return Some(MailEntry {
-            backend: "smtp".to_string(),
-            from: d.from.clone(),
-            resend_key: None,
-            template: d.template.clone(),
-            verify_url: d.verify_url.clone(),
-            base_url: None,
-            api_token: None,
-            smtp: Some(SmtpMailEntry {
-                host: d.host.clone(),
-                port: d.port,
-                user: d.user.clone(),
-                password: d.password.clone().map(|p| redacted_or(p, secrets)),
-                tls: d.tls.to_string(),
-                insecure: d.insecure,
-            }),
-            status: Class::Portable,
-        });
-    }
-    None
+    Ok(mail_from_seed(seed_entry, secrets))
 }
 
-/// The tenant's SMS (OTP) config from the seed file, if any.
-fn sms_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<SmsEntry> {
-    let d = dto?.sms_config()?;
-    Some(SmsEntry {
+/// The tenant's mail config from the seed file, if any.
+fn mail_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<MailEntry> {
+    let cfg = dto?.mail_config()?;
+    mail_entry_from_config(&cfg, secrets)
+}
+
+/// Map a resolved mail config to its dump entry: the SELECTED backend
+/// (`mail_backend` forces one, else the resend → zonemail → smtp priority —
+/// the same rule `build_mailer` applies), only that backend's transport
+/// fields populated, secrets gated on `--secrets`.
+fn mail_entry_from_config(
+    cfg: &crate::mailer::TenantMailConfig,
+    secrets: bool,
+) -> Option<MailEntry> {
+    match crate::mailer::selected_backend(cfg)? {
+        "resend" => {
+            let d = cfg.resend.as_ref()?;
+            Some(MailEntry {
+                backend: "resend".to_string(),
+                from: d.from.clone(),
+                resend_key: Some(redacted_or(d.resend_key.clone(), secrets)),
+                template: d.template.clone(),
+                verify_url: d.verify_url.clone(),
+                base_url: d.base_url.clone(),
+                api_token: None,
+                smtp: None,
+                status: Class::Portable,
+            })
+        }
+        "zonemail" => {
+            let d = cfg.zonemail.as_ref()?;
+            Some(MailEntry {
+                backend: "zonemail".to_string(),
+                from: d.from.clone(),
+                resend_key: None,
+                template: d.template.clone(),
+                verify_url: d.verify_url.clone(),
+                base_url: Some(d.base_url.clone()),
+                api_token: d.api_token.clone().map(|t| redacted_or(t, secrets)),
+                smtp: None,
+                status: Class::Portable,
+            })
+        }
+        "smtp" => {
+            let d = cfg.smtp.as_ref()?;
+            Some(MailEntry {
+                backend: "smtp".to_string(),
+                from: d.from.clone(),
+                resend_key: None,
+                template: d.template.clone(),
+                verify_url: d.verify_url.clone(),
+                base_url: None,
+                api_token: None,
+                smtp: Some(SmtpMailEntry {
+                    host: d.host.clone(),
+                    port: d.port,
+                    user: d.user.clone(),
+                    password: d.password.clone().map(|p| redacted_or(p, secrets)),
+                    tls: d.tls.to_string(),
+                    insecure: d.insecure,
+                }),
+                status: Class::Portable,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The tenant's SMS (OTP) config — D2: driver row first, seed file fallback.
+async fn load_sms_entry(
+    tenant: &mut crate::db::Tenant,
+    seed_entry: Option<&TenantDTO>,
+    secrets: bool,
+) -> Result<Option<SmsEntry>> {
+    if let Some(row) = tenant.sms_driver_row().await? {
+        let d = crate::driver::otp_config_from_row(&row)
+            .map_err(|e| anyhow::anyhow!("tenant '{}' SMS driver row: {e}", tenant.name))?;
+        return Ok(Some(sms_entry_from_dto(&d, secrets)));
+    }
+    Ok(seed_entry
+        .and_then(|d| d.sms_config())
+        .as_ref()
+        .map(|d| sms_entry_from_dto(d, secrets)))
+}
+
+fn sms_entry_from_dto(d: &crate::config::OTPDTO, secrets: bool) -> SmsEntry {
+    SmsEntry {
         api_key: redacted_or(d.api_key.clone(), secrets),
         api_secret: redacted_or(d.api_secret.clone(), secrets),
         template_code: d.template_code.clone(),
@@ -574,7 +621,7 @@ fn sms_from_seed(dto: Option<&TenantDTO>, secrets: bool) -> Option<SmsEntry> {
         region_id: d.region_id.clone(),
         endpoint: d.endpoint.clone(),
         status: Class::Portable,
-    })
+    }
 }
 
 /// Load every social login provider the tenant has registered.
@@ -990,6 +1037,68 @@ mod tests {
             redacted_or("s3cr3t".to_string(), false),
             REDACTED.to_string()
         );
+    }
+
+    /// D2: the dump prefers the tenant's driver ROW over the seed file's
+    /// config — the row is the source of truth (it may carry runtime admin
+    /// edits) — with secrets gated on `--secrets` exactly as before.
+    #[tokio::test]
+    async fn dump_prefers_the_driver_row_over_the_seed_file() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("dump-drv").await.expect("tenant");
+        let mut tenant = storage.tenant_by_id("dump-drv").expect("tenant");
+        let parts = crate::driver::validate_email_driver_body(
+            "zonemail",
+            &serde_json::json!({
+                "driver": "zonemail",
+                "base_url": "http://zonemail.test",
+                "from": "noreply@{domain}",
+                "template": "email-template.html",
+                "verify_url": "https://dump.test/login",
+                "api_token": "row-token",
+            }),
+        )
+        .expect("valid body");
+        tenant.set_email_driver(&parts).await.expect("row");
+
+        // The seed file claims a DIFFERENT backend — the row must win.
+        let seed_dto: crate::seed::TenantDTO = toml::from_str(r#"
+name = "dump-drv"
+domains = []
+
+[smtp]
+host = "smtp.seed.test"
+from = "seed@example.com"
+template = "email-template.html"
+verify_url = "https://seed.test/login"
+"#)
+        .expect("seed dto");
+
+        let entry = load_mail_entry(&mut tenant, Some(&seed_dto), false)
+            .await
+            .expect("load")
+            .expect("entry");
+        assert_eq!(entry.backend, "zonemail");
+        assert_eq!(entry.base_url.as_deref(), Some("http://zonemail.test"));
+        assert_eq!(entry.api_token.as_deref(), Some(REDACTED));
+        let opened = load_mail_entry(&mut tenant, Some(&seed_dto), true)
+            .await
+            .expect("load")
+            .expect("entry");
+        assert_eq!(opened.api_token.as_deref(), Some("row-token"));
+
+        // No row → the seed file's config is the fallback.
+        tenant.delete_email_driver().await.expect("delete");
+        let fallback = load_mail_entry(&mut tenant, Some(&seed_dto), false)
+            .await
+            .expect("load")
+            .expect("fallback");
+        assert_eq!(fallback.backend, "smtp");
+        assert_eq!(fallback.from, "seed@example.com");
     }
 
     /// Liveness: no factors at all → `NoFactor`, not `LockedOut`.

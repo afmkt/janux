@@ -775,11 +775,11 @@ pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response
     // even passkey — credential registration needs the tenant's user and
     // key stores), so the login page shows the "not provisioned" state.
     if provisioned {
-        // Mail/SMS backends are file-based config, resolved from the boot
-        // map before the tenant guard is taken (owned clones — no borrow
+        // Mail/SMS backends are DB-backed driver config (D2), resolved
+        // before the tenant guard is taken (owned clones — no borrow
         // crosses the guard).
-        let mail_cfg = state.mail_config(&domain);
-        let otp_cfg = state.otp_config(&domain);
+        let mail_cfg = state.mail_config(&domain).await;
+        let otp_cfg = state.otp_config(&domain).await;
         if let Some(mut tenant) = state.storage.tenant_by_domain(&domain) {
             dcr_enabled = tenant.dcr_enabled().await;
             captcha_enabled = tenant.captcha_enabled().await;

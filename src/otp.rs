@@ -491,9 +491,10 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         // verified anyway.
         let gate_key = crate::utils::verify_gate_key(&domain, &mobile);
         if crate::utils::verify_gate_allows(&gate_key).await {
-            // File-based SMS config, resolved from the boot map (an owned
-            // clone — no borrow crosses the tenant guard).
-            let otp_cfg = state.otp_config(domain.as_str());
+            // DB-backed SMS config (D2: domain → tenant → driver row,
+            // instance default as fallback), resolved before the tenant
+            // guard (an owned clone — no borrow crosses it).
+            let otp_cfg = state.otp_config(domain.as_str()).await;
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 // A tenant without SMS provider config fails closed with a
                 // clean error (same shape as the add flow) instead of
@@ -1261,9 +1262,10 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
         if !mobile.is_empty() {
-            // File-based SMS config, resolved from the boot map (an owned
-            // clone — no borrow crosses the tenant guard).
-            let otp_cfg = state.otp_config(domain.as_str());
+            // DB-backed SMS config (D2: domain → tenant → driver row,
+            // instance default as fallback), resolved before the tenant
+            // guard (an owned clone — no borrow crosses it).
+            let otp_cfg = state.otp_config(domain.as_str()).await;
             if let Some(mut tenant) = state.storage.tenant_by_domain(domain.as_ref()) {
                 if tenant.user_by_mobile(&mobile).await.is_ok() {
                     err_msg = "Mobile already in use".to_string();
@@ -1489,9 +1491,9 @@ pub async fn attach(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }));
         return;
     }
-    // File-based SMS config, resolved from the boot map before the tenant
-    // guard is taken (an owned clone — no borrow crosses the guard).
-    let otp_cfg = state.otp_config(domain.as_str());
+    // DB-backed SMS config (D2), resolved before the tenant guard is taken
+    // (an owned clone — no borrow crosses the guard).
+    let otp_cfg = state.otp_config(domain.as_str()).await;
     let mut tenant = match state.storage.tenant_by_domain(domain.as_ref()) {
         Some(t) => t,
         None => {

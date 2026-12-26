@@ -197,6 +197,26 @@ export type OpenapiConfigProviderPreset = {
 
 export type OpenapiDbHttpMethod = 'GET' | 'POST' | 'PUT' | 'OPTIONS' | 'DELETE' | 'PATCH' | 'CONNECT' | 'HEAD' | 'TRACE';
 
+export type OpenapiDriverEmailDriverData = {
+    driver: string;
+    from: string;
+    /**
+     * The driver-specific settings, DECRYPTED and JSON-serialized (see the
+     * endpoint summary for the trust model).
+     */
+    settings: string;
+    template: string;
+    verify_url: string;
+};
+
+export type OpenapiDriverSmsDriverData = {
+    driver: string;
+    /**
+     * The provider DTO, DECRYPTED and JSON-serialized.
+     */
+    settings: string;
+};
+
 export type OpenapiEmailAllEmailRequest = {
     /**
      * Optional target identifier: UUID, email, mobile, or external id.
@@ -1081,6 +1101,16 @@ export type OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_ = {
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_openapiDriverEmailDriverData_ = {
+    data: OpenapiDriverEmailDriverData;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiDriverSmsDriverData_ = {
+    data: OpenapiDriverSmsDriverData;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_ = {
     data: OpenapiOidcExtOidcTenantConfig;
     ok: boolean;
@@ -1698,6 +1728,117 @@ export type OpenapiAdminAllDomainsResponses = {
 };
 
 export type OpenapiAdminAllDomainsResponse = OpenapiAdminAllDomainsResponses[keyof OpenapiAdminAllDomainsResponses];
+
+export type OpenapiDriverAdminEmailDriverDeleteData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/email-driver/delete';
+};
+
+export type OpenapiDriverAdminEmailDriverDeleteErrors = {
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * No mail driver configured
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Storage failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminEmailDriverDeleteError = OpenapiDriverAdminEmailDriverDeleteErrors[keyof OpenapiDriverAdminEmailDriverDeleteErrors];
+
+export type OpenapiDriverAdminEmailDriverDeleteResponses = {
+    /**
+     * Mail driver deleted
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiDriverAdminEmailDriverDeleteResponse = OpenapiDriverAdminEmailDriverDeleteResponses[keyof OpenapiDriverAdminEmailDriverDeleteResponses];
+
+export type OpenapiDriverAdminEmailDriverGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/email-driver/get';
+};
+
+export type OpenapiDriverAdminEmailDriverGetErrors = {
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * No mail driver configured
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Storage or reconstruction failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminEmailDriverGetError = OpenapiDriverAdminEmailDriverGetErrors[keyof OpenapiDriverAdminEmailDriverGetErrors];
+
+export type OpenapiDriverAdminEmailDriverGetResponses = {
+    /**
+     * The stored driver config
+     */
+    200: OpenapiUtilsApiResponse_openapiDriverEmailDriverData_;
+};
+
+export type OpenapiDriverAdminEmailDriverGetResponse = OpenapiDriverAdminEmailDriverGetResponses[keyof OpenapiDriverAdminEmailDriverGetResponses];
+
+export type OpenapiDriverAdminEmailDriverSetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/email-driver/set';
+};
+
+export type OpenapiDriverAdminEmailDriverSetErrors = {
+    /**
+     * Invalid driver config (DTO validation / mutual exclusion)
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Storage failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminEmailDriverSetError = OpenapiDriverAdminEmailDriverSetErrors[keyof OpenapiDriverAdminEmailDriverSetErrors];
+
+export type OpenapiDriverAdminEmailDriverSetResponses = {
+    /**
+     * Mail driver stored
+     */
+    200: OpenapiUtilsApiResponse_openapiDriverEmailDriverData_;
+};
+
+export type OpenapiDriverAdminEmailDriverSetResponse = OpenapiDriverAdminEmailDriverSetResponses[keyof OpenapiDriverAdminEmailDriverSetResponses];
 
 export type OpenapiEmailAttachData = {
     body: OpenapiEmailAttachEmailRequest;
@@ -2949,6 +3090,117 @@ export type OpenapiProvisionUpdateTargetSecretResponses = {
 };
 
 export type OpenapiProvisionUpdateTargetSecretResponse = OpenapiProvisionUpdateTargetSecretResponses[keyof OpenapiProvisionUpdateTargetSecretResponses];
+
+export type OpenapiDriverAdminSmsDriverDeleteData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/sms-driver/delete';
+};
+
+export type OpenapiDriverAdminSmsDriverDeleteErrors = {
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * No SMS driver configured
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Storage failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminSmsDriverDeleteError = OpenapiDriverAdminSmsDriverDeleteErrors[keyof OpenapiDriverAdminSmsDriverDeleteErrors];
+
+export type OpenapiDriverAdminSmsDriverDeleteResponses = {
+    /**
+     * SMS driver deleted
+     */
+    200: OpenapiUtilsApiResponse____;
+};
+
+export type OpenapiDriverAdminSmsDriverDeleteResponse = OpenapiDriverAdminSmsDriverDeleteResponses[keyof OpenapiDriverAdminSmsDriverDeleteResponses];
+
+export type OpenapiDriverAdminSmsDriverGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/sms-driver/get';
+};
+
+export type OpenapiDriverAdminSmsDriverGetErrors = {
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * No SMS driver configured
+     */
+    404: OpenapiUtilsApiProblem;
+    /**
+     * Storage or reconstruction failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminSmsDriverGetError = OpenapiDriverAdminSmsDriverGetErrors[keyof OpenapiDriverAdminSmsDriverGetErrors];
+
+export type OpenapiDriverAdminSmsDriverGetResponses = {
+    /**
+     * The stored driver config
+     */
+    200: OpenapiUtilsApiResponse_openapiDriverSmsDriverData_;
+};
+
+export type OpenapiDriverAdminSmsDriverGetResponse = OpenapiDriverAdminSmsDriverGetResponses[keyof OpenapiDriverAdminSmsDriverGetResponses];
+
+export type OpenapiDriverAdminSmsDriverSetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/sms-driver/set';
+};
+
+export type OpenapiDriverAdminSmsDriverSetErrors = {
+    /**
+     * Invalid driver config (DTO validation)
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * No valid session
+     */
+    401: OpenapiUtilsApiProblem;
+    /**
+     * Caller is not an admin
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Storage failure
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiDriverAdminSmsDriverSetError = OpenapiDriverAdminSmsDriverSetErrors[keyof OpenapiDriverAdminSmsDriverSetErrors];
+
+export type OpenapiDriverAdminSmsDriverSetResponses = {
+    /**
+     * SMS driver stored
+     */
+    200: OpenapiUtilsApiResponse_openapiDriverSmsDriverData_;
+};
+
+export type OpenapiDriverAdminSmsDriverSetResponse = OpenapiDriverAdminSmsDriverSetResponses[keyof OpenapiDriverAdminSmsDriverSetResponses];
 
 export type OpenapiSocialAllOauth2Data = {
     body: OpenapiSocialAllIdentityRequest;

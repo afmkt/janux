@@ -326,6 +326,23 @@ pub struct JanuxConfig {
     pub database_url: Option<String>,
     pub bind: BindConfig,
     pub seed: Option<Vec<TenantDTO>>,
+    /// Instance-level DEFAULT mail/SMS driver config (Q5): the fallback
+    /// applied to tenants with no driver row of their own (D2) — runtime
+    /// tenants (`admin/tenant/create`) get email/SMS capability from here,
+    /// config-only, no restart. Same shape as the per-tenant seed sections:
+    /// `mail_backend` forces one backend, else the resend → zonemail → smtp
+    /// priority picks. A tenant's own row (seed-bootstrapped or
+    /// admin-set) always wins over these.
+    #[serde(default)]
+    pub mail_backend: Option<String>,
+    #[serde(default)]
+    pub resend: Option<crate::config::ResendDTO>,
+    #[serde(default)]
+    pub zonemail: Option<crate::config::ZonemailDTO>,
+    #[serde(default)]
+    pub smtp: Option<crate::config::SmtpRelayDTO>,
+    #[serde(default)]
+    pub alisms: Option<crate::config::OTPDTO>,
     #[serde(default)]
     pub encryption_key: Option<String>,
     /// Whether `X-Forwarded-Host` / `X-Forwarded-Uri` / `X-Forwarded-Method`
@@ -468,10 +485,15 @@ pub struct ServerStateInner {
     // not apply to them. Edit the file, restart, done.
     /// domain -> session settings (`cookie_scope` / `redirect_url`).
     pub session_settings: dashmap::DashMap<String, crate::config::SessionDTO>,
-    /// domain -> resolved mail-backend config (`[seed.smtp]` & co).
-    pub mail: dashmap::DashMap<String, crate::mailer::TenantMailConfig>,
-    /// domain -> SMS (Aliyun OTP) config (`[seed.alisms]`).
-    pub sms: dashmap::DashMap<String, crate::config::OTPDTO>,
+    /// Instance-level DEFAULT mail driver config (Q5) — the fallback for
+    /// tenants with no `EmailDriver` row of their own. D2: lookups resolve
+    /// domain → tenant → driver row; this is what a runtime tenant (created
+    /// via `admin/tenant/create`, no seed entry) gets its email capability
+    /// from — config-only, no restart. A tenant's own row always wins.
+    /// `None` = no instance default.
+    pub instance_mail: Option<crate::mailer::TenantMailConfig>,
+    /// Instance-level DEFAULT SMS driver config (Q5), same fallback rule.
+    pub instance_otp: Option<crate::config::OTPDTO>,
     /// domain -> admin picker's social-provider presets.
     pub presets: dashmap::DashMap<String, Vec<crate::config::ProviderPreset>>,
     /// When a forwarded forward-auth probe is unauthenticated, respond 303 to
@@ -582,18 +604,40 @@ impl ServerState {
         // the seed loop below (through each domain's chain).
         crate::email::validate_template("email-template.html", None)
             .map_err(|e| anyhow::anyhow!("embedded email-template.html does not parse: {e}"))?;
-        // File-based per-domain config, resolved once here. Mail/SMS/presets
-        // are tenant-level in the seed file but keyed by domain below: every
-        // request path resolves domain → tenant anyway, and a tenant whose
-        // domains are not seeded is unreachable regardless.
+        // File-based per-domain config, resolved once here. Session settings
+        // and presets are tenant-level in the seed file but keyed by domain
+        // below: every request path resolves domain → tenant anyway, and a
+        // tenant whose domains are not seeded is unreachable regardless.
+        // Mail/SMS driver config is NOT mapped here — D2 moved it to the
+        // database: seed entries bootstrap driver rows in `TenantDTO::save`,
+        // and lookups resolve domain → tenant → row at ceremony time.
         let session_settings = dashmap::DashMap::new();
-        let mail = dashmap::DashMap::new();
-        let sms = dashmap::DashMap::new();
         let presets = dashmap::DashMap::new();
+        // Q5: the instance-level DEFAULT driver config — the fallback for
+        // tenants with no driver row of their own (a runtime tenant gets
+        // email capability from this, config-only, no restart). Tenant rows
+        // always win.
+        let instance_mail = {
+            let cfg = crate::mailer::TenantMailConfig {
+                forced: config.mail_backend.clone(),
+                resend: config.resend.clone(),
+                zonemail: config.zonemail.clone(),
+                smtp: config.smtp.clone(),
+            };
+            if cfg.forced.is_some()
+                || cfg.resend.is_some()
+                || cfg.zonemail.is_some()
+                || cfg.smtp.is_some()
+            {
+                Some(cfg)
+            } else {
+                None
+            }
+        };
+        let instance_otp = config.alisms.clone();
         if let Some(seeds) = &config.seed {
             for t in seeds {
                 let mail_cfg = t.mail_config();
-                let sms_cfg = t.sms_config();
                 let tenant_presets = t.presets();
                 // D3 boot validation: a zonemail config referencing a LABELLED
                 // API key must name a live, role-carrying key in THIS tenant —
@@ -655,6 +699,9 @@ impl ServerState {
                         // wins), as resolved through this domain's chain,
                         // must parse — fail-closed. No backend configured =
                         // no template to validate.
+                        // (D2: the seed file stays boot-validated even
+                        // though the LOOKUP path is now the DB row — a typo'd
+                        // template must not wait for the first ceremony.)
                         if let Some(mailer) = crate::mailer::build_mailer(m) {
                             crate::email::validate_template(
                                 mailer.common().template.as_str(),
@@ -664,10 +711,6 @@ impl ServerState {
                                 anyhow::anyhow!("invalid email template at domain {}: {e}", d.id)
                             })?;
                         }
-                        mail.insert(d.id.clone(), m.clone());
-                    }
-                    if let Some(o) = &sms_cfg {
-                        sms.insert(d.id.clone(), o.clone());
                     }
                     if !tenant_presets.is_empty() {
                         presets.insert(d.id.clone(), tenant_presets.clone());
@@ -682,8 +725,8 @@ impl ServerState {
                 forward_auth_redirect,
                 pages_dirs,
                 session_settings,
-                mail,
-                sms,
+                instance_mail,
+                instance_otp,
                 presets,
             }),
         })
@@ -700,16 +743,50 @@ impl ServerState {
             .unwrap_or_default()
     }
 
-    /// The resolved mail-backend config for a domain (file-based, boot-time).
-    /// `None` = no backend configured — the email factor is unavailable.
-    pub fn mail_config(&self, domain: &str) -> Option<crate::mailer::TenantMailConfig> {
-        self.mail.get(domain).map(|r| r.value().clone())
+    /// The resolved mail-backend config for a domain. D2: the DATABASE is
+    /// the source of truth — domain → tenant → `EmailDriver` row — with the
+    /// instance-level default (Q5) as the fallback for tenants with no row.
+    /// A row that fails reconstruction fails THIS tenant's email factor at
+    /// ceremony time, loudly (D2: the failure mode moved from boot to
+    /// tenant) — never silently, never instance-wide. `None` = no backend
+    /// configured anywhere: the email factor is unavailable.
+    pub async fn mail_config(&self, domain: &str) -> Option<crate::mailer::TenantMailConfig> {
+        let mut tenant = self.storage.tenant_by_domain(domain)?;
+        match tenant.email_driver_row().await {
+            Ok(Some(row)) => match crate::driver::mail_config_from_row(&row) {
+                Ok(cfg) => Some(cfg),
+                Err(e) => {
+                    tracing::error!(domain, error = %e, "mail driver row is invalid");
+                    None
+                }
+            },
+            Ok(None) => self.instance_mail.clone(),
+            Err(e) => {
+                tracing::error!(domain, error = %e, "mail driver lookup failed");
+                None
+            }
+        }
     }
 
-    /// The SMS (Aliyun OTP) config for a domain, if the seed file carries
-    /// one for the owning tenant.
-    pub fn otp_config(&self, domain: &str) -> Option<crate::config::OTPDTO> {
-        self.sms.get(domain).map(|r| r.value().clone())
+    /// The SMS (Aliyun OTP) config for a domain — D2/Q5: same resolution
+    /// (domain → tenant → `SMSDriver` row) and instance-default fallback as
+    /// [`ServerState::mail_config`].
+    pub async fn otp_config(&self, domain: &str) -> Option<crate::config::OTPDTO> {
+        let mut tenant = self.storage.tenant_by_domain(domain)?;
+        match tenant.sms_driver_row().await {
+            Ok(Some(row)) => match crate::driver::otp_config_from_row(&row) {
+                Ok(cfg) => Some(cfg),
+                Err(e) => {
+                    tracing::error!(domain, error = %e, "SMS driver row is invalid");
+                    None
+                }
+            },
+            Ok(None) => self.instance_otp.clone(),
+            Err(e) => {
+                tracing::error!(domain, error = %e, "SMS driver lookup failed");
+                None
+            }
+        }
     }
 
     /// The admin picker's social-provider presets for a domain.
@@ -833,15 +910,17 @@ domains = [{{ id = "good.test", cors = [] }}]
         assert_eq!(orphans, vec!["stray-dir".to_string()]);
     }
 
-    /// The file-based per-domain maps are fed ONLY by the seed config:
-    /// session settings, the mail backend, the SMS config and the picker
-    /// presets all resolve at boot — nothing is stored, nothing is seeded,
-    /// and `on_conflict` has no say in any of it. An unknown domain reads
-    /// as the documented defaults.
+    /// The file-based boot config (session settings, picker presets) is fed
+    /// ONLY by the seed config — nothing is stored, and `on_conflict` has no
+    /// say in it. Mail/SMS driver config is D2 now: the seed file BOOTSTRAPS
+    /// the tenant's driver rows (`TenantDTO::save`), and the lookups resolve
+    /// domain → tenant → row. An unknown domain reads as the documented
+    /// defaults.
     #[tokio::test]
     async fn create_with_resolves_the_file_based_boot_maps() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path())
+        let mut storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
         let dto: crate::seed::TenantDTO = toml::from_str(r#"
@@ -870,30 +949,37 @@ presets = [{ name = "Google", issuer_url = "https://accounts.google.com" }]
             seed: Some(vec![dto]),
             ..JanuxConfig::default()
         };
+        // The production seeding path: `Storage::seed` saves every entry
+        // (D2: mail/SMS bootstrap their driver rows) and REBUILDS the
+        // router from the database — the same flow main.rs runs.
+        let storage = storage.seed(&config).await.expect("seed");
         let state = ServerState::create_with(storage, false, false, &config)
             .await
             .expect("state");
 
-        // Session settings resolve per domain.
+        // Session settings resolve per domain (still file-based).
         let session = state.session_config("app.boot.test");
         assert_eq!(
             session.redirect_url.as_deref(),
             Some("https://auth.boot.test")
         );
         assert_eq!(session.cookie_scope.as_deref(), Some("boot.test"));
-        // The mail backend resolves to the SMTP relay.
-        let mail = state.mail_config("app.boot.test").expect("mail config");
+        // The mail backend resolves from the BOOTSTRAPPED DB row (D2).
+        let mail = state.mail_config("app.boot.test").await.expect("mail config");
         assert_eq!(mail.smtp.as_ref().expect("smtp").host, "mail.boot.test");
-        // The SMS config resolves.
-        assert_eq!(state.otp_config("app.boot.test").expect("otp").api_key, "k");
+        // The SMS config resolves from the bootstrapped row too.
+        assert_eq!(
+            state.otp_config("app.boot.test").await.expect("otp").api_key,
+            "k"
+        );
         // The picker presets resolve.
         let presets = state.presets_for("app.boot.test");
         assert_eq!(presets.len(), 1);
         assert_eq!(presets[0].name, "Google");
 
         // An unknown domain reads as the defaults.
-        assert!(state.mail_config("other.test").is_none());
-        assert!(state.otp_config("other.test").is_none());
+        assert!(state.mail_config("other.test").await.is_none());
+        assert!(state.otp_config("other.test").await.is_none());
         assert!(state.presets_for("other.test").is_empty());
         let none = state.session_config("other.test");
         assert!(none.redirect_url.is_none() && none.cookie_scope.is_none());
@@ -995,7 +1081,7 @@ api_key_label = "mailer"
         }
         // Revoked: loud failure — never revived at boot (Q3).
         {
-            let (mut storage, _tmp, config) = seeded(good_keys, "").await;
+            let (storage, _tmp, config) = seeded(good_keys, "").await;
             {
                 let mut tenant = storage.tenant_by_id("zboot").expect("tenant");
                 let root = tenant.user("root").await.expect("root");
@@ -1025,13 +1111,39 @@ api_key_label = "mailer"
                 Err(e) => assert!(e.to_string().contains("lacks the required role"), "{e:#}"),
             }
         }
-        // Mutual exclusion: `api_token` + `api_key_label` is a contradiction.
+        // Mutual exclusion: `api_token` + `api_key_label` is a contradiction —
+        // D2's seed bootstrap validates through the same boundary as admin
+        // mutations, so it fails loudly AT SEED TIME, before any boot map is
+        // built.
         {
-            let (storage, _tmp, config) = seeded(good_keys, "api_token = \"pasted-token\"").await;
-            match ServerState::create_with(storage, false, false, &config).await {
-                Ok(_) => panic!("both credential fields must fail the boot"),
-                Err(e) => assert!(e.to_string().contains("mutually exclusive"), "{e:#}"),
-            }
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let mut storage = crate::db::Storage::init(tmp.path())
+                .await
+                .expect("storage init");
+            let raw = r#"
+name = "zboot"
+domains = [{ id = "z.boot.test", cors = [] }]
+roles = ["root", "mail-write"]
+policies = []
+users = [{ external_id = "root", active = true, roles = ["root", "mail-write"] }]
+
+[zonemail]
+base_url = "http://zonemail.test"
+from = "noreply@z.boot.test"
+template = "email-template.html"
+verify_url = "https://z.boot.test/login"
+api_key_label = "mailer"
+api_token = "pasted-token"
+"#;
+            let dto: crate::seed::TenantDTO = toml::from_str(raw).expect("dto parses");
+            let err = dto
+                .save(&mut storage, OnConflict::Warning)
+                .await
+                .expect_err("both credential fields must fail the seed");
+            assert!(
+                err.to_string().contains("mutually exclusive"),
+                "{err:#}"
+            );
         }
     }
 

@@ -1075,6 +1075,36 @@ async fn migrate_api_key_label_unique(path: &Path) {
     }
 }
 
+/// D2 driver-tables micro-migration: creates the `email_drivers` /
+/// `sms_drivers` tables (+ their one-row-per-tenant unique indexes) on
+/// databases that predate database-backed mail/SMS config. Same slot and
+/// tolerance rules as [`migrate_provision_tables`]: `push_schema` creates
+/// them from the models on a FRESH db (this is then a no-op), while an
+/// UPGRADED db rolls the CREATE TABLE batch back wholesale and needs this to
+/// add the new tables. Default local file only, like the rest.
+async fn migrate_driver_tables(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            r#"CREATE TABLE IF NOT EXISTS "email_drivers" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "driver" TEXT NOT NULL, "from" TEXT NOT NULL, "template" TEXT NOT NULL, "verify_url" TEXT NOT NULL, "settings" TEXT NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS "uniq_email_drivers_tenant" ON "email_drivers" ("tenant_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "sms_drivers" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "driver" TEXT NOT NULL, "settings" TEXT NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS "uniq_sms_drivers_tenant" ON "sms_drivers" ("tenant_id")"#,
+        ] {
+            conn.execute(sql, ()).await?;
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        tracing::warn!(
+            db = %path.display(),
+            "driver-tables migration skipped: {e}"
+        );
+    }
+}
+
 /// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
 /// so the OIDC rows it still owned have been lifted onto their columns by
 /// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
@@ -1241,6 +1271,7 @@ async fn open_shared_db(
     if database_url.is_none() {
         migrate_provision_tables(default_path).await;
         migrate_api_key_label_unique(default_path).await;
+        migrate_driver_tables(default_path).await;
     }
     Ok(db)
 }

@@ -227,6 +227,34 @@ template = "email-template.html"
 verify_url = "https://localhost/login"
 tls = "plain"
 
+# ── Where this config LIVES (D2) ─────────────────────────────────────────────
+# Mail/SMS backend config is DATABASE-backed: the [[seed]] entries bootstrap
+# the tenant's driver rows on first boot (and follow `on_conflict` on later
+# boots — `warning` keeps the row and logs drift, `update` re-converges it).
+# Runtime mutation is the admin API: POST /api/v1/admin/email-driver/set
+# (+ get / delete; same trio for sms-driver). `janux dump` reads the rows.
+#
+# Instance-level DEFAULTS (Q5) — the same shapes as the per-tenant sections,
+# at the TOP level of this file — apply to any tenant with no driver row of
+# its own (e.g. runtime tenants created via admin/tenant/create, which then
+# can send their first admin's magic link with no restart). A tenant's own
+# row always wins:
+#
+# mail_backend = "zonemail"
+# [zonemail]
+# base_url = "http://zonemail:8081"
+# from = "noreply@{domain}"   # `{domain}` derives the per-request sender (Q1)
+# template = "email-template.html"
+# verify_url = "https://localhost/login"
+# api_key_label = "mailer"    # labelled janux API key — must carry "mail-write"
+# [alisms]
+# api_key = "..."
+# api_secret = "..."
+# template_code = "..."
+# sign_name = "..."
+# region_id = "cn-shanghai"
+# endpoint = "dysmsapi.aliyuncs.com"
+
 # ── Alternative mail backends (commented; enable one to replace Mailpit) ───────
 # The email factor uses the FIRST configured backend in priority order
 # resend -> zonemail -> smtp, or whichever `mail_backend` names above.

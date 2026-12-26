@@ -703,10 +703,11 @@ async fn prepare_magic_link<'a>(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = email_subject(lang, pages, false);
-    // D3: a zonemail config referencing a labelled key resolves it HERE —
-    // live label → token, expired → rotated in place, dead label → the
-    // ceremony fails loudly (no silent mail degradation).
-    let mail_cfg = crate::mailer::resolve_labelled_mail_config(tenant, mail).await?;
+    // D2/D3/Q1: the driver config is prepared HERE — the `{domain}` sender
+    // template is derived, and a zonemail config referencing a labelled key
+    // resolves it (live → token, expired → rotated in place, dead label →
+    // the ceremony fails loudly; no silent mail degradation).
+    let mail_cfg = crate::mailer::prepare_mail_config(tenant, mail, domain).await?;
     let mailer = mail_cfg
         .as_ref()
         .and_then(build_mailer)
@@ -826,9 +827,10 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         }
-        // File-based mail config, resolved before the tenant guard is
-        // taken (an owned clone — no borrow crosses the guard).
-        let mail_cfg = state.mail_config(domain.as_str());
+        // DB-backed mail config (D2: domain → tenant → driver row, with
+        // the instance default as fallback), resolved before the tenant
+        // guard is taken (an owned clone — no borrow crosses the guard).
+        let mail_cfg = state.mail_config(domain.as_str()).await;
         // #6: request-time language signal — the SPA's active locale,
         // Accept-Language fallback, validated against the locale index.
         let lang = resolve_lang(
@@ -1506,9 +1508,10 @@ async fn prepare_add_email_ceremony(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = email_subject(lang, pages, true);
-    // D3: as the magic-link ceremony — the labelled key resolves here, and a
-    // dead label fails the add-email ceremony loudly.
-    let mail_cfg = crate::mailer::resolve_labelled_mail_config(tenant, mail).await?;
+    // D2/D3/Q1: as the magic-link ceremony — sender derivation and labelled-
+    // key resolution happen here, and a dead label fails the add-email
+    // ceremony loudly.
+    let mail_cfg = crate::mailer::prepare_mail_config(tenant, mail, domain).await?;
     let mailer = mail_cfg
         .as_ref()
         .and_then(build_mailer)
@@ -1662,9 +1665,9 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
         if !email.is_empty() {
-            // File-based mail config, resolved before the tenant guard is
-            // taken (an owned clone — no borrow crosses the guard).
-            let mail_cfg = state.mail_config(domain.as_str());
+            // DB-backed mail config (D2), resolved before the tenant guard
+            // is taken (an owned clone — no borrow crosses the guard).
+            let mail_cfg = state.mail_config(domain.as_str()).await;
             // #6: request-time language signal, as in `request`.
             let lang = resolve_lang(
                 req_request.lang.as_deref(),
@@ -2900,7 +2903,7 @@ mod tests {
         // rest), matching the social test envs.
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let storage = crate::db::Storage::init(tmp.path())
+        let mut storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
         storage.new_tenant("test-tenant").await.expect("tenant");
@@ -2915,9 +2918,9 @@ mod tests {
                 .await
                 .expect("signing key");
         }
-        // Mail config is FILE-BASED: the boot map is fed from the seed
-        // config exactly as a real deployment's janux.toml feeds it — the
-        // config store no longer exists.
+        // D2: the seed config BOOTSTRAPS the tenant's driver row — save it
+        // exactly as a real deployment's janux.toml seeds it, and the
+        // ceremony-time lookup resolves the row.
         let dto: crate::seed::TenantDTO = toml::from_str(&format!(
             r#"
 name = "test-tenant"
@@ -2932,6 +2935,9 @@ base_url = "{base_url}"
 "#
         ))
         .expect("seed dto parses");
+        dto.save(&mut storage, crate::config::OnConflict::Warning)
+            .await
+            .expect("seed");
         let config = crate::server::JanuxConfig {
             seed: Some(vec![dto]),
             ..Default::default()

@@ -777,6 +777,46 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::apikey::admin_revoke),
                 )
+                // mail/SMS driver (D2) — database-backed driver config,
+                // TENANT-level: the request domain's owning tenant owns the
+                // row (set/get/delete). Admin-gated + audited like the other
+                // management endpoints. `get` returns the full config incl.
+                // secrets: the caller is an admin managing this instance's
+                // own credential (the same trust level as janux.toml).
+                .push(
+                    Router::with_path("email-driver/set")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::driver::admin_email_driver_set),
+                )
+                .push(
+                    Router::with_path("email-driver/get")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::driver::admin_email_driver_get),
+                )
+                .push(
+                    Router::with_path("email-driver/delete")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::driver::admin_email_driver_delete),
+                )
+                .push(
+                    Router::with_path("sms-driver/set")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::driver::admin_sms_driver_set),
+                )
+                .push(
+                    Router::with_path("sms-driver/get")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::driver::admin_sms_driver_get),
+                )
+                .push(
+                    Router::with_path("sms-driver/delete")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::driver::admin_sms_driver_delete),
+                )
                 // oauth2 client (G8 follow-up)
                 .push(
                     Router::with_path("oauth2client/list")

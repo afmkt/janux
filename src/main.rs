@@ -9,6 +9,7 @@ mod cors;
 mod crypto;
 mod db;
 mod domain;
+mod driver;
 mod dump;
 mod email;
 mod idp;
@@ -359,9 +360,10 @@ async fn main() {
             eprintln!("--secrets requires --yes (decrypting and printing secrets is not silent)");
             std::process::exit(2);
         }
-        // Mail/SMS config is file-based: the dump reports what this
-        // janux.toml's seed entries declare — janux.toml is the source of
-        // truth for it, never a database row.
+        // D2: mail/SMS config comes from the tenant's DRIVER ROWS (the
+        // database is the source of truth — a row may carry runtime admin
+        // edits); this janux.toml's seed entries are the fallback for
+        // tenants that never bootstrapped a row.
         let seed: &[crate::seed::TenantDTO] = server_config.seed.as_deref().unwrap_or(&[]);
         let report = dump::dump_data_dir(
             Path::new(&server_config.data_dir),

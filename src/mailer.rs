@@ -339,34 +339,65 @@ pub fn build_mailer(cfg: &TenantMailConfig) -> Option<Box<dyn Mailer>> {
     }
 }
 
-/// D3: resolve a zonemail config's labelled-API-key reference into a LIVE
-/// token at send time, returning the config to build the mailer from:
+/// Q1: the driver config's `from` may be a SENDER TEMPLATE — `{domain}` is
+/// replaced with the requesting domain at ceremony time, so
+/// `noreply@{domain}` is the zero-config per-tenant sender (a tenant-chosen
+/// sender later rides a nullable override column, no schema pain). Configs
+/// without the placeholder pass through unchanged; derivation is idempotent
+/// (a derived address carries no placeholder left).
+pub fn derive_sender_template(cfg: &mut TenantMailConfig, domain: &str) {
+    let derive = |from: &str| from.replace("{domain}", domain);
+    match selected_backend(cfg) {
+        Some("resend") => {
+            if let Some(d) = cfg.resend.as_mut() {
+                d.from = derive(&d.from);
+            }
+        }
+        Some("zonemail") => {
+            if let Some(d) = cfg.zonemail.as_mut() {
+                d.from = derive(&d.from);
+            }
+        }
+        Some("smtp") => {
+            if let Some(d) = cfg.smtp.as_mut() {
+                d.from = derive(&d.from);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The ceremony-side preparation of a mail config, returning what to build
+/// the mailer from:
 ///
 /// - `None` config → `None` (no backend configured).
-/// - Any other backend, or zonemail WITHOUT `api_key_label` (static
-///   `api_token` path) → the config unchanged.
-/// - Zonemail WITH `api_key_label` → resolve the label through the tenant's
-///   registry ([`Tenant::resolve_labelled_token`]: live → token, expired →
-///   rotate IN PLACE, revoked/missing/owner-gone → `Err`) and stamp the
-///   resolved token into a clone of the config. The token never leaves this
-///   path — it is stamped into the mailer, never logged or returned to a
-///   caller that could show it.
+/// - The `{domain}` sender template is derived for `domain` (Q1) — every
+///   backend, before construction.
+/// - D3: a zonemail config WITH `api_key_label` resolves the label through
+///   the tenant's registry ([`Tenant::resolve_labelled_token`]: live →
+///   token, expired → rotate IN PLACE, revoked/missing/owner-gone → `Err`)
+///   and stamps the resolved token into the config. The token never leaves
+///   this path — it is stamped into the mailer, never logged or returned to
+///   a caller that could show it. Any other backend (or zonemail with a
+///   static `api_token` / no label) passes through unchanged.
 ///
 /// `Err` = the ceremony must fail LOUDLY: a mailer with a dead credential
 /// must not silently degrade into "email sent, nobody got it".
-pub async fn resolve_labelled_mail_config(
+pub async fn prepare_mail_config(
     tenant: &mut crate::db::Tenant,
     cfg: Option<&TenantMailConfig>,
+    domain: &str,
 ) -> Result<Option<TenantMailConfig>, String> {
     let Some(cfg) = cfg else { return Ok(None) };
-    if selected_backend(cfg) != Some("zonemail") {
-        return Ok(Some(cfg.clone()));
+    let mut cfg = cfg.clone();
+    derive_sender_template(&mut cfg, domain);
+    if selected_backend(&cfg) != Some("zonemail") {
+        return Ok(Some(cfg));
     }
     let Some(label) = cfg.zonemail.as_ref().and_then(|z| z.api_key_label.as_deref()) else {
-        return Ok(Some(cfg.clone()));
+        return Ok(Some(cfg));
     };
     let token = tenant.resolve_labelled_token(label).await?;
-    let mut cfg = cfg.clone();
     cfg.zonemail
         .as_mut()
         .expect("zonemail selected implies a zonemail config")

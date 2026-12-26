@@ -334,6 +334,50 @@
         ],
         "type": "string"
       },
+      "openapi.driver.EmailDriverData": {
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "settings": {
+            "description": "The driver-specific settings, DECRYPTED and JSON-serialized (see the\nendpoint summary for the trust model).",
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "verify_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver",
+          "from",
+          "template",
+          "verify_url",
+          "settings"
+        ],
+        "type": "object"
+      },
+      "openapi.driver.SmsDriverData": {
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "settings": {
+            "description": "The provider DTO, DECRYPTED and JSON-serialized.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver",
+          "settings"
+        ],
+        "type": "object"
+      },
       "openapi.email.AllEmailRequest": {
         "properties": {
           "identifier": {
@@ -2185,6 +2229,36 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse<openapi.driver.EmailDriverData>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.driver.EmailDriverData"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.driver.SmsDriverData>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.driver.SmsDriverData"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse<openapi.oidc_ext.OidcTenantConfig>": {
         "properties": {
           "data": {
@@ -3464,6 +3538,180 @@
           }
         },
         "summary": "Return all domains in a tenant"
+      }
+    },
+    "/api/v1/admin/email-driver/delete": {
+      "post": {
+        "operationId": "openapi.driver.admin_email_driver_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "Mail driver deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No mail driver configured"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage failure"
+          }
+        },
+        "summary": "Delete the tenant's mail-driver config (admin)"
+      }
+    },
+    "/api/v1/admin/email-driver/get": {
+      "get": {
+        "operationId": "openapi.driver.admin_email_driver_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.EmailDriverData>"
+                }
+              }
+            },
+            "description": "The stored driver config"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No mail driver configured"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage or reconstruction failure"
+          }
+        },
+        "summary": "Read the tenant's mail-driver config (admin; full config incl. secrets)"
+      }
+    },
+    "/api/v1/admin/email-driver/set": {
+      "post": {
+        "operationId": "openapi.driver.admin_email_driver_set",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.EmailDriverData>"
+                }
+              }
+            },
+            "description": "Mail driver stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid driver config (DTO validation / mutual exclusion)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage failure"
+          }
+        },
+        "summary": "Set the tenant's mail-driver config (admin) — validated DTO, upserted row"
       }
     },
     "/api/v1/admin/email/attach": {
@@ -5437,6 +5685,180 @@
           }
         },
         "summary": "Rotate a SCIM provisioning target's bearer token"
+      }
+    },
+    "/api/v1/admin/sms-driver/delete": {
+      "post": {
+        "operationId": "openapi.driver.admin_sms_driver_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                }
+              }
+            },
+            "description": "SMS driver deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No SMS driver configured"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage failure"
+          }
+        },
+        "summary": "Delete the tenant's SMS-driver config (admin)"
+      }
+    },
+    "/api/v1/admin/sms-driver/get": {
+      "get": {
+        "operationId": "openapi.driver.admin_sms_driver_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.SmsDriverData>"
+                }
+              }
+            },
+            "description": "The stored driver config"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No SMS driver configured"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage or reconstruction failure"
+          }
+        },
+        "summary": "Read the tenant's SMS-driver config (admin; full config incl. secrets)"
+      }
+    },
+    "/api/v1/admin/sms-driver/set": {
+      "post": {
+        "operationId": "openapi.driver.admin_sms_driver_set",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.SmsDriverData>"
+                }
+              }
+            },
+            "description": "SMS driver stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Invalid driver config (DTO validation)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "No valid session"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Caller is not an admin"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Storage failure"
+          }
+        },
+        "summary": "Set the tenant's SMS-driver config (admin) — validated DTO, upserted row"
       }
     },
     "/api/v1/admin/social/list": {

@@ -3,7 +3,7 @@ use anyhow::Result;
 use salvo::oapi::ToSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ResendDTO {
     pub from: String,
     pub resend_key: String,
@@ -44,7 +44,7 @@ pub struct SessionDTO {
     pub cookie_scope: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[allow(clippy::upper_case_acronyms)] // OTP is a domain acronym
 pub struct OTPDTO {
     pub api_secret: String,
@@ -67,7 +67,7 @@ pub struct OTPDTO {
 /// Zonemail's `[outbound]` table. Defaults to `Required` (STARTTLS on the
 /// submission port) — the secure posture for an auth server that ships magic
 /// links; a local/dev relay that speaks no TLS sets `tls = "plain"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SmtpTls {
     /// Clear text, no TLS. Dev/localhost relays only — never for production.
@@ -96,7 +96,7 @@ impl std::fmt::Display for SmtpTls {
 /// (github.com/afmkt/zonemail). Janux POSTs `/{base_url}/mail`, which enqueues
 /// a durable delivery job — the fast, non-blocking path. Its wire contract is
 /// janux's own `{ ok, data }` envelope, so parsing is trivial.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ZonemailDTO {
     pub base_url: String,
     pub from: String,
@@ -123,7 +123,7 @@ pub struct ZonemailDTO {
 /// message to an operator-configured `host:port` (optionally authenticated),
 /// never to a recipient's MX — MX resolution + delivery reputation belong to a
 /// Zonemail instance, not to an auth server.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct SmtpRelayDTO {
     pub host: String,
     #[serde(default = "default_smtp_port")]

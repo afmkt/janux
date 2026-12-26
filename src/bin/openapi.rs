@@ -108,6 +108,9 @@ mod seed;
 #[path = "../domain.rs"]
 mod domain;
 
+#[path = "../driver.rs"]
+mod driver;
+
 #[path = "../pages.rs"]
 mod pages;
 

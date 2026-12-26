@@ -194,10 +194,68 @@ impl TenantDTO {
         for p in self.policies.iter() {
             p.save(&mut tenant, on_conflict).await?;
         }
-        // Mail/SMS backends and `mail.backend` are FILE-BASED configuration:
-        // janux resolves them from this seed entry at boot (the `ServerState`
-        // maps) and never stores them — there is nothing to seed here, and
-        // `on_conflict` does not apply. Edit the file and restart.
+        // D2: mail/SMS backend config is DATABASE-backed — this seed entry
+        // BOOTSTRAPS the tenant's driver rows under the usual on_conflict
+        // semantics (warning: an existing row wins and config drift is a
+        // WARN; update: the config file is authoritative). v1 stores the
+        // ONE backend the config selects (`mail_backend`, else the
+        // resend → zonemail → smtp priority) as the tenant's single row;
+        // runtime mutation is the admin driver endpoints. Editing the file
+        // and restarting re-bootstraps. A seed config that fails the typed
+        // DTO validation (including the zonemail api_token/api_key_label
+        // mutual exclusion) fails the boot loudly — the same fail-closed
+        // rule the admin endpoints enforce.
+        if let Some(m) = self.mail_config() {
+            let parts = crate::driver::row_parts_from_mail_config(&m)
+                .map_err(|e| anyhow::anyhow!("seed mail config: {e}"))?;
+            let existing = tenant.email_driver_row().await?;
+            match (existing.is_some(), on_conflict) {
+                (true, OnConflict::Warning) => {
+                    tracing::warn!(
+                        target: "auth::seed",
+                        tenant = %self.name,
+                        driver = %parts.driver,
+                        "seeded mail driver config drift — the existing row \
+                         wins (on_conflict = warning); override it via the \
+                         admin email-driver endpoint"
+                    );
+                }
+                _ => {
+                    tenant
+                        .set_email_driver(&parts)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("seed mail driver: {e}"))?;
+                }
+            }
+        }
+        if let Some(o) = self.sms_config() {
+            // OTPDTO is fully typed — serialization cannot fail shape-wise,
+            // but the admin path's validator normalizes defaults, so seed
+            // through the same boundary.
+            let body = serde_json::to_value(&o).map_err(|e| {
+                anyhow::anyhow!("seed SMS config does not serialize: {e}")
+            })?;
+            let settings = crate::driver::validate_sms_driver_body(&body)
+                .map_err(|e| anyhow::anyhow!("seed SMS config: {e}"))?;
+            let existing = tenant.sms_driver_row().await?;
+            match (existing.is_some(), on_conflict) {
+                (true, OnConflict::Warning) => {
+                    tracing::warn!(
+                        target: "auth::seed",
+                        tenant = %self.name,
+                        "seeded SMS driver config drift — the existing row \
+                         wins (on_conflict = warning); override it via the \
+                         admin sms-driver endpoint"
+                    );
+                }
+                _ => {
+                    tenant
+                        .set_sms_driver(crate::driver::DRIVER_ALISMS, &settings)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("seed SMS driver: {e}"))?;
+                }
+            }
+        }
         if let Some(social) = &self.social {
             social.save(&mut tenant, on_conflict).await?;
         }

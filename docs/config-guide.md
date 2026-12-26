@@ -227,10 +227,39 @@ docs in `src/policy.rs`.
 
 ## Login factors: mail and SMS
 
-Mail/SMS config is **tenant-level, file-based** — resolved at boot into
-per-domain maps, never stored, `on_conflict` does not apply. No backend
-configured = that factor is unavailable (email requests fail with "No mail
-backend configured"; discovery omits `otp` and the login page hides it).
+Mail/SMS config is **tenant-level and database-backed (D2)**: each tenant
+holds at most one `EmailDriver` row and one `SMSDriver` row, and the
+ceremony-time lookup resolves domain → tenant → row. The janux.toml seed
+entry **bootstraps** those rows (under `on_conflict` semantics), top-level
+config sections are the **instance-level defaults** for tenants with no row
+of their own (Q5), and the admin `*-driver/*` endpoints **mutate** rows at
+runtime. No backend configured = that factor is unavailable (email requests
+fail with "No mail backend configured"; discovery omits `otp` and the login
+page hides it).
+
+### Driver rows: bootstrap, defaults, runtime edits (D2/Q5)
+
+- **Bootstrap.** A seed entry's mail/SMS sections write the selected backend
+  as the tenant's driver row; later boots follow `on_conflict` — `warning`
+  (default) leaves the row untouched and logs drift, `update` makes the file
+  authoritative. Edit janux.toml + restart still converges the config.
+- **Instance defaults (Q5).** Top-level `mail_backend` / `[resend]` /
+  `[zonemail]` / `[smtp]` / `[alisms]` sections — the same shapes as the
+  per-tenant seed sections — apply to ANY tenant without a row of its own.
+  This is how a runtime tenant (no seed entry) gets email/SMS capability
+  config-only, no restart. A tenant's own row always wins.
+- **Runtime edits.** `POST /api/v1/admin/email-driver/set` takes the full
+  backend config (a `driver` discriminator — `"resend"` / `"zonemail"` /
+  `"smtp"` — plus that backend's fields); the typed DTO is validated
+  **before** persisting, and the zonemail `api_token`/`api_key_label`
+  contradiction is rejected. `.../get` returns the full config including
+  secrets (admin trust level — it is the operator's own credential), and
+  `.../delete` removes the row: the factor goes dark until a new row is set
+  or a restart re-bootstraps it from the file. The same trio exists for
+  `admin/sms-driver/*` (body: the Aliyun OTP fields).
+- **Dump.** `janux dump` reads the driver rows (the source of truth), falling
+  back to the seed file for tenants that never bootstrapped a row;
+  `--secrets` gating is unchanged.
 
 ### Mail backends
 
@@ -283,9 +312,15 @@ Expiry is NOT a boot failure — rotation happens lazily, at the first send.
 Selection: `mail_backend = "smtp"` — tenant-level, inside the `[[seed]]`
 entry; values `"resend"` / `"zonemail"` / `"smtp"` — forces one backend;
 without it the **first configured backend wins in priority order resend →
-zonemail → smtp**. The SMTP relay hands the message to your `host:port` —
-never to a recipient's MX; MX resolution and delivery reputation belong to the
-relay or to Zonemail.
+zonemail → smtp**. The selected backend becomes the tenant's ONE driver row
+(v1: one backend per tenant, no row-per-backend). The SMTP relay hands the
+message to your `host:port` — never to a recipient's MX; MX resolution and
+delivery reputation belong to the relay or to Zonemail.
+
+`from` may also be a **sender template** (Q1): `{domain}` is replaced with
+the requesting domain at send time — `from = "noreply@{domain}"` is the
+zero-config per-tenant sender. The derived address must still be a provisioned
+mailbox on the backend side (see the Zonemail note above).
 
 `verify_url` gotcha: only its **PATH** is honored. The origin
 (scheme/host/port) is replaced with the requesting domain's issuer at send
@@ -470,11 +505,13 @@ Order of operations, and what can stop it:
 3. **Open storage** (`data_dir` or `database_url`).
 4. **Seed** every `[[seed]]` entry → any seed error aborts the boot (fatal
    panic). This is where missing owners, unseeded roles, invalid tenant names,
-   bad `redirect_uri`s, and API-key violations surface.
+   bad `redirect_uri`s, API-key violations, and driver-config DTO violations
+   surface. Mail/SMS config becomes the tenant's driver rows HERE (D2).
 5. **Resolve file-based config** (`ServerState::create_with`): `pages_dir`
    boot map (drift/orphan `WARN`s), `cookie_scope` validation (**fail-closed**),
    email template validation (**Tera syntax error = fail-closed**; a configured
-   template is parsed through each domain's chain), mail/SMS/presets maps.
+   template is parsed through each domain's chain), presets map. Mail/SMS are
+   no longer mapped here — the lookups read the driver rows (D2).
 6. **Bind and serve.** Seeding happens before the bind — a bad config never
    takes a port.
 
@@ -485,8 +522,10 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 
 ## Day-2 operations
 
-- **Edit + restart is the whole lifecycle.** Nothing in the config is hot
-  (the sole exception is files *inside* a declared `pages_dir` tree — live
+- **Edit + restart is the lifecycle — with one runtime exception:** the
+  mail/SMS driver rows (D2), mutable at runtime through the admin
+  `*-driver/*` endpoints. Everything else in the config is file-based (the
+  other exception is files *inside* a declared `pages_dir` tree — live
   per-request reads; see the
   [customization guide](customization-guide.md#mental-model)).
 - **Drift is normal under `warning`.** Boot `WARN`s naming differing fields are
@@ -497,9 +536,11 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 - **The file cannot delete anything.** Turn a seeded value off = DB operation
   or admin UI; wiping the data volume reseeds from the file but drops all
   runtime state.
-- **Runtime-created tenants** (`admin/tenant/create`) have no file entry and
-  therefore no configuration: no mail/SMS factor, host-only cookies, bare
-  `/login` bounce, embedded UI, no `root` role. Their first admin proves
+- **Runtime-created tenants** (`admin/tenant/create`) have no file entry:
+  host-only cookies, bare `/login` bounce, embedded UI, no `root` role.
+  Mail/SMS come from the instance-level defaults (Q5) when configured, or an
+  admin-set driver row — a runtime tenant CAN send its first admin's magic
+  link with no restart (the G-131 hole is closed). Their first admin proves
   ownership of their email/mobile at first login (created UNVERIFIED, unlike
   seeded `email` fields).
 - **Keep the file private.** It is the home of every secret janux stores
@@ -532,8 +573,12 @@ in the [customization guide](customization-guide.md#troubleshooting)).
     the `seeded api key:` boot line; `issuer` must be the exact
     client-visible origin.
 11. **`oauth2_clients` need `owner`**; deleting the owner deletes the clients.
-12. **Mail priority is resend → zonemail → smtp** unless `mail_backend` forces
-    one; `verify_url`'s origin is ignored (path only).
+12. **Mail/SMS config lives in the database (D2)**: the seed file bootstraps
+    the tenant's driver row (`on_conflict` applies), top-level sections are
+    the no-row instance defaults (Q5), admin `*-driver/*` endpoints mutate
+    rows at runtime. Bootstrap selection is resend → zonemail → smtp unless
+    `mail_backend` forces one; `verify_url`'s origin is ignored (path only);
+    `from` may carry the `{domain}` sender template (Q1).
 13. **Tenant names have no dots** (`[a-z0-9-]`); domain ids do.
 14. **One `root` user platform-wide** — a second tenant defining one fails the
     boot.
