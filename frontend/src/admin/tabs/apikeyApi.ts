@@ -10,14 +10,16 @@ import type { PageCallResult } from '../api'
 
 /**
  * The body a caller supplies to mint a key: a lifetime in seconds, an optional
- * role subset, and an optional label. Both the self-service and admin mints take
- * this shape; the admin path additionally carries the target `name` — added
- * here, not by the caller.
+ * role subset, and a REQUIRED label — the key's handle within the tenant,
+ * unique per `(label, tenant)` (an expired label owned by the caller rotates
+ * in place; a live/revoked label collides with a 409). Both the self-service
+ * and admin mints take this shape; the admin path additionally carries the
+ * target `name` — added here, not by the caller.
  */
 export interface ApikeyMintRequest {
   lifetime_seconds: number | null
   roles: string[] | null
-  label: string | null
+  label: string
 }
 
 /**

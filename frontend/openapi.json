@@ -103,11 +103,8 @@
             ]
           },
           "label": {
-            "description": "An optional human-readable label, as the self mint.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The human-readable label, as the self mint — REQUIRED (D3).",
+            "type": "string"
           },
           "lifetime_seconds": {
             "description": "Requested lifetime in seconds; clamped like the self mint. Omitted →\nthe minimum.",
@@ -128,6 +125,9 @@
             ]
           }
         },
+        "required": [
+          "label"
+        ],
         "type": "object"
       },
       "openapi.apikey.AdminApiKeyRevokeRequest": {
@@ -229,11 +229,8 @@
         "description": "Request body for `POST /api/v1/auth/api-key`.",
         "properties": {
           "label": {
-            "description": "An optional human-readable label so the key is identifiable in the\n`list` view later (the token itself is shown only once, at mint time).",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The human-readable label — REQUIRED (D3): the key's handle within the\ntenant, unique per `(label, tenant_id)`. One row per label forever; an\nexpired label owned by the session user rotates in place. The token\nitself is shown only once, at mint time.",
+            "type": "string"
           },
           "lifetime_seconds": {
             "description": "Requested lifetime in seconds. Clamped into\n`[API_KEY_MIN_LIFETIME_SECS, API_KEY_MAX_LIFETIME_SECS]`; the effective\nvalue is echoed back as `expires_in`. Omitted / non-positive → the\nminimum.",
@@ -254,6 +251,9 @@
             ]
           }
         },
+        "required": [
+          "label"
+        ],
         "type": "object"
       },
       "openapi.apikey.RevokeApiKeyRequest": {
@@ -3142,7 +3142,7 @@
                 }
               }
             },
-            "description": "Bad request / role escalation"
+            "description": "Bad request / role escalation / empty label"
           },
           "401": {
             "content": {
@@ -3173,6 +3173,16 @@
               }
             },
             "description": "Unknown user"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Label conflict: live / revoked / expired-other-owner"
           },
           "500": {
             "content": {
@@ -6354,7 +6364,7 @@
                 }
               }
             },
-            "description": "Bad request / role escalation"
+            "description": "Bad request / role escalation / empty label"
           },
           "401": {
             "content": {
@@ -6375,6 +6385,16 @@
               }
             },
             "description": "API keys cannot mint other API keys"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Label conflict: live / revoked / expired-other-owner"
           },
           "500": {
             "content": {

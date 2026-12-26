@@ -4,8 +4,16 @@
 // payload. It carries the minting session's identity (with `mfa` frozen at mint
 // time) and an optional role subset, is signed with the tenant's current key
 // (so it verifies like every other Janux token), and lives until its `exp` or
-// explicit revocation — it is NOT refreshed and must not drive session-only
-// flows (credential add/remove, sudo/reauth).
+// explicit revocation. It must not drive session-only flows (credential
+// add/remove, sudo/reauth).
+//
+// D3 (zonemail integration): `label` is REQUIRED and unique per
+// `(label, tenant_id)` — the key's handle within the tenant, and what a mail
+// config references via `api_key_label`. One row per label forever: an expired
+// labelled key ROTATES IN PLACE (new token, same row — never an appended
+// twin), a revoked label is never revived (Q3), and the send-time resolver
+// (`resolve_labelled_token`) serves live → token, expired → rotate,
+// revoked/missing/owner-gone → loud failure.
 
 use crate::db::{API_KEY_TYP, JwtData, JwtVerify, Tenant};
 use crate::role::Caller;
@@ -17,10 +25,12 @@ use crate::utils::{
     page_params,
 };
 use anyhow::Result;
+use base64::Engine;
 use salvo::oapi::ToSchema;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use toasty::*;
 
 /// Request body for `POST /api/v1/auth/api-key`.
@@ -37,10 +47,11 @@ pub struct ApiKeyRequest {
     /// escalation); any role the session does not hold is a 400.
     #[serde(default)]
     pub roles: Option<Vec<String>>,
-    /// An optional human-readable label so the key is identifiable in the
-    /// `list` view later (the token itself is shown only once, at mint time).
-    #[serde(default)]
-    pub label: Option<String>,
+    /// The human-readable label — REQUIRED (D3): the key's handle within the
+    /// tenant, unique per `(label, tenant_id)`. One row per label forever; an
+    /// expired label owned by the session user rotates in place. The token
+    /// itself is shown only once, at mint time.
+    pub label: String,
 }
 
 /// `data` of the mint response.
@@ -76,6 +87,7 @@ pub struct ApiKeyData {
 /// other read returns [`ApiKeyEntry`], which omits it.
 
 #[derive(Debug, toasty::Model, Clone)]
+#[unique(name = "uniq_api_keys_label_tenant", label, tenant_id)]
 pub struct ApiKey {
     /// Registry identity (UUID), returned to the caller and used to select a
     /// key for revocation. Never the token itself.
@@ -99,8 +111,10 @@ pub struct ApiKey {
     /// Roles frozen at mint time, JSON-encoded (e.g. `["user","admin"]`).
     pub roles: String,
 
-    /// Optional operator-assigned label; empty when the mint omitted one.
-    #[default("".to_string())]
+    /// The operator-chosen handle for this key within the tenant (D3):
+    /// REQUIRED, unique per `(label, tenant_id)` — one row per label forever,
+    /// rotation UPDATEs this row in place. What `list` shows and what a mail
+    /// config references via `api_key_label`.
     pub label: String,
 
     /// When the token stops verifying.
@@ -177,7 +191,7 @@ impl Tenant {
         domain: &str,
         token: &str,
         roles: &HashSet<String>,
-        label: Option<&str>,
+        label: &str,
         expires_at: jiff::Timestamp,
     ) -> Result<ApiKey> {
         let roles_json = serde_json::to_string(&roles.iter().cloned().collect::<Vec<String>>())?;
@@ -189,7 +203,7 @@ impl Tenant {
             domain_id: domain.to_string(),
             token,
             roles: roles_json,
-            label: label.unwrap_or("").to_string(),
+            label: label.to_string(),
             expires_at,
             revoked_at: None,
         })
@@ -323,37 +337,394 @@ impl Tenant {
         Ok(())
     }
 
-    /// The LIVE (unrevoked, unexpired) registry row for a
-    /// (user, domain, label) identity, if any — the seeded-API-key
-    /// idempotency check: a live row means the key was minted at an earlier
-    /// boot and its token was already shown once (stdout), so seeding must
-    /// skip rather than mint a duplicate. Expired and revoked rows are NOT
-    /// live: an expired identity re-mints on the next boot, a revoked one
-    /// too (the operator retired it by revoking — re-seeding honors that
-    /// retirement by minting a NEW key, the old token staying blacklisted).
-    /// Owner-scoped by the globally-unique `user_id` UUID, so the shared-table
-    /// filter can never reach another tenant's rows.
-    pub async fn live_api_key(
-        &mut self,
-        user_id: uuid::Uuid,
-        domain: &str,
-        label: &str,
-    ) -> Result<Option<ApiKey>> {
+    /// The registry row for a `(tenant, label)` handle (D3) — at most one
+    /// under the unique index. Tenant-scoped by `tenant_id`, so the shared
+    /// table can never reach another tenant's rows. A legacy database
+    /// predating the unique index could hold duplicates; newest-first
+    /// ordering makes the pick deterministic until the migration converges
+    /// them.
+    pub async fn api_key_row(&mut self, label: &str) -> Result<Option<ApiKey>> {
         let rows: Vec<ApiKey> = ApiKey::filter(
             ApiKey::fields()
-                .user_id()
-                .eq(user_id)
-                .and(ApiKey::fields().domain_id().eq(domain))
+                .tenant_id()
+                .eq(self.name.as_str())
                 .and(ApiKey::fields().label().eq(label)),
         )
         .order_by(ApiKey::fields().created_at().desc())
         .exec(&mut self.database)
         .await
         .map_err::<anyhow::Error, _>(Into::into)?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// D3 boot validation for a mail config's `api_key_label`: the label must
+    /// name an existing, unrevoked key carrying `required_role`. An EXPIRED
+    /// row passes — rotation is lazy, at first send (D3: expiry-only
+    /// auto-refresh belongs to the mailer path, not the boot).
+    pub async fn validate_labelled_key(
+        &mut self,
+        label: &str,
+        required_role: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        let row = self
+            .api_key_row(label)
+            .await
+            .map_err(|e| format!("api key lookup failed for label '{label}': {e}"))?
+            .ok_or_else(|| {
+                format!(
+                    "no API key row for label '{label}' — seed it via \
+                     [[seed.api_keys]] or mint it before referencing it"
+                )
+            })?;
+        if row.revoked_at.is_some() {
+            return Err(format!(
+                "API key label '{label}' is REVOKED — a revoked key is never revived \
+                 (Q3); re-seed under a new label and update the mail config"
+            ));
+        }
+        if let Some(role) = required_role {
+            let roles: Vec<String> = serde_json::from_str(&row.roles).unwrap_or_default();
+            if !roles.iter().any(|r| r == role) {
+                return Err(format!(
+                    "API key label '{label}' lacks the required role '{role}' (has: \
+                     {roles:?}) — the backend cannot authorize sends with it"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// D3 send-time resolver for a mail config's `api_key_label`:
+    /// live → the stored token; expired → in-place rotation (re-minted from
+    /// the stored token's own claims, UPDATEing the same row); revoked /
+    /// missing / owner-gone → loud `Err` (the ceremony fails — a mailer with
+    /// a dead credential must not silently degrade).
+    ///
+    /// Owner-gone needs no special path: user deletion removes the row
+    /// (`Missing`) and deactivation retires it (`Revoked`) — both loud here.
+    pub async fn resolve_labelled_token(
+        &mut self,
+        label: &str,
+    ) -> std::result::Result<String, String> {
+        let row = self
+            .api_key_row(label)
+            .await
+            .map_err(|e| format!("api key lookup failed for label '{label}': {e}"))?
+            .ok_or_else(|| {
+                format!("no API key row for label '{label}' — seed or mint it before use")
+            })?;
+        if row.revoked_at.is_some() {
+            return Err(format!(
+                "API key label '{label}' is REVOKED — revocation is a kill switch; \
+                 re-seed under a new label"
+            ));
+        }
+        match self.user_by_id(row.user_id).await {
+            Ok(owner) if owner.active => {}
+            Ok(_) => {
+                return Err(format!(
+                    "owner of API key label '{label}' is deactivated — refresh refused"
+                ))
+            }
+            Err(_) => {
+                return Err(format!(
+                    "owner of API key label '{label}' no longer exists — refresh refused"
+                ))
+            }
+        }
         let now = jiff::Timestamp::now();
-        Ok(rows
-            .into_iter()
-            .find(|k| k.revoked_at.is_none() && k.expires_at > now))
+        if row.expires_at > now {
+            return Ok(crate::crypto::decrypt_secret_or_legacy(&row.token));
+        }
+        // Expired → rotate with parameters recovered from the stored token's
+        // own claims (issuer, frozen username/mfa, original lifetime) and the
+        // row's canonical roles/domain. `rotate_labelled_row` re-checks state
+        // under the rotation lock.
+        let stored = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        let (issuer, claims, lifetime) = recover_rotation_params(&stored).ok_or_else(|| {
+            format!(
+                "stored token for label '{label}' is unreadable — cannot rotate; \
+                 revoke it and re-seed under a new label"
+            )
+        })?;
+        let roles: HashSet<String> = serde_json::from_str(&row.roles)
+            .map_err(|e| format!("label '{label}' has unreadable roles: {e}"))?;
+        let identity = JwtData {
+            user: row.user_id.to_string(),
+            username: claims.username,
+            domain: row.domain_id.clone(),
+            mfa: claims.mfa,
+            roles: roles.clone(),
+            typ: None,
+        };
+        let (token, _secs, _row_id) = self
+            .rotate_labelled_row(label, &issuer, &row.domain_id, &identity, Some(lifetime), &roles)
+            .await
+            .map_err(|e| format!("rotation failed for label '{label}': {e}"))?;
+        Ok(token)
+    }
+
+    /// D3 in-place rotation: mint a fresh token and UPDATE the labelled row —
+    /// never INSERT (one row per (tenant, label) forever). Serialized by the
+    /// v1 process mutex; re-checks state under the lock (retry-SELECT) so a
+    /// concurrent rotator or revoker wins cleanly. Logs the rotation WITHOUT
+    /// the token (D3: a rotation's token is never logged or stdout'd).
+    pub async fn rotate_labelled_row(
+        &mut self,
+        label: &str,
+        issuer: &str,
+        domain: &str,
+        identity: &JwtData,
+        lifetime_seconds: Option<i64>,
+        roles: &HashSet<String>,
+    ) -> Result<(String, i64, uuid::Uuid)> {
+        let _guard = LABEL_ROTATE_LOCK.lock().await;
+        let row = self
+            .api_key_row(label)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("labelled API key '{label}' vanished mid-rotation"))?;
+        if row.revoked_at.is_some() {
+            anyhow::bail!("labelled API key '{label}' is revoked — rotation refused");
+        }
+        if row.expires_at > jiff::Timestamp::now() {
+            anyhow::bail!(
+                "labelled API key '{label}' is live again (rotated concurrently) — refused"
+            );
+        }
+        let (token, secs) = self
+            .mint_api_key(issuer, domain, identity, lifetime_seconds, roles.clone())
+            .await?;
+        let encrypted = crate::crypto::encrypt_secret(&token)?;
+        let expires_at = expiry_from_secs(secs);
+        toasty::update!(ApiKey::filter(ApiKey::fields().id().eq(row.id)) {
+            token: encrypted,
+            expires_at,
+        })
+        .exec(&mut self.database)
+        .await
+        .map_err::<anyhow::Error, _>(Into::into)?;
+        tracing::info!(
+            target: "auth::apikey",
+            label,
+            "rotated labelled API key in place"
+        );
+        Ok((token, secs, row.id))
+    }
+
+    /// D3 mint-or-rotate — the single entry point the mint endpoints and the
+    /// cold CLI share, enforcing `(label, tenant)` uniqueness:
+    ///
+    /// - No row → mint fresh, record, hand back the token (shown ONCE).
+    /// - Live row (any owner) → `Conflict(Live)`: labels are unique forever.
+    /// - Revoked row → `Conflict(Revoked)`: never revived (Q3).
+    /// - Expired row owned by SOMEONE ELSE → `Conflict(ExpiredOtherOwner)`.
+    /// - Expired row owned by the CALLER → rotate IN PLACE from the stored
+    ///   token's own claims (issuer, frozen username/mfa, original lifetime);
+    ///   the caller's identity/roles/lifetime arguments are ignored here —
+    ///   one row per label keeps its original shape forever.
+    pub async fn mint_or_rotate_labelled(
+        &mut self,
+        caller_user_id: uuid::Uuid,
+        issuer: &str,
+        domain: &str,
+        identity: &JwtData,
+        lifetime_seconds: Option<i64>,
+        roles: &HashSet<String>,
+        label: &str,
+    ) -> std::result::Result<LabelledMint, MintError> {
+        let row = self
+            .api_key_row(label)
+            .await
+            .map_err(MintError::Store)?;
+        let Some(row) = row else {
+            let (token, secs) = self
+                .mint_api_key(issuer, domain, identity, lifetime_seconds, roles.clone())
+                .await
+                .map_err(MintError::Signing)?;
+            let expires_at = expiry_from_secs(secs);
+            let key = self
+                .record_api_key(caller_user_id, domain, &token, roles, label, expires_at)
+                .await
+                .map_err(MintError::Store)?;
+            return Ok(LabelledMint {
+                token,
+                secs,
+                row_id: key.id,
+            });
+        };
+        if row.revoked_at.is_some() {
+            return Err(MintError::Conflict(LabelConflict::Revoked));
+        }
+        if row.expires_at > jiff::Timestamp::now() {
+            return Err(MintError::Conflict(LabelConflict::Live));
+        }
+        if row.user_id != caller_user_id {
+            return Err(MintError::Conflict(LabelConflict::ExpiredOtherOwner));
+        }
+        // Expired, same owner → rotate in place from the stored token's own
+        // claims; the row's canonical roles/domain ride along.
+        let stored = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        let (rot_issuer, claims, lifetime) =
+            recover_rotation_params(&stored).ok_or_else(|| {
+                MintError::Other(anyhow::anyhow!(
+                    "stored token for label '{label}' is unreadable — cannot rotate; \
+                     revoke it and mint under a new label"
+                ))
+            })?;
+        let stored_roles: HashSet<String> = serde_json::from_str(&row.roles).map_err(|e| {
+            MintError::Other(anyhow::anyhow!(
+                "label '{label}' has unreadable roles: {e}"
+            ))
+        })?;
+        let rot_identity = JwtData {
+            user: row.user_id.to_string(),
+            username: claims.username,
+            domain: row.domain_id.clone(),
+            mfa: claims.mfa,
+            roles: stored_roles.clone(),
+            typ: None,
+        };
+        let (token, secs, row_id) = self
+            .rotate_labelled_row(
+                label,
+                &rot_issuer,
+                &row.domain_id,
+                &rot_identity,
+                Some(lifetime),
+                &stored_roles,
+            )
+            .await
+            .map_err(MintError::Other)?;
+        Ok(LabelledMint {
+            token,
+            secs,
+            row_id,
+        })
+    }
+}
+
+// ─── D3 label machinery: process mutex, rotation-claim recovery, expiry math ───
+
+/// Serializes in-place rotations of labelled keys within this process. v1 is
+/// single-process; the retry-SELECT inside `rotate_labelled_row` keeps a
+/// concurrent rotator or revoker from corrupting the row even under
+/// contention (a second rotator finds the row live again and bails).
+static LABEL_ROTATE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Claims recovered from a stored (expired) labelled token for in-place
+/// rotation: the key keeps the frozen identity (username, mfa) and original
+/// lifetime it was born with — rotation refreshes the signature window, not
+/// the key's shape.
+struct RotationClaims {
+    username: String,
+    mfa: HashSet<String>,
+}
+
+/// Recover (issuer, claims, lifetime) from a stored JWT by base64-decoding
+/// its payload segment WITHOUT verifying the signature — the row is our own
+/// record, and verification happens at use time. `None` when the token is
+/// malformed or lacks any claim rotation needs (the caller fails loudly).
+fn recover_rotation_params(token: &str) -> Option<(String, RotationClaims, i64)> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()
+        .or_else(|| base64::engine::general_purpose::URL_SAFE.decode(payload).ok())?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let issuer = json.get("iss")?.as_str()?.to_string();
+    let username = json.get("username")?.as_str()?.to_string();
+    let mfa: HashSet<String> = serde_json::from_value(json.get("mfa")?.clone()).ok()?;
+    let exp = json.get("exp")?.as_u64()? as i64;
+    let iat = json.get("iat")?.as_u64()? as i64;
+    Some((issuer, RotationClaims { username, mfa }, exp - iat))
+}
+
+/// The stored `expires_at` for a freshly minted key — matches the token's own
+/// `exp` (minute-granularity, as `mint_api_key` computes it) so the registry
+/// row and the revocation window agree with what actually verifies.
+fn expiry_from_secs(secs: i64) -> jiff::Timestamp {
+    let now = jiff::Timestamp::now();
+    jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now)
+}
+
+/// Why a mint could not claim its label (D3/N2) — the endpoints render a
+/// state-specific 409 from this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelConflict {
+    /// The label names a LIVE key — labels are unique per tenant forever.
+    Live,
+    /// The label names a REVOKED key — revocation is permanent (Q3).
+    Revoked,
+    /// The label names an EXPIRED key owned by a DIFFERENT user — in-place
+    /// rotation is only offered to the key's own owner.
+    ExpiredOtherOwner,
+}
+
+impl std::fmt::Display for LabelConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LabelConflict::Live => {
+                write!(f, "an API key with this label already exists")
+            }
+            LabelConflict::Revoked => {
+                write!(f, "this label was revoked — revocation is permanent")
+            }
+            LabelConflict::ExpiredOtherOwner => write!(
+                f,
+                "this label's key has expired and belongs to another user"
+            ),
+        }
+    }
+}
+
+/// A successful labelled mint: the fresh token (shown ONCE at mint — never
+/// logged, never re-readable), its clamped lifetime, and the registry row it
+/// lives in (the `list`/`revoke` handle).
+pub struct LabelledMint {
+    pub token: String,
+    pub secs: i64,
+    pub row_id: uuid::Uuid,
+}
+
+/// Failure modes of [`Tenant::mint_or_rotate_labelled`].
+#[derive(Debug)]
+pub enum MintError {
+    /// The label is taken — the mint endpoints render a state-specific 409.
+    Conflict(LabelConflict),
+    /// Signing the fresh token failed.
+    Signing(anyhow::Error),
+    /// Reading/writing the registry row failed.
+    Store(anyhow::Error),
+    /// Rotation could not proceed (unreadable stored token/roles, lost row).
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for MintError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MintError::Conflict(c) => write!(f, "{c}"),
+            MintError::Signing(e) => write!(f, "signing failed: {e}"),
+            MintError::Store(e) => write!(f, "registry failure: {e}"),
+            MintError::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// The state-specific 409 detail for a label collision (N2): live, revoked,
+/// and expired-other-owner each say what happened and what to do.
+pub fn conflict_message(c: LabelConflict) -> String {
+    match c {
+        LabelConflict::Live => {
+            "an API key with this label already exists — labels are unique per tenant".to_string()
+        }
+        LabelConflict::Revoked => {
+            "this label was revoked — revocation is permanent; choose a new label".to_string()
+        }
+        LabelConflict::ExpiredOtherOwner => {
+            "this label's key has expired and belongs to another user — choose a new label"
+                .to_string()
+        }
     }
 }
 
@@ -458,9 +829,10 @@ pub async fn reject_if_apikey_clients(
     request_body = ApiKeyRequest,
     responses(
         (status_code = 200, description = "API key minted", body = ApiResponse<ApiKeyData>),
-        (status_code = 400, description = "Bad request / role escalation", body = ApiProblem),
+        (status_code = 400, description = "Bad request / role escalation / empty label", body = ApiProblem),
         (status_code = 401, description = "No valid session", body = ApiProblem),
         (status_code = 403, description = "API keys cannot mint other API keys", body = ApiProblem),
+        (status_code = 409, description = "Label conflict: live / revoked / expired-other-owner", body = ApiProblem),
         (status_code = 500, description = "Signing failure", body = ApiProblem),
     )
 )]
@@ -528,33 +900,23 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         }
     };
 
-    // 5. Mint: copy identity, freeze mfa, stamp the marker, clamp the
-    //    lifetime. Then persist a registry row so the key can later be listed
-    //    and revoked. A registry failure fails the mint: handing back a token
-    //    with no durable handle would reopen exactly the gap this registry
-    //    closes (the token is shown once, so it could never be retired).
-    let (jwt, secs) = match tenant
-        .mint_api_key(
-            &issuer,
-            &domain,
-            &identity,
-            body.lifetime_seconds,
-            roles.clone(),
-        )
-        .await
-    {
-        Ok(ok) => ok,
-        Err(e) => {
-            tracing::warn!(
-                target: "auth::apikey",
-                error = %e,
-                "failed to mint API key"
-            );
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(Json(ApiProblem::server_error("failed to mint API key")));
-            return;
-        }
-    };
+    // 5. Label (D3): REQUIRED, trimmed — the key's handle within the tenant,
+    //    unique per (label, tenant) forever.
+    let label = body.label.trim();
+    if label.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::bad_request(
+            "label is required and must not be empty",
+        )));
+        return;
+    }
+    // 6. Mint-or-rotate (D3/N2): one row per (label, tenant) forever — a
+    //    fresh label mints, an expired label owned by this session's user
+    //    rotates IN PLACE, and every other state collides into a
+    //    state-specific 409. A registry failure fails the mint: handing back
+    //    a token with no durable handle would reopen exactly the gap this
+    //    registry closes (the token is shown once, so it could never be
+    //    retired).
     let user_id = match uuid::Uuid::try_parse(&identity.user) {
         Ok(id) => id,
         Err(_) => {
@@ -565,41 +927,41 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             return;
         }
     };
-    // Match the token's own `exp` (minute-granularity, as `mint_api_key`
-    // computes it) so the stored `expires_at` and the revocation window agree
-    // with what actually verifies.
-    let now = jiff::Timestamp::now();
-    let expires_at =
-        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
-    let key = match tenant
-        .record_api_key(
+    let minted = match tenant
+        .mint_or_rotate_labelled(
             user_id,
+            &issuer,
             &domain,
-            &jwt,
+            &identity,
+            body.lifetime_seconds,
             &roles,
-            body.label.as_deref(),
-            expires_at,
+            label,
         )
         .await
     {
-        Ok(key) => key,
+        Ok(m) => m,
+        Err(MintError::Conflict(c)) => {
+            res.status_code(StatusCode::CONFLICT);
+            res.render(Json(ApiProblem::conflict(&conflict_message(c))));
+            return;
+        }
         Err(e) => {
             tracing::warn!(
                 target: "auth::apikey",
                 error = %e,
-                "failed to record API key"
+                "failed to mint or rotate API key"
             );
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(Json(ApiProblem::server_error("failed to record API key")));
+            res.render(Json(ApiProblem::server_error("failed to mint API key")));
             return;
         }
     };
     res.status_code(StatusCode::OK);
     res.render(Json(ApiResponse::ok(ApiKeyData {
-        id: key.id.to_string(),
-        access_token: jwt,
+        id: minted.row_id.to_string(),
+        access_token: minted.token,
         token_type: "Bearer".to_string(),
-        expires_in: secs,
+        expires_in: minted.secs,
         typ: API_KEY_TYP.to_string(),
     })));
 }
@@ -900,9 +1262,8 @@ pub struct AdminApiKeyMintRequest {
     /// set; non-empty → must be a subset of the target's roles (no escalation).
     #[serde(default)]
     pub roles: Option<Vec<String>>,
-    /// An optional human-readable label, as the self mint.
-    #[serde(default)]
-    pub label: Option<String>,
+    /// The human-readable label, as the self mint — REQUIRED (D3).
+    pub label: String,
 }
 
 #[endpoint(
@@ -910,10 +1271,11 @@ pub struct AdminApiKeyMintRequest {
     request_body = AdminApiKeyMintRequest,
     responses(
         (status_code = 200, description = "API key minted", body = ApiResponse<ApiKeyData>),
-        (status_code = 400, description = "Bad request / role escalation", body = ApiProblem),
+        (status_code = 400, description = "Bad request / role escalation / empty label", body = ApiProblem),
         (status_code = 401, description = "No valid session", body = ApiProblem),
         (status_code = 403, description = "Caller may not mint for this user", body = ApiProblem),
         (status_code = 404, description = "Unknown user", body = ApiProblem),
+        (status_code = 409, description = "Label conflict: live / revoked / expired-other-owner", body = ApiProblem),
         (status_code = 500, description = "Signing failure", body = ApiProblem),
     )
 )]
@@ -988,65 +1350,55 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
         typ: None,
     };
     crate::audit::record_target_detail(res, "credential", "mint", &format!("user={label}"));
-    // 5. Mint + persist (mirrors the self `mint` epilogue): a registry failure
+    // 5. Label (D3): REQUIRED, trimmed — as the self mint.
+    let registry_label = body.label.trim();
+    if registry_label.is_empty() {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(ApiProblem::bad_request(
+            "label is required and must not be empty",
+        )));
+        return;
+    }
+    // 6. Mint-or-rotate (D3/N2), owned by the TARGET: an expired target row
+    //    rotates in place only when this mint is for the same user; every
+    //    other state collides into a state-specific 409. A registry failure
     //    fails the mint, since a token with no durable handle could never be
     //    retired and the key is shown only once.
-    let (jwt, secs) = match tenant
-        .mint_api_key(
+    let minted = match tenant
+        .mint_or_rotate_labelled(
+            target.id,
             &issuer,
             &domain,
             &identity,
             body.lifetime_seconds,
-            roles.clone(),
+            &roles,
+            registry_label,
         )
         .await
     {
-        Ok(ok) => ok,
+        Ok(m) => m,
+        Err(MintError::Conflict(c)) => {
+            res.status_code(StatusCode::CONFLICT);
+            res.render(Json(ApiProblem::conflict(&conflict_message(c))));
+            return;
+        }
         Err(e) => {
             tracing::warn!(
                 target: "auth::apikey",
                 error = %e,
-                "failed to mint API key"
+                "failed to mint or rotate API key"
             );
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
             res.render(Json(ApiProblem::server_error("failed to mint API key")));
             return;
         }
     };
-    // Match the token's own `exp` so the stored `expires_at` and the
-    // revocation window agree with what actually verifies.
-    let now = jiff::Timestamp::now();
-    let expires_at =
-        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
-    let key = match tenant
-        .record_api_key(
-            target.id,
-            &domain,
-            &jwt,
-            &roles,
-            body.label.as_deref(),
-            expires_at,
-        )
-        .await
-    {
-        Ok(key) => key,
-        Err(e) => {
-            tracing::warn!(
-                target: "auth::apikey",
-                error = %e,
-                "failed to record API key"
-            );
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(Json(ApiProblem::server_error("failed to record API key")));
-            return;
-        }
-    };
     res.status_code(StatusCode::OK);
     res.render(Json(ApiResponse::ok(ApiKeyData {
-        id: key.id.to_string(),
-        access_token: jwt,
+        id: minted.row_id.to_string(),
+        access_token: minted.token,
         token_type: "Bearer".to_string(),
-        expires_in: secs,
+        expires_in: minted.secs,
         typ: API_KEY_TYP.to_string(),
     })));
 }
@@ -1155,7 +1507,7 @@ pub struct CliMintReport {
     pub username: String,
     pub domain: String,
     pub tenant: String,
-    /// The registry label, empty when none was given.
+    /// The registry label (required, tenant-unique — D3).
     pub label: String,
 }
 
@@ -1185,7 +1537,7 @@ pub async fn cli_mint(
     username: &str,
     requested_roles: &[String],
     lifetime_seconds: Option<i64>,
-    label: Option<&str>,
+    label: &str,
     issuer: &str,
 ) -> Result<CliMintReport> {
     let issuer = crate::utils::canonical_issuer_url(issuer).ok_or_else(|| {
@@ -1240,32 +1592,38 @@ pub async fn cli_mint(
         roles: roles.clone(),
         typ: None,
     };
-    let (token, secs) = tenant
-        .mint_api_key(&issuer, domain, &identity, lifetime_seconds, roles.clone())
+    // D3: the same mint-or-rotate machinery as the endpoints — a fresh label
+    // mints, an expired own-label rotates in place, anything else fails
+    // loudly (the CLI has no 409, just a nonzero exit).
+    let minted = tenant
+        .mint_or_rotate_labelled(
+            user.id,
+            &issuer,
+            domain,
+            &identity,
+            lifetime_seconds,
+            &roles,
+            label,
+        )
         .await
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "failed to mint for domain '{domain}' \
-                 (does it have an active signing key?): {e}"
-            )
+        .map_err(|e| match e {
+            MintError::Conflict(c) => {
+                anyhow::anyhow!("label '{label}' unavailable: {c}")
+            }
+            other => anyhow::anyhow!(
+                "failed to mint or rotate for domain '{domain}' \
+                 (does it have an active signing key?): {other}"
+            ),
         })?;
-    // Match the endpoint's expiry math so the stored `expires_at` and the
-    // revocation window agree with what actually verifies.
-    let now = jiff::Timestamp::now();
-    let expires_at =
-        jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
-    let key = tenant
-        .record_api_key(user.id, domain, &token, &roles, label, expires_at)
-        .await?;
     Ok(CliMintReport {
-        id: key.id.to_string(),
-        token,
+        id: minted.row_id.to_string(),
+        token: minted.token,
         issuer,
-        expires_in: secs,
+        expires_in: minted.secs,
         username: cli_label.clone(),
         domain: domain.to_string(),
         tenant: tenant.name.clone(),
-        label: label.unwrap_or("").to_string(),
+        label: label.to_string(),
     })
 }
 
@@ -1396,7 +1754,7 @@ mod tests {
             "alice",
             &[],
             None,
-            Some("ci-bootstrap"),
+            "ci-bootstrap",
             // Deliberately non-canonical: default port + trailing slash.
             "http://localhost:80/",
         )
@@ -1477,7 +1835,7 @@ mod tests {
             "nobody",
             &[],
             None,
-            None,
+            "cli-label",
             "http://localhost",
         )
         .await
@@ -1494,7 +1852,7 @@ mod tests {
             "alice",
             &[],
             None,
-            None,
+            "cli-label",
             "ftp://localhost",
         )
         .await
@@ -1511,7 +1869,7 @@ mod tests {
             "alice",
             &[],
             None,
-            None,
+            "cli-label",
             "http://localhost",
         )
         .await
@@ -1532,7 +1890,7 @@ mod tests {
             "alice",
             &["admin".to_string()],
             None,
-            None,
+            "escalation-label",
             "http://localhost",
         )
         .await
@@ -1549,7 +1907,7 @@ mod tests {
             "alice",
             &["user".to_string()],
             None,
-            None,
+            "held-role-label",
             "http://localhost",
         )
         .await
@@ -1611,7 +1969,7 @@ mod tests {
                     "localhost",
                     &jwt,
                     &api_roles,
-                    Some("doomed"),
+                    "doomed",
                     expires_at,
                 )
                 .await
@@ -1722,7 +2080,7 @@ mod tests {
                     "localhost",
                     &jwt,
                     &api_roles,
-                    Some("doomed"),
+                    "doomed",
                     expires_at,
                 )
                 .await
@@ -1780,6 +2138,385 @@ mod tests {
                 Err(crate::utils::TokenReject::Revoked)
             ),
             "reactivation must NOT resurrect a retired key — the owner mints fresh"
+        );
+    }
+
+    // ── D3 label machinery: mint-or-rotate, the send-time resolver, uniqueness ──
+
+    /// `recover_rotation_params` reads the stored token's payload WITHOUT
+    /// verifying the signature — issuer, frozen username/mfa, and the
+    /// original lifetime (`exp − iat`) — and refuses garbage.
+    #[test]
+    fn rotation_params_recover_from_the_payload_without_verification() {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload_json = serde_json::json!({
+            "iss": "http://localhost",
+            "sub": "11111111-1111-1111-1111-111111111111",
+            "aud": "localhost",
+            "exp": 2000u64,
+            "iat": 1000u64,
+            "nbf": 1000u64,
+            "username": "alice",
+            "domain": "localhost",
+            "mfa": ["otp"],
+            "roles": ["user"],
+            "typ": "api_key+jwt",
+        });
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload_json).expect("payload json"));
+        let token = format!("{header}.{payload}.not-a-real-signature");
+        let (issuer, claims, lifetime) =
+            recover_rotation_params(&token).expect("a well-formed payload recovers");
+        assert_eq!(issuer, "http://localhost");
+        assert_eq!(claims.username, "alice");
+        assert_eq!(claims.mfa, HashSet::from(["otp".to_string()]));
+        assert_eq!(lifetime, 1000, "lifetime = exp − iat");
+        // Garbage never rotates: not a JWT, empty payload, missing claims.
+        assert!(recover_rotation_params("not-a-jwt").is_none());
+        assert!(recover_rotation_params("a..c").is_none());
+        let no_claims = serde_json::json!({ "iss": "http://localhost", "exp": 2u64, "iat": 1u64 });
+        let no_claims_tok = format!(
+            "{header}.{}.",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&no_claims).unwrap())
+        );
+        assert!(
+            recover_rotation_params(&no_claims_tok).is_none(),
+            "missing username/mfa claims refuse rotation"
+        );
+    }
+
+    /// The shared D3-test setup: one tenant, one domain, a signing key, two
+    /// users (alice + bob) — no roles plumbed (the mint paths take roles
+    /// directly, like the endpoints do after subset resolution).
+    async fn labelled_setup() -> (
+        crate::db::Storage,
+        tempfile::TempDir,
+        uuid::Uuid,
+        uuid::Uuid,
+    ) {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("lbl-tenant").await.expect("tenant");
+        storage
+            .add_domain("localhost", "lbl-tenant")
+            .await
+            .expect("domain");
+        let (alice_id, bob_id) = {
+            let mut tenant = storage.tenant_by_id("lbl-tenant").expect("tenant");
+            tenant
+                .key_create("localhost", "key1")
+                .await
+                .expect("signing key");
+            let alice = tenant.user_create("alice").await.expect("alice");
+            let bob = tenant.user_create("bob").await.expect("bob");
+            (alice.id, bob.id)
+        };
+        (storage, tmp, alice_id, bob_id)
+    }
+
+    fn labelled_identity(user: uuid::Uuid) -> JwtData {
+        JwtData {
+            user: user.to_string(),
+            username: "alice".to_string(),
+            domain: "localhost".to_string(),
+            mfa: HashSet::new(),
+            roles: roles("user", &[]),
+            typ: None,
+        }
+    }
+
+    /// Age a labelled row into the past — the state machine keys off the
+    /// REGISTRY row's `expires_at` (the token's own `exp` claim is signed and
+    /// stays; production rows age together).
+    async fn expire_labelled_row(tenant: &mut Tenant, label: &str) {
+        let past =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 60).unwrap();
+        toasty::update!(ApiKey::filter(ApiKey::fields().label().eq(label)) {
+            expires_at: past,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("expire the row");
+    }
+
+    /// D3/N2 state machine: a fresh label mints; a LIVE label conflicts (any
+    /// owner — labels belong to the TENANT, not the owner); a REVOKED label
+    /// never returns; an expired label of ANOTHER owner conflicts; an expired
+    /// label of the OWNER rotates IN PLACE — same row id, fresh token, live
+    /// again, still exactly one row.
+    #[tokio::test]
+    async fn mint_or_rotate_labelled_enforces_the_label_state_machine() {
+        let (storage, _tmp, alice_id, bob_id) = labelled_setup().await;
+        let mut tenant = storage.tenant_by_id("lbl-tenant").expect("tenant");
+        let key_roles = roles("user", &[]);
+
+        // Fresh label → minted + recorded.
+        let minted = tenant
+            .mint_or_rotate_labelled(
+                alice_id,
+                "http://localhost",
+                "localhost",
+                &labelled_identity(alice_id),
+                None,
+                &key_roles,
+                "mailer",
+            )
+            .await
+            .expect("fresh label mints");
+        assert!(
+            minted.secs >= 3600,
+            "an omitted lifetime takes the 1-hour minimum"
+        );
+
+        // Live → Live conflict, same owner or not.
+        for caller in [alice_id, bob_id] {
+            assert!(
+                matches!(
+                    tenant
+                        .mint_or_rotate_labelled(
+                            caller,
+                            "http://localhost",
+                            "localhost",
+                            &labelled_identity(caller),
+                            None,
+                            &key_roles,
+                            "mailer",
+                        )
+                        .await,
+                    Err(MintError::Conflict(LabelConflict::Live))
+                ),
+                "a live label is never re-minted"
+            );
+        }
+
+        // Expired, owned by SOMEONE ELSE → ExpiredOtherOwner.
+        expire_labelled_row(&mut tenant, "mailer").await;
+        assert!(matches!(
+            tenant
+                .mint_or_rotate_labelled(
+                    bob_id,
+                    "http://localhost",
+                    "localhost",
+                    &labelled_identity(bob_id),
+                    None,
+                    &key_roles,
+                    "mailer",
+                )
+                .await,
+            Err(MintError::Conflict(LabelConflict::ExpiredOtherOwner))
+        ));
+
+        // Expired, owned by the OWNER → rotate in place.
+        let rotated = tenant
+            .mint_or_rotate_labelled(
+                alice_id,
+                "http://localhost",
+                "localhost",
+                &labelled_identity(alice_id),
+                None,
+                &key_roles,
+                "mailer",
+            )
+            .await
+            .expect("the owner rotates their expired label in place");
+        assert_eq!(
+            rotated.row_id, minted.row_id,
+            "rotation UPDATEs the same row — never appends a twin"
+        );
+        assert_ne!(rotated.token, minted.token, "rotation mints a fresh token");
+        let rows = ApiKey::filter(ApiKey::fields().label().eq("mailer"))
+            .exec(&mut tenant.database)
+            .await
+            .expect("select");
+        assert_eq!(rows.len(), 1, "one row per (tenant, label) forever");
+
+        // The rotated token verifies with the owner's identity + the marker.
+        let decision = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            "http://localhost",
+            "localhost",
+            &rotated.token,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("the rotated key verifies");
+        assert_eq!(decision.claims.data.user, alice_id.to_string());
+        assert_eq!(
+            decision.claims.data.typ.as_deref(),
+            Some(API_KEY_TYP),
+            "rotation re-stamps the API-key marker"
+        );
+
+        // Revoked → never revived, not even for the owner.
+        assert!(
+            tenant
+                .revoke_api_key(alice_id, minted.row_id)
+                .await
+                .expect("revoke"),
+            "revoking the rotated row must succeed"
+        );
+        assert!(matches!(
+            tenant
+                .mint_or_rotate_labelled(
+                    alice_id,
+                    "http://localhost",
+                    "localhost",
+                    &labelled_identity(alice_id),
+                    None,
+                    &key_roles,
+                    "mailer",
+                )
+                .await,
+            Err(MintError::Conflict(LabelConflict::Revoked))
+        ));
+    }
+
+    /// D3 send-time resolver: missing → loud Err; live → the stored token;
+    /// expired → IN-PLACE rotation serving the fresh token (same row);
+    /// revoked → loud Err. The resolver never serves a dead credential.
+    #[tokio::test]
+    async fn resolve_labelled_token_serves_live_rotates_expired_refuses_dead() {
+        let (storage, _tmp, alice_id, _bob) = labelled_setup().await;
+        let mut tenant = storage.tenant_by_id("lbl-tenant").expect("tenant");
+        let key_roles = roles("user", &[]);
+
+        // Missing label → loud Err.
+        let err = tenant
+            .resolve_labelled_token("absent")
+            .await
+            .expect_err("a missing label is loud");
+        assert!(err.contains("no API key row"), "{err}");
+
+        // Mint, then resolve: the stored token, verifiable.
+        let minted = tenant
+            .mint_or_rotate_labelled(
+                alice_id,
+                "http://localhost",
+                "localhost",
+                &labelled_identity(alice_id),
+                None,
+                &key_roles,
+                "mailer",
+            )
+            .await
+            .expect("mint");
+        let live = tenant
+            .resolve_labelled_token("mailer")
+            .await
+            .expect("a live label resolves");
+        assert_eq!(live, minted.token, "a live label serves the stored token");
+        crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            "http://localhost",
+            "localhost",
+            &live,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("the resolved token verifies");
+
+        // Expired → rotate in place, serve the FRESH token.
+        expire_labelled_row(&mut tenant, "mailer").await;
+        let fresh = tenant
+            .resolve_labelled_token("mailer")
+            .await
+            .expect("an expired label rotates at resolve time");
+        assert_ne!(fresh, minted.token);
+        crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            "http://localhost",
+            "localhost",
+            &fresh,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        .expect("the rotated token verifies");
+        let row = ApiKey::filter(ApiKey::fields().label().eq("mailer"))
+            .exec(&mut tenant.database)
+            .await
+            .expect("select")
+            .remove(0);
+        assert_eq!(row.id, minted.row_id, "the SAME row rotated");
+        assert!(row.revoked_at.is_none());
+        assert!(
+            row.expires_at > jiff::Timestamp::now(),
+            "the row is live again after the lazy rotation"
+        );
+
+        // Revoked → loud Err, never served.
+        assert!(
+            tenant
+                .revoke_api_key(alice_id, minted.row_id)
+                .await
+                .expect("revoke")
+        );
+        let err = tenant
+            .resolve_labelled_token("mailer")
+            .await
+            .expect_err("a revoked label is loud");
+        assert!(err.contains("REVOKED"), "{err}");
+    }
+
+    /// The unique index is PER TENANT: the same label in two tenants is
+    /// fine; twice within one tenant the DATABASE rejects the twin.
+    #[tokio::test]
+    async fn labels_are_unique_per_tenant() {
+        let (storage, _tmp, alice_id, _bob) = labelled_setup().await;
+        let expires =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 3600).unwrap();
+        let key_roles = roles("user", &[]);
+        {
+            let mut tenant = storage.tenant_by_id("lbl-tenant").expect("tenant");
+            tenant
+                .record_api_key(alice_id, "localhost", "token-a", &key_roles, "mailer", expires)
+                .await
+                .expect("first tenant's label");
+        }
+        // The same label in ANOTHER tenant: allowed. (Domains are globally
+        // unique — tenant two gets its own; the label uniqueness is keyed on
+        // `(label, tenant_id)` regardless of domain.)
+        storage.new_tenant("lbl-two").await.expect("tenant two");
+        storage
+            .add_domain("two.local", "lbl-two")
+            .await
+            .expect("domain two");
+        let carol_id = {
+            let mut tenant = storage.tenant_by_id("lbl-two").expect("tenant");
+            // External IDs are owner-everywhere (globally unique) — a
+            // different name than tenant one's users.
+            let carol = tenant.user_create("carol").await.expect("carol");
+            carol.id
+        };
+        {
+            let mut tenant = storage.tenant_by_id("lbl-two").expect("tenant");
+            tenant
+                .record_api_key(carol_id, "two.local", "token-b", &key_roles, "mailer", expires)
+                .await
+                .expect("the same label in another tenant");
+        }
+        // Within one tenant: the unique index rejects the twin, loudly.
+        let mut tenant = storage.tenant_by_id("lbl-tenant").expect("tenant");
+        let err = tenant
+            .record_api_key(
+                alice_id,
+                "localhost",
+                "token-c",
+                &key_roles,
+                "mailer",
+                expires,
+            )
+            .await
+            .expect_err("a duplicate (label, tenant) is rejected");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("UNIQUE") || msg.contains("uniq_api_keys_label_tenant"),
+            "unexpected error: {msg}"
         );
     }
 }

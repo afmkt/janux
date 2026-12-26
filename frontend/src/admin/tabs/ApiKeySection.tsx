@@ -118,7 +118,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
     const body: ApikeyMintRequest = {
       lifetime_seconds: secs && secs > 0 ? secs : null,
       roles: keyRoles.length > 0 ? keyRoles : null,
-      label: label.trim() || null,
+      label: label.trim(),
     }
     const { ok, data } = await run(() => apikeySurface(admin, target ?? '').mint(body))
     if (!ok) return
@@ -178,8 +178,9 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
       </Text>
       <Group align="flex-end" wrap="wrap">
         <TextInput
-          label="Label (optional)"
+          label="Label"
           placeholder="ci-bot"
+          description="Required — unique per tenant. Referenced by mail configs via api_key_label."
           value={label}
           onChange={(e) => setLabel(e.currentTarget.value)}
           disabled={busy}
@@ -203,7 +204,11 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
           clearable
           className="field-grow-200"
         />
-        <Button onClick={mintApiKey} loading={busy} disabled={!target}>
+        <Button
+          onClick={mintApiKey}
+          loading={busy}
+          disabled={!target || !label.trim()}
+        >
           Mint API key
         </Button>
       </Group>

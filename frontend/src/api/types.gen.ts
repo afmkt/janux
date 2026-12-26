@@ -63,9 +63,9 @@ export type OpenapiApikeyAdminApiKeyMintRequest = {
      */
     identifier?: string | null;
     /**
-     * An optional human-readable label, as the self mint.
+     * The human-readable label, as the self mint — REQUIRED (D3).
      */
-    label?: string | null;
+    label: string;
     /**
      * Requested lifetime in seconds; clamped like the self mint. Omitted →
      * the minimum.
@@ -141,10 +141,12 @@ export type OpenapiApikeyApiKeyEntry = {
  */
 export type OpenapiApikeyApiKeyRequest = {
     /**
-     * An optional human-readable label so the key is identifiable in the
-     * `list` view later (the token itself is shown only once, at mint time).
+     * The human-readable label — REQUIRED (D3): the key's handle within the
+     * tenant, unique per `(label, tenant_id)`. One row per label forever; an
+     * expired label owned by the session user rotates in place. The token
+     * itself is shown only once, at mint time.
      */
-    label?: string | null;
+    label: string;
     /**
      * Requested lifetime in seconds. Clamped into
      * `[API_KEY_MIN_LIFETIME_SECS, API_KEY_MAX_LIFETIME_SECS]`; the effective
@@ -1486,7 +1488,7 @@ export type OpenapiApikeyAdminMintData = {
 
 export type OpenapiApikeyAdminMintErrors = {
     /**
-     * Bad request / role escalation
+     * Bad request / role escalation / empty label
      */
     400: OpenapiUtilsApiProblem;
     /**
@@ -1501,6 +1503,10 @@ export type OpenapiApikeyAdminMintErrors = {
      * Unknown user
      */
     404: OpenapiUtilsApiProblem;
+    /**
+     * Label conflict: live / revoked / expired-other-owner
+     */
+    409: OpenapiUtilsApiProblem;
     /**
      * Signing failure
      */
@@ -3531,7 +3537,7 @@ export type OpenapiApikeyMintData = {
 
 export type OpenapiApikeyMintErrors = {
     /**
-     * Bad request / role escalation
+     * Bad request / role escalation / empty label
      */
     400: OpenapiUtilsApiProblem;
     /**
@@ -3542,6 +3548,10 @@ export type OpenapiApikeyMintErrors = {
      * API keys cannot mint other API keys
      */
     403: OpenapiUtilsApiProblem;
+    /**
+     * Label conflict: live / revoked / expired-other-owner
+     */
+    409: OpenapiUtilsApiProblem;
     /**
      * Signing failure
      */

@@ -595,6 +595,44 @@ impl ServerState {
                 let mail_cfg = t.mail_config();
                 let sms_cfg = t.sms_config();
                 let tenant_presets = t.presets();
+                // D3 boot validation: a zonemail config referencing a LABELLED
+                // API key must name a live, role-carrying key in THIS tenant —
+                // a tenant that boots with a dead mail credential is exactly
+                // what seeding exists to prevent. Expiry is NOT checked here:
+                // rotation is lazy, at first send (D3). Setting both
+                // `api_key_label` and `api_token` is a config contradiction —
+                // fail closed, never guess which one the operator meant.
+                if let Some(m) = &mail_cfg {
+                    if let Some(z) = &m.zonemail {
+                        if z.api_key_label.is_some() && z.api_token.is_some() {
+                            anyhow::bail!(
+                                "tenant '{}': zonemail sets BOTH api_token and \
+                                 api_key_label — mutually exclusive; pick one",
+                                t.tenant_name()
+                            );
+                        }
+                    }
+                    if crate::mailer::selected_backend(m) == Some("zonemail") {
+                        if let Some(label) = m
+                            .zonemail
+                            .as_ref()
+                            .and_then(|z| z.api_key_label.as_deref())
+                        {
+                            let mut tenant = storage
+                                .tenant_by_id(t.tenant_name())
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("tenant '{}' is not seeded", t.tenant_name())
+                                })?;
+                            tenant
+                                .validate_labelled_key(
+                                    label,
+                                    Some(crate::mailer::ZONEMAIL_MAIL_ROLE),
+                                )
+                                .await
+                                .map_err(|e| anyhow::anyhow!("tenant '{}': {e}", t.tenant_name()))?;
+                        }
+                    }
+                }
                 for d in t.domains() {
                     let session = crate::config::SessionDTO {
                         redirect_url: d.redirect_url.clone(),
@@ -884,6 +922,116 @@ domains = [{ id = "bad.test", cors = [], cookie_scope = "-bad.scope" }]
         match ServerState::create_with(storage, false, false, &config).await {
             Ok(_) => panic!("a malformed scope must fail the boot"),
             Err(e) => assert!(e.to_string().contains("cookie_scope"), "{e:#}"),
+        }
+    }
+
+    /// D3 boot validation: a zonemail config referencing a LABELLED key must
+    /// find a live, `mail-write`-carrying key in the tenant — missing,
+    /// revoked, and role-gap each fail the boot LOUDLY, and `api_token` +
+    /// `api_key_label` together is a config contradiction. Expiry is NOT
+    /// checked at boot (rotation is lazy, at first send).
+    #[tokio::test]
+    async fn create_with_validates_zonemail_labelled_keys() {
+        // Registry tokens are encrypted at rest; the process-wide key is
+        // first-call-wins across test envs.
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+
+        /// Seed the tenant with the given `[[api_keys]]` block and a zonemail
+        /// mail config referencing label "mailer" (plus optional extra
+        /// zonemail fields), and hand back everything `create_with` needs.
+        async fn seeded(
+            api_keys_block: &str,
+            zonemail_extra: &str,
+        ) -> (crate::db::Storage, tempfile::TempDir, JanuxConfig) {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let mut storage = crate::db::Storage::init(tmp.path())
+                .await
+                .expect("storage init");
+            let raw = format!(
+                r#"
+name = "zboot"
+domains = [{{ id = "z.boot.test", cors = [] }}]
+roles = ["root", "mail-write"]
+policies = []
+users = [{{ external_id = "root", active = true, roles = ["root", "mail-write"] }}]
+{api_keys_block}
+[zonemail]
+base_url = "http://zonemail.test"
+from = "noreply@z.boot.test"
+template = "email-template.html"
+verify_url = "https://z.boot.test/login"
+api_key_label = "mailer"
+{zonemail_extra}
+"#
+            );
+            let dto: crate::seed::TenantDTO = toml::from_str(&raw).expect("dto parses");
+            dto.save(&mut storage, OnConflict::Warning)
+                .await
+                .expect("seed");
+            let config = JanuxConfig {
+                seed: Some(vec![dto]),
+                ..JanuxConfig::default()
+            };
+            (storage, tmp, config)
+        }
+
+        let good_keys = "\n[[api_keys]]\nuser = \"root\"\nissuer = \"http://z.boot.test\"\nlabel = \"mailer\"\nroles = [\"mail-write\"]\n";
+        let no_role_keys = "\n[[api_keys]]\nuser = \"root\"\nissuer = \"http://z.boot.test\"\nlabel = \"mailer\"\nroles = [\"root\"]\n";
+
+        // Happy path: a live key carrying the required role boots.
+        {
+            let (storage, _tmp, config) = seeded(good_keys, "").await;
+            ServerState::create_with(storage, false, false, &config)
+                .await
+                .expect("a live labelled key boots");
+        }
+        // Missing label: loud failure.
+        {
+            let (storage, _tmp, config) = seeded("", "").await;
+            match ServerState::create_with(storage, false, false, &config).await {
+                Ok(_) => panic!("a missing label must fail the boot"),
+                Err(e) => assert!(e.to_string().contains("no API key row"), "{e:#}"),
+            }
+        }
+        // Revoked: loud failure — never revived at boot (Q3).
+        {
+            let (mut storage, _tmp, config) = seeded(good_keys, "").await;
+            {
+                let mut tenant = storage.tenant_by_id("zboot").expect("tenant");
+                let root = tenant.user("root").await.expect("root");
+                let page = tenant
+                    .api_keys_page(root.id, "z.boot.test", 10, 0)
+                    .await
+                    .expect("page");
+                assert_eq!(page.items.len(), 1);
+                assert!(
+                    tenant
+                        .revoke_api_key(root.id, page.items[0].id)
+                        .await
+                        .expect("revoke"),
+                    "revoking the seeded key must succeed"
+                );
+            }
+            match ServerState::create_with(storage, false, false, &config).await {
+                Ok(_) => panic!("a revoked label must fail the boot"),
+                Err(e) => assert!(e.to_string().contains("REVOKED"), "{e:#}"),
+            }
+        }
+        // Role gap: loud failure — the backend could never authorize sends.
+        {
+            let (storage, _tmp, config) = seeded(no_role_keys, "").await;
+            match ServerState::create_with(storage, false, false, &config).await {
+                Ok(_) => panic!("a role gap must fail the boot"),
+                Err(e) => assert!(e.to_string().contains("lacks the required role"), "{e:#}"),
+            }
+        }
+        // Mutual exclusion: `api_token` + `api_key_label` is a contradiction.
+        {
+            let (storage, _tmp, config) = seeded(good_keys, "api_token = \"pasted-token\"").await;
+            match ServerState::create_with(storage, false, false, &config).await {
+                Ok(_) => panic!("both credential fields must fail the boot"),
+                Err(e) => assert!(e.to_string().contains("mutually exclusive"), "{e:#}"),
+            }
         }
     }
 

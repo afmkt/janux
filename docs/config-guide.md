@@ -259,12 +259,26 @@ insecure = false                           # dev only: accept unverified certs
 # base_url = "https://proxy.internal"      # optional API endpoint override
 
 # [seed.zonemail]                          # self-hosted DNS+SMTP stack
-# base_url = "http://zonemail:8787"
+# base_url = "http://zonemail:8081"        # the Zonemail HTTP API (default port 8081)
 # from = "noreply@example.com"
 # template = "email-template.html"
 # verify_url = "https://auth.example.com/login"
 # api_token = "..."                        # only when Zonemail API auth is on
+# api_key_label = "mailer"                 # OR: a labelled janux API key (see [[seed.api_keys]])
 ```
+
+Zonemail's send surface requires the `from` address to be a **provisioned
+mailbox** in a **verified domain**: the first send from an unprovisioned sender
+fails 409 until that mailbox exists on the Zonemail side — provision the sender
+(e.g. `POST /mailboxes`) before wiring email factors to it.
+
+`api_token` and `api_key_label` are **mutually exclusive** — setting both fails
+the boot. `api_key_label` references a janux-minted API key by label: janux
+resolves the label at send time (liveness check, in-place rotation on expiry)
+and injects the JWT as the Bearer credential — no token ever lives in
+janux.toml. The labelled key must carry the `mail-write` role; boot validation
+fails loudly when the label names no key, a revoked key, or one lacking the role.
+Expiry is NOT a boot failure — rotation happens lazily, at the first send.
 
 Selection: `mail_backend = "smtp"` — tenant-level, inside the `[[seed]]`
 entry; values `"resend"` / `"zonemail"` / `"smtp"` — forces one backend;
@@ -387,7 +401,7 @@ Gotchas:
 [[seed.api_keys]]
 user = "admin"                    # a seeded, ACTIVE user
 issuer = "https://auth.example.com"   # client-visible origin — exact match at verify
-label = "bootstrap"               # stable identity; what `list` shows
+label = "bootstrap"               # REQUIRED; unique per (label, tenant) — what `list` shows and what a mail config references via `api_key_label`
 # domain = "auth.example.com"     # default: first seeded domain
 # lifetime_seconds = 86400        # clamped to [1 hour, 1 year]; default: the minimum
 # roles = ["admin"]               # must be a subset of the user's roles — no escalation
@@ -395,11 +409,16 @@ label = "bootstrap"               # stable identity; what `list` shows
 
 Gotchas:
 
-- **Mint-once**: the token is printed to stdout ONCE — at the boot that mints
-  it, on a grep-able `seeded api key:` line. Capture it then; it is stored
-  encrypted and never re-displayed. `on_conflict` deliberately does not apply
-  (rotating every boot would invalidate live keys). An expired or revoked
-  identity re-mints on a later boot — a NEW token.
+- **One row per label, forever**: `label` is REQUIRED and unique per
+  `(label, tenant)`. The token is printed to stdout ONCE — at the boot that
+  mints it, on a grep-able `seeded api key:` line (an expired label rotating
+  prints `rotated seeded api key:`). Capture it then; it is stored encrypted
+  and never re-displayed. `on_conflict` deliberately does not apply (rotating
+  every boot would invalidate live keys). Re-seeding the same label:
+  **live** → skip; **revoked** → warn and skip — revocation is never undone;
+  **expired** → rotate IN PLACE (same row, fresh token). A seed entry that
+  changes the `user` of an existing label fails the boot loudly; changing the
+  `domain` warns (the key stays on its seeded domain).
 - `issuer` is compared **byte-for-byte** at verification (after
   canonicalization): it must be the origin clients actually reach janux at, or
   the key never verifies.
@@ -509,8 +528,9 @@ in the [customization guide](customization-guide.md#troubleshooting)).
    sub-table it is ignored.
 9. **Roles seed first**: users and policies referencing unseeded roles fail
    the boot.
-10. **`api_keys` tokens print once** — capture the `seeded api key:` boot
-    line; `issuer` must be the exact client-visible origin.
+10. **`api_keys` tokens print once; labels are unique per tenant** — capture
+    the `seeded api key:` boot line; `issuer` must be the exact
+    client-visible origin.
 11. **`oauth2_clients` need `owner`**; deleting the owner deletes the clients.
 12. **Mail priority is resend → zonemail → smtp** unless `mail_backend` forces
     one; `verify_url`'s origin is ignored (path only).

@@ -107,9 +107,10 @@ enum Commands {
         /// default: the 1-hour minimum.
         #[arg(long)]
         lifetime: Option<i64>,
-        /// Human-readable label for the registry entry (shows up in `list`).
+        /// REQUIRED label for the registry entry — unique per tenant, what
+        /// `list` shows and what a mail config references via `api_key_label`.
         #[arg(long)]
-        label: Option<String>,
+        label: String,
     },
     /// Print the JWKS (public keys only) to stdout for a PostgREST-style
     /// verifier, then exit (the server does NOT start). With no DOMAIN the
@@ -313,7 +314,7 @@ async fn main() {
             username,
             roles,
             *lifetime,
-            label.as_deref(),
+            label,
             issuer,
         )
         .await
@@ -327,11 +328,7 @@ async fn main() {
                     report.issuer,
                     report.expires_in,
                     report.id,
-                    if report.label.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", label '{}'", report.label)
-                    }
+                    format!(", label '{}'", report.label)
                 );
                 // stdout carries the token ALONE so it pipes cleanly.
                 println!("{}", report.token);

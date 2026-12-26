@@ -22,7 +22,7 @@ async fn session_mints_an_api_key() {
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600 }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-session-mint" }))
         .send()
         .await
         .expect("mint request");
@@ -59,7 +59,7 @@ async fn api_key_cannot_self_mint() {
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600 }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-self-mint-guard" }))
         .send()
         .await
         .expect("mint request");
@@ -199,7 +199,7 @@ async fn api_key_cannot_manage_keys() {
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600 }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-manage-guard" }))
         .send()
         .await
         .expect("mint request");

@@ -240,11 +240,15 @@ tls = "plain"
 #
 # Zonemail — a self-hosted DNS+SMTP stack (github.com/afmkt/zonemail):
 # [seed.zonemail]
-# base_url = "http://localhost:8787"   # the Zonemail HTTP API
+# base_url = "http://localhost:8081"   # the Zonemail HTTP API (default port 8081)
 # from = "noreply@example.com"
 # template = "email-template.html"
 # verify_url = "http://localhost/login"
 # api_token = "..."                     # only when Zonemail's API auth is on
+# api_key_label = "mailer"              # OR: a labelled janux API key — mutually
+#                                       # exclusive with api_token; the key must
+#                                       # carry the "mail-write" role and its `from`
+#                                       # sender must be provisioned in Zonemail
 #
 # Your own SMTP relay:
 # [seed.smtp]
@@ -352,18 +356,20 @@ providers = [
 # ── Seeded API keys (optional) ─────────────────────────────────────────────
 # Boot-time minting for bootstrap/automation. The normal paths are the
 # session-gated endpoint (POST /api/v1/auth/api-key) and the cold CLI
-# (`janux mint <domain> <username> [roles...]`). Mint-once by
-# (user, domain, label): the token is printed to stdout ONCE — at the boot
+# (`janux mint <domain> <username> [roles...] --label <label>`). One row per
+# (tenant, label) forever: the token is printed to stdout ONCE — at the boot
 # that mints it, on a grep-able `seeded api key:` line — and later boots skip
-# while the row stays live; an expired or revoked identity re-mints.
-# `on_conflict` does NOT apply: the config holds no token to converge onto,
-# and rotating every boot would invalidate live keys.
+# while the row stays live. Re-seeding a label: live → skip; revoked → warn
+# and skip (never revived); expired → rotate IN PLACE (same row, fresh token,
+# printed on a `rotated seeded api key:` line). `on_conflict` does NOT apply:
+# the config holds no token to converge onto, and rotating every boot would
+# invalidate live keys.
 #
 # [[seed.api_keys]]
 # user = "admin"               # REQUIRED: username of the key's owner (a seeded, active user)
 # issuer = "http://localhost"  # REQUIRED: the client-visible origin — `iss` is compared byte-for-byte
 #                              #   at verification, so this must be the URL clients actually reach janux at
-# label = "bootstrap"          # REQUIRED: stable identity + what `list` shows
+# label = "bootstrap"          # REQUIRED: unique per (label, tenant) — what `list` shows and what a mail config references via `api_key_label`
 # domain = "localhost"         # optional; defaults to the first seeded domain
 # lifetime_seconds = 86400     # optional; clamped into [1 hour, 1 year]; default: the minimum
 # roles = ["admin"]            # optional; must be a subset of the user's roles; default: all of them

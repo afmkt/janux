@@ -703,7 +703,12 @@ async fn prepare_magic_link<'a>(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = email_subject(lang, pages, false);
-    let mailer = mail
+    // D3: a zonemail config referencing a labelled key resolves it HERE —
+    // live label → token, expired → rotated in place, dead label → the
+    // ceremony fails loudly (no silent mail degradation).
+    let mail_cfg = crate::mailer::resolve_labelled_mail_config(tenant, mail).await?;
+    let mailer = mail_cfg
+        .as_ref()
         .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(
@@ -1501,7 +1506,11 @@ async fn prepare_add_email_ceremony(
         .await
         .map_err(|_| "Fail to issue JWT".to_string())?;
     let subject = email_subject(lang, pages, true);
-    let mailer = mail
+    // D3: as the magic-link ceremony — the labelled key resolves here, and a
+    // dead label fails the add-email ceremony loudly.
+    let mail_cfg = crate::mailer::resolve_labelled_mail_config(tenant, mail).await?;
+    let mailer = mail_cfg
+        .as_ref()
         .and_then(build_mailer)
         .ok_or("No mail backend configured (set [seed.resend], [seed.zonemail], or [seed.smtp])")?;
     let link = build_magic_link(

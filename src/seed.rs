@@ -252,10 +252,10 @@ impl TenantDTO {
                 .map_err(|e| anyhow::anyhow!("oauth2 client '{}': {e}", c.client_id))?;
         }
         // Seeded API keys: boot-time minting for bootstrap/automation. Each
-        // entry is identified by (user, domain, label) — minted once, token
-        // printed to stdout once, skipped on later boots while the row stays
-        // live. Runs LAST: it needs the users above and the per-domain signing
-        // keys created at the top of this method.
+        // entry is identified by (tenant, label) — minted once, token printed
+        // to stdout once, skipped on later boots while the row stays live.
+        // Runs LAST: it needs the users above and the per-domain signing keys
+        // created at the top of this method.
         for k in self.api_keys.iter() {
             k.save(&mut tenant, &self.name, default_domain)
                 .await
@@ -268,11 +268,13 @@ impl TenantDTO {
 impl ApiKeySeedDTO {
     /// Seed one API key on `tenant`: domain resolution (the entry's own
     /// `domain` or the tenant's first seeded domain), the owner-everywhere
-    /// user lookup, the role-subset rule, then mint-once against a live-row
-    /// check. Every violation (bad issuer, unknown/inactive user, role
-    /// escalation, unresolvable domain, no signing key) is a loud boot
-    /// failure — a tenant that boots with a silently missing credential is
-    /// exactly what seeding exists to prevent.
+    /// user lookup, the role-subset rule, then the D3 (tenant, label) state
+    /// machine — missing mints, live skips, revoked warns+skips (never
+    /// revived, Q3), expired rotates in place. Every violation (bad issuer,
+    /// unknown/inactive user, role escalation, unresolvable domain, no
+    /// signing key, owner drift) is a loud boot failure — a tenant that boots
+    /// with a silently missing credential is exactly what seeding exists to
+    /// prevent.
     ///
     /// Show-once handoff: the minted token is printed to stdout (the same
     /// contract as `janux mint`), GREP-prefixed for capture at the minting
@@ -332,76 +334,114 @@ impl ApiKeySeedDTO {
                 self.roles
             )
         })?;
-        // Mint-once: a LIVE row for (user, domain, label) means the key
-        // exists — its token was printed at the boot that minted it and is
-        // never re-shown. Expired or revoked identities fall through and
-        // re-mint (a revoked one mints a NEW key; the old token stays
-        // blacklisted, honoring the retirement).
-        if tenant
-            .live_api_key(user.id, domain, &self.label)
-            .await?
-            .is_some()
-        {
-            tracing::info!(
-                target: "auth::seed",
-                tenant = tenant_name,
-                user = %self.user,
-                domain,
-                label = %self.label,
-                "seeded API key already exists — skipping; the token was \
-                 printed at the boot that minted it"
-            );
-            return Ok(());
+        // D3 state machine for the (tenant, label) handle — one row per
+        // label forever:
+        //   missing  → mint + INSERT, token printed to stdout once;
+        //   live     → skip (info): the token was printed at the boot that
+        //              minted it and is never re-shown;
+        //   revoked  → skip (WARN): revocation is a kill switch, never
+        //              revived (Q3) — re-seed under a NEW label to rotate;
+        //   expired  → rotate IN PLACE (same row, recovered claims), the
+        //              fresh token re-prints here (the boot stdout handoff).
+        // Identity drift on an existing row (N3): a USER change is a loud
+        // boot failure (a labelled key never changes owner); a DOMAIN change
+        // is a WARN (the key stays on its seeded domain).
+        let mut rotated = false;
+        if let Some(row) = tenant.api_key_row(&self.label).await? {
+            if row.user_id != user.id {
+                anyhow::bail!(
+                    "label '{}' is already seeded for a DIFFERENT user, but the \
+                     entry now names '{}' — a labelled key never changes owner; \
+                     re-seed under a new label",
+                    self.label, self.user
+                );
+            }
+            if row.domain_id != domain {
+                tracing::warn!(
+                    target: "auth::seed",
+                    tenant = tenant_name,
+                    user = %self.user,
+                    label = %self.label,
+                    seeded_domain = %row.domain_id,
+                    config_domain = domain,
+                    "seeded API key domain drift — the key stays on its \
+                     seeded domain"
+                );
+            }
+            if row.revoked_at.is_some() {
+                tracing::warn!(
+                    target: "auth::seed",
+                    tenant = tenant_name,
+                    user = %self.user,
+                    domain,
+                    label = %self.label,
+                    "seeded API key label is REVOKED — skipping; a revoked key \
+                     is never revived (Q3). Re-seed under a new label to rotate."
+                );
+                return Ok(());
+            }
+            if row.expires_at > jiff::Timestamp::now() {
+                tracing::info!(
+                    target: "auth::seed",
+                    tenant = tenant_name,
+                    user = %self.user,
+                    domain,
+                    label = %self.label,
+                    "seeded API key already exists — skipping; the token was \
+                     printed at the boot that minted it"
+                );
+                return Ok(());
+            }
+            rotated = true;
         }
         // Synthesize the mint identity: the user row IS the subject. `mfa` is
         // empty — no factor ceremony happened, the config file is the proof;
         // `mint_api_key` stamps the `typ` marker itself. D2: the `username`
         // claim is the DERIVED label (email → mobile → UUID).
-        let label = tenant.get_username(&user).await;
+        let username = tenant.get_username(&user).await;
         let identity = crate::db::JwtData {
             user: user.id.to_string(),
-            username: label,
+            username,
             domain: domain.to_string(),
             mfa: std::collections::HashSet::new(),
             roles: roles.clone(),
             typ: None,
         };
-        let (token, secs) = tenant
-            .mint_api_key(
+        // Fresh labels mint; expired own-labels rotate in place from the
+        // stored token's own claims (D3). The pre-checked state above means
+        // no conflict can occur here.
+        let minted = tenant
+            .mint_or_rotate_labelled(
+                user.id,
                 &issuer,
                 domain,
                 &identity,
                 self.lifetime_seconds,
-                roles.clone(),
+                &roles,
+                &self.label,
             )
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "failed to mint on domain '{domain}' \
-                     (does the domain have an active signing key?): {e}"
+                    "failed to mint or rotate seed API key '{}' on domain \
+                     '{domain}' (does the domain have an active signing key?): {e}",
+                    self.label
                 )
             })?;
-        // Match the endpoint's expiry math so the stored `expires_at` and the
-        // revocation window agree with what actually verifies.
-        let now = jiff::Timestamp::now();
-        let expires_at =
-            jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
-        tenant
-            .record_api_key(
-                user.id,
-                domain,
-                &token,
-                &roles,
-                Some(&self.label),
-                expires_at,
-            )
-            .await?;
         // Show-once handoff — stdout, prefixed for grep-ability (the serving
-        // process's stdout also carries operational logs).
-        println!(
-            "seeded api key: tenant={tenant_name} user={} domain={domain} label={} issuer={issuer} expires_in={secs} token={token}",
-            self.user, self.label
-        );
+        // process's stdout also carries operational logs). Rotations print
+        // too: the fresh token exists ONLY here and in the encrypted row.
+        if rotated {
+            println!(
+                "rotated seeded api key: tenant={tenant_name} user={} domain={domain} label={} issuer={issuer} expires_in={} token={}",
+                self.user, self.label, minted.secs, minted.token
+            );
+        } else {
+            println!(
+                "seeded api key: tenant={tenant_name} user={} domain={domain} label={} issuer={issuer} expires_in={} token={}",
+                self.user, self.label, minted.secs, minted.token
+            );
+        }
         Ok(())
     }
 }
@@ -1814,12 +1854,12 @@ lifetime_seconds = 86400
         .expect("the original token still verifies after the skip");
     }
 
-    /// A REVOKED seeded identity re-mints on a later boot: the operator
-    /// retired the key through the registry, and re-seeding honors that by
-    /// issuing a NEW key (the old token stays blacklisted) rather than
-    /// resurrecting the revoked one.
+    /// Q3: a REVOKED seeded label is NEVER revived — re-seeding over a
+    /// revoked row warns and skips: still exactly one row, still revoked,
+    /// old token blacklisted. Rotating a retired label means seeding a NEW
+    /// label (the operator's kill switch is honored, not worked around).
     #[tokio::test]
-    async fn seed_api_key_revoked_row_re_mints() {
+    async fn seed_api_key_revoked_row_skips_never_revives() {
         init_revocation_store().await;
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1863,10 +1903,10 @@ label = "ci"
             );
             token
         };
-        // Re-seed: the revoked identity is not live → a NEW key is minted.
+        // Re-seed: the revoked label is skipped (WARN), never re-minted.
         dto.save(&mut storage, OnConflict::Warning)
             .await
-            .expect("re-seed over a revoked identity");
+            .expect("re-seed over a revoked label must not fail the boot");
         let mut tenant = storage.tenant_by_id("ak-revoke").expect("tenant");
         let root = tenant.user("root").await.expect("root");
         let page = tenant
@@ -1875,10 +1915,14 @@ label = "ci"
             .expect("page");
         assert_eq!(
             page.items.len(),
-            2,
-            "the re-seed minted a fresh key beside the revoked row"
+            1,
+            "a revoked label is never re-minted — still exactly one row (Q3)"
         );
-        // The OLD token is blacklisted…
+        assert!(
+            page.items[0].revoked_at.is_some(),
+            "the row stays revoked — revocation is a kill switch"
+        );
+        // The OLD token stays blacklisted.
         assert!(matches!(
             crate::utils::validate_token::<crate::db::JwtData>(
                 &mut tenant,
@@ -1890,23 +1934,157 @@ label = "ci"
             .await,
             Err(crate::utils::TokenReject::Revoked)
         ));
-        // …and the NEW one verifies.
-        let live = page
-            .items
-            .iter()
-            .find(|k| k.revoked_at.is_none())
-            .expect("a live row");
-        let stored = live.token.clone();
-        let new_token = crate::crypto::decrypt_secret_or_legacy(&stored);
+    }
+
+    /// D3: an EXPIRED seeded label rotates IN PLACE on re-seed — still
+    /// exactly one row (same id), live again, and the fresh token verifies.
+    /// The re-seeding boot prints the fresh token (the stdout handoff); the
+    /// registry itself never re-exposes it.
+    #[tokio::test]
+    async fn seed_api_key_expired_row_rotates_in_place() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "ak-rotate"
+domains = [{ id = "akrot.local", cors = [] }]
+roles = ["root"]
+policies = []
+users = [{ external_id = "root", active = true, roles = ["root"] }]
+
+[[api_keys]]
+user = "root"
+issuer = "http://akrot.local"
+label = "ci"
+lifetime_seconds = 86400
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
+        let (row_id, first_token) = {
+            let mut tenant = storage.tenant_by_id("ak-rotate").expect("tenant");
+            let root = tenant.user("root").await.expect("root");
+            let page = tenant
+                .api_keys_page(root.id, "akrot.local", 10, 0)
+                .await
+                .expect("page");
+            assert_eq!(page.items.len(), 1);
+            (
+                page.items[0].id,
+                crate::crypto::decrypt_secret_or_legacy(&page.items[0].token),
+            )
+        };
+        // Age the row into the past — the state machine keys off the
+        // REGISTRY row's `expires_at`.
+        {
+            let mut tenant = storage.tenant_by_id("ak-rotate").expect("tenant");
+            let past =
+                jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 60).unwrap();
+            toasty::update!(
+                crate::apikey::ApiKey::filter(crate::apikey::ApiKey::fields().label().eq("ci")) {
+                    expires_at: past
+                }
+            )
+            .exec(&mut tenant.database)
+            .await
+            .expect("expire the row");
+        }
+        // Re-seed: rotate in place, print the fresh token.
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("re-seed over an expired label");
+        let mut tenant = storage.tenant_by_id("ak-rotate").expect("tenant");
+        let root = tenant.user("root").await.expect("root");
+        let page = tenant
+            .api_keys_page(root.id, "akrot.local", 10, 0)
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 1, "rotation never appends a twin row");
+        assert_eq!(page.items[0].id, row_id, "the SAME row rotated");
+        assert!(page.items[0].revoked_at.is_none());
+        assert!(
+            page.items[0].expires_at > jiff::Timestamp::now(),
+            "the row is live again after rotation"
+        );
+        let fresh = crate::crypto::decrypt_secret_or_legacy(&page.items[0].token);
+        assert_ne!(fresh, first_token, "rotation mints a fresh token");
         crate::utils::validate_token::<crate::db::JwtData>(
             &mut tenant,
-            "http://akr.local",
-            "akr.local",
-            &new_token,
+            "http://akrot.local",
+            "akrot.local",
+            &fresh,
             crate::utils::ValidateOpts::default(),
         )
         .await
-        .expect("the re-minted key verifies");
+        .expect("the rotated token verifies");
+    }
+
+    /// N3: a label whose seed entry now names a DIFFERENT user is a loud boot
+    /// failure — a labelled key never changes owner. The original row
+    /// survives untouched.
+    #[tokio::test]
+    async fn seed_api_key_user_drift_fails_loudly() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let raw = r#"
+name = "ak-drift"
+domains = [{ id = "akdrift.local", cors = [] }]
+roles = ["root"]
+policies = []
+users = [{ external_id = "root", active = true, roles = ["root"] }]
+
+[[api_keys]]
+user = "root"
+issuer = "http://akdrift.local"
+label = "shared"
+"#;
+        let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Warning)
+            .await
+            .expect("first seed");
+        // The same label, now pointing at a different user.
+        let drifted = r#"
+name = "ak-drift"
+domains = [{ id = "akdrift.local", cors = [] }]
+roles = ["root", "user"]
+policies = []
+users = [
+  { external_id = "root", active = true, roles = ["root"] },
+  { external_id = "second", active = true, roles = ["user"] },
+]
+
+[[api_keys]]
+user = "second"
+issuer = "http://akdrift.local"
+label = "shared"
+"#;
+        let dto2: super::TenantDTO = toml::from_str(drifted).expect("dto parses");
+        let err = dto2
+            .save(&mut storage, OnConflict::Warning)
+            .await
+            .expect_err("user drift must fail the boot loudly");
+        assert!(
+            err.to_string().contains("DIFFERENT user"),
+            "unexpected error: {err}"
+        );
+        // The original row survives: one row, root-owned, live.
+        let mut tenant = storage.tenant_by_id("ak-drift").expect("tenant");
+        let root = tenant.user("root").await.expect("root");
+        let page = tenant
+            .api_keys_page(root.id, "akdrift.local", 10, 0)
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.items[0].revoked_at.is_none());
+        assert!(page.items[0].expires_at > jiff::Timestamp::now());
     }
 
     /// Every seeded-key violation is a loud boot failure that leaves NO row:

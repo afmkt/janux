@@ -104,8 +104,19 @@ pub struct ZonemailDTO {
     pub verify_url: String,
     /// Bearer token presented when Zonemail's API auth is enabled. Absent by
     /// default (the Zonemail API is open unless `auth.enabled` is flipped).
+    /// Mutually exclusive with `api_key_label` — setting both fails the boot.
     #[serde(default)]
     pub api_token: Option<String>,
+    /// D3: reference to a janux-minted API key by label instead of a pasted
+    /// token. janux resolves the label through its key registry at send time
+    /// (liveness check, in-place rotation on expiry) and injects the JWT as
+    /// the Bearer credential — no token ever lives in janux.toml. Boot
+    /// validation fails loudly if the label names no key, a revoked key, or a
+    /// key whose roles lack what the zonemail backend needs. With neither
+    /// field set, no Authorization header is sent (only viable when the
+    /// Zonemail API auth is off).
+    #[serde(default)]
+    pub api_key_label: Option<String>,
 }
 
 /// The built-in fallback: a relay-only SMTP client (`lettre`). It hands the

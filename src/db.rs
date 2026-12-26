@@ -1031,6 +1031,50 @@ async fn migrate_provision_tables(path: &Path) {
     }
 }
 
+/// D3 label-uniqueness micro-migration: backfills legacy EMPTY `label`s on
+/// `api_keys`, then adds the `(label, tenant_id)` unique index.
+///
+/// `push_schema` cannot add an index to an upgraded database — its CREATE
+/// INDEX rides the all-or-nothing CREATE TABLE batch that rolls back wholesale
+/// on restart — so this runs AFTER the push, same slot as
+/// [`migrate_provision_tables`]. The backfill rewrites every empty label to
+/// `'legacy-<rowid>'` (deterministic, collision-free by rowid) so the index
+/// can be built even on databases that predate required labels. Rows that
+/// ALREADY share a non-empty label within a tenant (possible before the index
+/// existed) are NOT deleted: index creation then fails and is tolerated with
+/// a WARN — the operator resolves the duplicates by hand. On a fresh DB
+/// `push_schema` creates the index from the model's struct-level `#[unique]`
+/// and this migration is a no-op (`IF NOT EXISTS`).
+async fn migrate_api_key_label_unique(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            "UPDATE api_keys SET label = 'legacy-' || rowid WHERE label = ''",
+            (),
+        )
+        .await?;
+        conn.execute(
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS "uniq_api_keys_label_tenant" ON "api_keys" ("label", "tenant_id")"#,
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("already exists") || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "api-key label uniqueness migration skipped (duplicate labels? \\
+                 resolve them by hand): {msg}"
+            );
+        }
+    }
+}
+
 /// Drop the Config key-value store. Registered AFTER [`migrate_oidc_state`],
 /// so the OIDC rows it still owned have been lifted onto their columns by
 /// the time the table goes. Idempotent (`IF EXISTS`); a fresh DB never has
@@ -1196,6 +1240,7 @@ async fn open_shared_db(
     // not create.
     if database_url.is_none() {
         migrate_provision_tables(default_path).await;
+        migrate_api_key_label_unique(default_path).await;
     }
     Ok(db)
 }
@@ -4372,7 +4417,7 @@ mod tests {
         let expires_at =
             jiff::Timestamp::from_second(now.as_second() + (secs / 60) * 60).unwrap_or(now);
         let recorded = tenant
-            .record_api_key(alice.id, DOMAIN, &jwt, &roles, Some("ci-bot"), expires_at)
+            .record_api_key(alice.id, DOMAIN, &jwt, &roles, "ci-bot", expires_at)
             .await
             .expect("record");
         let id = recorded.id;

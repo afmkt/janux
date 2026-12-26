@@ -241,6 +241,10 @@ impl Mailer for SmtpRelayMailer {
     }
 }
 
+/// The verb a labelled zonemail key must carry (D3 boot validation): Zonemail's
+/// send surface is gated on `mail-write`, so a key without it could never send.
+pub const ZONEMAIL_MAIL_ROLE: &str = "mail-write";
+
 /// The resolved mail-backend configuration for one domain, assembled at boot
 /// from the seed file. Mail backends are file-based configuration: nothing
 /// about them is stored in the database, and `on_conflict` does not apply —
@@ -254,71 +258,120 @@ pub struct TenantMailConfig {
     pub smtp: Option<SmtpRelayDTO>,
 }
 
-/// Select a mail backend from the boot-resolved config. `mail.backend`
-/// (`forced`) pins one backend (`"resend"`/`"zonemail"`/`"smtp"`); otherwise
+/// Which backend the config resolves to — `"resend"` / `"zonemail"` /
+/// `"smtp"` — or `None` when no backend is configured (the email factor is
+/// then unavailable). `mail.backend` (`forced`) pins one backend; otherwise
 /// the first *configured* backend wins in the order
-/// `resend → zonemail → smtp`. Returns `None` when no backend is configured
-/// — the email factor is then unavailable.
-pub fn build_mailer(cfg: &TenantMailConfig) -> Option<Box<dyn Mailer>> {
+/// `resend → zonemail → smtp`. Shared by [`build_mailer`] (construction) and
+/// the D3 label machinery (boot validation and send-time resolution gate on
+/// `Some("zonemail")` alone).
+pub fn selected_backend(cfg: &TenantMailConfig) -> Option<&'static str> {
     let backend = cfg.forced.as_deref().map(str::to_ascii_lowercase);
     let order: Vec<&str> = match backend.as_deref() {
         Some(b) => vec![b],
         None => vec!["resend", "zonemail", "smtp"],
     };
     for name in order {
-        match name {
-            "resend" => {
-                let Some(dto) = cfg.resend.as_ref() else {
-                    continue;
-                };
-                return Some(Box::new(ResendMailer {
-                    common: MailCommon {
-                        from: dto.from.clone(),
-                        template: dto.template.clone(),
-                        verify_url: dto.verify_url.clone(),
-                    },
-                    api_key: dto.resend_key.clone(),
-                    base_url: dto.base_url.clone(),
-                }));
-            }
-            "zonemail" => {
-                let Some(dto) = cfg.zonemail.as_ref() else {
-                    continue;
-                };
-                return Some(Box::new(ZonemailMailer {
-                    common: MailCommon {
-                        from: dto.from.clone(),
-                        template: dto.template.clone(),
-                        verify_url: dto.verify_url.clone(),
-                    },
-                    base_url: dto.base_url.clone(),
-                    api_token: dto.api_token.clone(),
-                }));
-            }
-            "smtp" => {
-                let Some(dto) = cfg.smtp.as_ref() else {
-                    continue;
-                };
-                return Some(Box::new(SmtpRelayMailer {
-                    common: MailCommon {
-                        from: dto.from.clone(),
-                        template: dto.template.clone(),
-                        verify_url: dto.verify_url.clone(),
-                    },
-                    host: dto.host.clone(),
-                    port: dto.port,
-                    tls: dto.tls,
-                    insecure: dto.insecure,
-                    user: dto.user.clone(),
-                    password: dto.password.clone(),
-                }));
-            }
+        let configured = match name {
+            "resend" => cfg.resend.is_some(),
+            "zonemail" => cfg.zonemail.is_some(),
+            "smtp" => cfg.smtp.is_some(),
             other => {
                 tracing::warn!(mail_backend = %other, "unknown mail.backend - skipping");
+                false
             }
+        };
+        if configured {
+            return match name {
+                "resend" => Some("resend"),
+                "zonemail" => Some("zonemail"),
+                _ => Some("smtp"),
+            };
         }
     }
     None
+}
+
+/// Select a mail backend from the boot-resolved config and build it. See
+/// [`selected_backend`] for the selection rule.
+pub fn build_mailer(cfg: &TenantMailConfig) -> Option<Box<dyn Mailer>> {
+    match selected_backend(cfg)? {
+        "resend" => {
+            let dto = cfg.resend.as_ref()?;
+            Some(Box::new(ResendMailer {
+                common: MailCommon {
+                    from: dto.from.clone(),
+                    template: dto.template.clone(),
+                    verify_url: dto.verify_url.clone(),
+                },
+                api_key: dto.resend_key.clone(),
+                base_url: dto.base_url.clone(),
+            }))
+        }
+        "zonemail" => {
+            let dto = cfg.zonemail.as_ref()?;
+            Some(Box::new(ZonemailMailer {
+                common: MailCommon {
+                    from: dto.from.clone(),
+                    template: dto.template.clone(),
+                    verify_url: dto.verify_url.clone(),
+                },
+                base_url: dto.base_url.clone(),
+                api_token: dto.api_token.clone(),
+            }))
+        }
+        _ => {
+            let dto = cfg.smtp.as_ref()?;
+            Some(Box::new(SmtpRelayMailer {
+                common: MailCommon {
+                    from: dto.from.clone(),
+                    template: dto.template.clone(),
+                    verify_url: dto.verify_url.clone(),
+                },
+                host: dto.host.clone(),
+                port: dto.port,
+                tls: dto.tls,
+                insecure: dto.insecure,
+                user: dto.user.clone(),
+                password: dto.password.clone(),
+            }))
+        }
+    }
+}
+
+/// D3: resolve a zonemail config's labelled-API-key reference into a LIVE
+/// token at send time, returning the config to build the mailer from:
+///
+/// - `None` config → `None` (no backend configured).
+/// - Any other backend, or zonemail WITHOUT `api_key_label` (static
+///   `api_token` path) → the config unchanged.
+/// - Zonemail WITH `api_key_label` → resolve the label through the tenant's
+///   registry ([`Tenant::resolve_labelled_token`]: live → token, expired →
+///   rotate IN PLACE, revoked/missing/owner-gone → `Err`) and stamp the
+///   resolved token into a clone of the config. The token never leaves this
+///   path — it is stamped into the mailer, never logged or returned to a
+///   caller that could show it.
+///
+/// `Err` = the ceremony must fail LOUDLY: a mailer with a dead credential
+/// must not silently degrade into "email sent, nobody got it".
+pub async fn resolve_labelled_mail_config(
+    tenant: &mut crate::db::Tenant,
+    cfg: Option<&TenantMailConfig>,
+) -> Result<Option<TenantMailConfig>, String> {
+    let Some(cfg) = cfg else { return Ok(None) };
+    if selected_backend(cfg) != Some("zonemail") {
+        return Ok(Some(cfg.clone()));
+    }
+    let Some(label) = cfg.zonemail.as_ref().and_then(|z| z.api_key_label.as_deref()) else {
+        return Ok(Some(cfg.clone()));
+    };
+    let token = tenant.resolve_labelled_token(label).await?;
+    let mut cfg = cfg.clone();
+    cfg.zonemail
+        .as_mut()
+        .expect("zonemail selected implies a zonemail config")
+        .api_token = Some(token);
+    Ok(Some(cfg))
 }
 
 /// Map a `resend-rs` error to a single message that leads with an actionable
