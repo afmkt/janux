@@ -29,6 +29,8 @@ pub mod mailer;
 pub mod server;
 #[path = "../verify.rs"]
 pub mod verify;
+#[path = "../zonemail.rs"]
+pub mod zonemail;
 
 #[path = "../admin.rs"]
 pub mod admin;

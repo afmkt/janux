@@ -78,6 +78,8 @@ mod user;
 mod utils;
 #[path = "../../src/verify.rs"]
 mod verify;
+#[path = "../../src/zonemail.rs"]
+mod zonemail;
 
 // E2E test entry point for Janux auth.
 //

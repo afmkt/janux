@@ -78,6 +78,8 @@ mod user;
 mod utils;
 #[path = "../src/verify.rs"]
 mod verify;
+#[path = "../src/zonemail.rs"]
+mod zonemail;
 
 // Entry point for all unit tests.
 // Source modules are loaded via #[path] from the unit/ subdirectory.

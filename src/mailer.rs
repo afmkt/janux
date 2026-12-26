@@ -120,52 +120,92 @@ pub struct ZonemailMailer {
     api_token: Option<String>,
 }
 
+impl ZonemailMailer {
+    /// ONE `POST /mail` attempt, classified for the D5 ladder. Transport and
+    /// parse failures surface directly — a network fault is not repairable
+    /// by provisioning.
+    async fn attempt_send(
+        &self,
+        to: &str,
+        subject: &str,
+        html: &str,
+    ) -> Result<crate::zonemail::SendOutcome, anyhow::Error> {
+        let url = format!("{}/mail", self.base_url.trim_end_matches('/'));
+        let mut builder = crate::utils::outbound_http_client()
+            .post(url.as_str())
+            .json(&serde_json::json!({
+                "from": &self.common.from,
+                "to": [to],
+                "subject": subject,
+                "body": html,
+                "content_type": "text/html",
+            }));
+        if let Some(token) = &self.api_token {
+            builder = builder.header("Authorization", format!("Bearer {token}"));
+        }
+        let res = builder.send().await?;
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap_or_default();
+        // Zonemail speaks janux's `{ ok, data }` envelope (or an ApiProblem
+        // `{ status, type, detail }`); a non-JSON body rides along as the
+        // detail so nothing is lost when surfacing.
+        let mut parsed = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+        if parsed.is_null() && !text.is_empty() {
+            parsed = serde_json::json!({ "detail": text });
+        }
+        Ok(crate::zonemail::classify_mail_response(status, &parsed))
+    }
+}
+
 impl Mailer for ZonemailMailer {
     fn common(&self) -> &MailCommon {
         &self.common
     }
+    /// The send, riding the D5 lazy-provisioning ladder: a 409
+    /// (sender-not-provisioned) or 403 (domain-not-verified) rejection is
+    /// repaired INLINE — provision the domain/records/mailbox, run the
+    /// verify loop — and the send retried, bounded by
+    /// `crate::zonemail::MAX_LADDER_ATTEMPTS`. Every other outcome surfaces
+    /// exactly as before (the envelope rejection or the failure detail). The
+    /// sender provisioned is this mailer's own `from` — concrete by send
+    /// time (the Q1 `{domain}` template is derived before the mailer is
+    /// built).
     fn send<'a>(&'a self, to: &'a str, subject: &'a str, html: &'a str) -> SendFuture<'a> {
         Box::pin(async move {
-            let url = format!("{}/mail", self.base_url.trim_end_matches('/'));
-            let mut builder = crate::utils::outbound_http_client()
-                .post(url.as_str())
-                .json(&serde_json::json!({
-                    "from": &self.common.from,
-                    "to": [to],
-                    "subject": subject,
-                    "body": html,
-                    "content_type": "text/html",
-                }));
-            if let Some(token) = &self.api_token {
-                builder = builder.header("Authorization", format!("Bearer {token}"));
+            let provisioner =
+                crate::zonemail::Provisioner::new(&self.base_url, self.api_token.as_deref());
+            let mut attempts = 0u32;
+            loop {
+                match self.attempt_send(to, subject, html).await? {
+                    crate::zonemail::SendOutcome::Delivered => return Ok(()),
+                    crate::zonemail::SendOutcome::Failed(msg) => {
+                        return Err(anyhow::anyhow!("{msg}"));
+                    }
+                    outcome => {
+                        attempts += 1;
+                        if attempts > crate::zonemail::MAX_LADDER_ATTEMPTS {
+                            return Err(anyhow::anyhow!(
+                                "[Zonemail] the provisioning ladder did not converge after \
+                                 {} attempts for sender '{}' — giving up loudly; check the \
+                                 zonemail details above",
+                                attempts - 1,
+                                self.common.from
+                            ));
+                        }
+                        let repair = match outcome {
+                            crate::zonemail::SendOutcome::SenderNotProvisioned => {
+                                provisioner.ensure_sender(&self.common.from).await
+                            }
+                            _ => {
+                                let (_, domain) = crate::zonemail::split_sender(&self.common.from)
+                                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                                provisioner.ensure_verified(domain).await
+                            }
+                        };
+                        repair.map_err(|e| anyhow::anyhow!("[Zonemail] {e}"))?;
+                    }
+                }
             }
-            let res = builder.send().await?;
-            let status = res.status();
-            let text = res.text().await.unwrap_or_default();
-            // Zonemail speaks janux's `{ ok, data }` envelope; a `false` (even
-            // on a 2xx) is a rejection we must surface, and a non-2xx carries
-            // the raw body.
-            let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
-            if let Some(false) = parsed
-                .as_ref()
-                .and_then(|v| v.get("ok"))
-                .and_then(|v| v.as_bool())
-            {
-                let detail = parsed
-                    .as_ref()
-                    .and_then(|v| v.get("detail"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                return Err(anyhow::anyhow!(
-                    "[Zonemail] rejected the send: HTTP {status}, detail={detail}"
-                ));
-            }
-            if !status.is_success() {
-                return Err(anyhow::anyhow!(
-                    "[Zonemail] send failed: HTTP {status}, {text}"
-                ));
-            }
-            Ok(())
         })
     }
 }
@@ -653,5 +693,308 @@ mod tests {
         assert_eq!(v["subject"], "hi");
         assert_eq!(v["body"], "<p>body</p>");
         assert_eq!(v["content_type"], "text/html");
+    }
+
+    // ── D5: the lazy-provisioning ladder ─────────────────────────────────
+    //
+    // Scripted stand-ins for zonemail's wire: each request consumes the next
+    // queued (status, body) pair; an exhausted queue answers 500 "script
+    // exhausted" so an implementation making extra calls fails loudly instead
+    // of silently proceeding.
+
+    /// Scripted HTTP server: queued (status, body) responses consumed in
+    /// order; captures the raw request buffers for assertions.
+    async fn spawn_scripted(
+        script: Vec<(u16, &'static str)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let addr = listener.local_addr().expect("mock addr");
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(
+            script.into_iter().collect::<std::collections::VecDeque<_>>(),
+        ));
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_tx = captured.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let queue = queue.clone();
+                let captured = captured_tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                            let content_length = headers
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    {
+                        let mut guard = captured.lock().expect("mock capture lock");
+                        guard.push(buf.clone());
+                    }
+                    let (status, body) = queue
+                        .lock()
+                        .expect("script lock")
+                        .pop_front()
+                        .unwrap_or((500, r#"{"detail":"script exhausted"}"#));
+                    let reason = match status {
+                        200 => "OK",
+                        403 => "Forbidden",
+                        409 => "Conflict",
+                        _ => "Internal Server Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// The request-line path of a captured raw request.
+    fn req_path(raw: &[u8]) -> String {
+        let text = String::from_utf8_lossy(raw);
+        let head = text.lines().next().unwrap_or("");
+        head.split(' ').nth(1).unwrap_or("").to_string()
+    }
+
+    /// The JSON body of a captured raw request.
+    fn req_json(raw: &[u8]) -> serde_json::Value {
+        let pos = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("headers") + 4;
+        serde_json::from_slice(&raw[pos..]).expect("json body")
+    }
+
+    /// Collect (path, body) for every captured request, in order.
+    fn captured_requests(
+        captured: &std::sync::Mutex<Vec<Vec<u8>>>,
+    ) -> Vec<(String, serde_json::Value)> {
+        captured
+            .lock()
+            .expect("capture lock")
+            .iter()
+            .map(|r| (req_path(r), req_json(r)))
+            .collect()
+    }
+
+    // Scripted bodies — zonemail's own wire shapes.
+    const MAIL_OK: &str = r#"{"ok":true,"data":{"message_id":1,"outbound_ids":[1]}}"#;
+    const NOT_PROVISIONED: &str = r#"{"status":409,"type":"conflict","detail":"sender 'noreply@example.com' is not a provisioned mailbox"}"#;
+    const NOT_VERIFIED: &str = r#"{"status":403,"type":"domain_not_verified","detail":"domain 'example.com' is not verified"}"#;
+    const MAILBOX_QUOTA: &str =
+        r#"{"status":409,"type":"conflict","detail":"mailbox quota (1) reached for domain 'example.com'"}"#;
+    const STEP_OK: &str = r#"{"ok":true,"data":{}}"#;
+    const CHALLENGE: &str = r#"{"ok":true,"data":{"token":"abc123","txt_name":"_zonemail-verify.example.com","txt_value":"zonemail-verify=abc123"}}"#;
+    const VERIFIED: &str = r#"{"ok":true,"data":{"verified":true}}"#;
+    const UNVERIFIED: &str = r#"{"ok":true,"data":{"verified":false}}"#;
+
+    /// D5 ladder, 409 branch: sender not provisioned → domain + mail-records
+    /// bundle + mailbox provisioned, then the send retried and delivered.
+    #[tokio::test]
+    async fn zonemail_ladder_provisions_sender_on_409() {
+        let (base, captured) = spawn_scripted(vec![
+            (409, NOT_PROVISIONED),
+            (200, STEP_OK), // POST /domains
+            (200, STEP_OK), // POST /domains/{d}/mail-records
+            (200, STEP_OK), // POST /mailboxes
+            (200, MAIL_OK), // the retried POST /mail
+        ])
+        .await;
+        let mailer = zonemail(&base);
+        mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .expect("the ladder provisions and the retry delivers");
+        let reqs = captured_requests(&captured);
+        let paths: Vec<&str> = reqs.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/mail",
+                "/domains",
+                "/domains/example.com/mail-records",
+                "/mailboxes",
+                "/mail",
+            ]
+        );
+        assert_eq!(reqs[1].1["id"], "example.com", "the domain is the sender's");
+        assert_eq!(
+            reqs[2].1["provider"], "internal",
+            "the bundle applies to zonemail's served zone"
+        );
+        assert_eq!(
+            reqs[3].1["id"], "noreply@example.com",
+            "the mailbox is the sender address"
+        );
+        // The retried send carries the same envelope.
+        assert_eq!(reqs[4].1["from"], "noreply@example.com");
+        assert_eq!(reqs[4].1["to"], serde_json::json!(["to@example.com"]));
+    }
+
+    /// D5 ladder, 403 branch: unverified domain → challenge issued, its TXT
+    /// published into the served zone, checked, then the send retried.
+    #[tokio::test]
+    async fn zonemail_ladder_verifies_on_403() {
+        let (base, captured) = spawn_scripted(vec![
+            (403, NOT_VERIFIED),
+            (200, CHALLENGE), // POST /domains/{d}/verify
+            (200, STEP_OK),   // POST /records — the challenge TXT
+            (200, VERIFIED),  // POST /domains/{d}/verify/check
+            (200, MAIL_OK),   // the retried POST /mail
+        ])
+        .await;
+        let mailer = zonemail(&base);
+        mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .expect("the verify loop unblocks the retry");
+        let reqs = captured_requests(&captured);
+        let paths: Vec<&str> = reqs.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/mail",
+                "/domains/example.com/verify",
+                "/records",
+                "/domains/example.com/verify/check",
+                "/mail",
+            ]
+        );
+        assert_eq!(reqs[2].1["domain_id"], "example.com");
+        assert_eq!(
+            reqs[2].1["name"], "_zonemail-verify.example.com",
+            "the challenge TXT name is published verbatim"
+        );
+        assert_eq!(reqs[2].1["record_type"], "TXT");
+        assert_eq!(reqs[2].1["value"], "zonemail-verify=abc123");
+    }
+
+    /// Cold start in ONE send: 409 → provisioning → mailbox creation hits the
+    /// verified-domain gate (403) → the verify loop runs INLINE → mailbox
+    /// retried → send retried.
+    #[tokio::test]
+    async fn zonemail_ladder_cold_start_verifies_inline() {
+        let (base, captured) = spawn_scripted(vec![
+            (409, NOT_PROVISIONED),
+            (200, STEP_OK),      // POST /domains
+            (200, STEP_OK),      // POST /domains/{d}/mail-records
+            (403, NOT_VERIFIED), // POST /mailboxes — gated
+            (200, CHALLENGE),    // verify loop, inline
+            (200, STEP_OK),      // POST /records
+            (200, VERIFIED),     // verify/check
+            (200, STEP_OK),      // POST /mailboxes — retried
+            (200, MAIL_OK),      // POST /mail — retried
+        ])
+        .await;
+        let mailer = zonemail(&base);
+        mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .expect("cold start converges in one send");
+        let reqs = captured_requests(&captured);
+        assert_eq!(reqs.len(), 9, "one send, nine API calls: {reqs:#?}");
+        assert_eq!(reqs[3].0, "/mailboxes", "the gated step is the mailbox");
+        assert_eq!(reqs[7].0, "/mailboxes", "retried after verification");
+    }
+
+    /// Q7 loud failure: the TXT published, but the check still says
+    /// unverified → the ceremony fails naming BOTH outs (external DNS
+    /// publish, or zonemail's `require_verified_domain = false`).
+    #[tokio::test]
+    async fn zonemail_ladder_fails_loud_when_verification_stalls() {
+        let (base, _captured) = spawn_scripted(vec![
+            (403, NOT_VERIFIED),
+            (200, CHALLENGE),
+            (200, STEP_OK),
+            (200, UNVERIFIED),
+        ])
+        .await;
+        let mailer = zonemail(&base);
+        let err = mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("still reports 'example.com' unverified"), "{err}");
+        assert!(
+            err.contains("_zonemail-verify.example.com = zonemail-verify=abc123"),
+            "the failure names the TXT to publish: {err}"
+        );
+        assert!(
+            err.contains("require_verified_domain = false"),
+            "the failure names the trusted-deployment out: {err}"
+        );
+    }
+
+    /// Bounded ladder: zonemail keeps rejecting the send while provisioning
+    /// keeps "succeeding" — the ladder stops loudly after MAX_LADDER_ATTEMPTS
+    /// repairs instead of looping forever.
+    #[tokio::test]
+    async fn zonemail_ladder_gives_up_after_bounded_attempts() {
+        let max = crate::zonemail::MAX_LADDER_ATTEMPTS;
+        let mut script = Vec::new();
+        for _ in 0..max {
+            script.push((409, NOT_PROVISIONED));
+            script.push((200, STEP_OK)); // domain
+            script.push((200, STEP_OK)); // mail-records
+            script.push((200, STEP_OK)); // mailbox
+        }
+        script.push((409, NOT_PROVISIONED)); // the rejection that ends it
+        let (base, captured) = spawn_scripted(script).await;
+        let mailer = zonemail(&base);
+        let err = mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("did not converge"), "{err}");
+        let reqs = captured_requests(&captured);
+        let mail_calls = reqs.iter().filter(|(p, _)| p == "/mail").count();
+        assert_eq!(
+            mail_calls,
+            max as usize + 1,
+            "the send is attempted once per repair plus the final refusal"
+        );
+    }
+
+    /// A 409 with a DIFFERENT detail (mailbox quota) is not a ladder trigger:
+    /// it surfaces as-is and no provisioning call is made — quotas are a
+    /// wall, not a repair.
+    #[tokio::test]
+    async fn zonemail_non_ladder_409_surfaces_without_provisioning() {
+        let (base, captured) = spawn_scripted(vec![(409, MAILBOX_QUOTA)]).await;
+        let mailer = zonemail(&base);
+        let err = mailer
+            .send("to@example.com", "hi", "<p>body</p>")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("quota"), "the quota detail surfaces: {err}");
+        assert_eq!(
+            captured_requests(&captured).len(),
+            1,
+            "no provisioning call for a non-ladder 409"
+        );
     }
 }

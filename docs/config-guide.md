@@ -297,9 +297,25 @@ insecure = false                           # dev only: accept unverified certs
 ```
 
 Zonemail's send surface requires the `from` address to be a **provisioned
-mailbox** in a **verified domain**: the first send from an unprovisioned sender
-fails 409 until that mailbox exists on the Zonemail side — provision the sender
-(e.g. `POST /mailboxes`) before wiring email factors to it.
+mailbox** in a **verified domain**. janux repairs that INLINE (the D5
+lazy-provisioning ladder): a rejected send — 409 sender-not-provisioned, or
+403 domain-not-verified — makes janux provision through the same credential
+(`POST /domains/{d}`, the standard mail-record bundle via
+`POST /domains/{d}/mail-records` applied to Zonemail's served zone, the
+sender's mailbox), runs the closed verification loop (challenge TXT
+self-published via `POST /records`, then `verify/check`), and retries. The
+first magic link for a new domain pays this inline (seconds); everything
+after is warm. A failing step — or a check that still reports unverified
+after the publish — fails the ceremony LOUDLY, naming both outs: publish the
+TXT at the real DNS provider (zones Zonemail does not serve), or set
+`require_verified_domain = false` on Zonemail for trusted deployments.
+
+The credential janux uses must carry the full provisioning union:
+`mail-write` + `domain-write` + `mailbox-write` + `record-write` (plus the
+reserved marker role — e.g. `service` — when Zonemail's `service_role`
+service lane is configured, D4). A send-only key passes warm sends but fails
+the ladder on a cold start; a quota wall (409 mailbox quota) is never
+repaired by provisioning — it surfaces as-is.
 
 `api_token` and `api_key_label` are **mutually exclusive** — setting both fails
 the boot. `api_key_label` references a janux-minted API key by label: janux
