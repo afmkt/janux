@@ -647,34 +647,34 @@ impl ServerState {
                 // `api_key_label` and `api_token` is a config contradiction —
                 // fail closed, never guess which one the operator meant.
                 if let Some(m) = &mail_cfg {
-                    if let Some(z) = &m.zonemail {
-                        if z.api_key_label.is_some() && z.api_token.is_some() {
-                            anyhow::bail!(
-                                "tenant '{}': zonemail sets BOTH api_token and \
-                                 api_key_label — mutually exclusive; pick one",
-                                t.tenant_name()
-                            );
-                        }
+                    if let Some(z) = &m.zonemail
+                        && z.api_key_label.is_some()
+                        && z.api_token.is_some()
+                    {
+                        anyhow::bail!(
+                            "tenant '{}': zonemail sets BOTH api_token and \
+                             api_key_label — mutually exclusive; pick one",
+                            t.tenant_name()
+                        );
                     }
-                    if crate::mailer::selected_backend(m) == Some("zonemail") {
-                        if let Some(label) = m
+                    if crate::mailer::selected_backend(m) == Some("zonemail")
+                        && let Some(label) = m
                             .zonemail
                             .as_ref()
                             .and_then(|z| z.api_key_label.as_deref())
-                        {
-                            let mut tenant = storage
-                                .tenant_by_id(t.tenant_name())
-                                .ok_or_else(|| {
-                                    anyhow::anyhow!("tenant '{}' is not seeded", t.tenant_name())
-                                })?;
-                            tenant
-                                .validate_labelled_key(
-                                    label,
-                                    Some(crate::mailer::ZONEMAIL_MAIL_ROLE),
-                                )
-                                .await
-                                .map_err(|e| anyhow::anyhow!("tenant '{}': {e}", t.tenant_name()))?;
-                        }
+                    {
+                        let mut tenant = storage
+                            .tenant_by_id(t.tenant_name())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("tenant '{}' is not seeded", t.tenant_name())
+                            })?;
+                        tenant
+                            .validate_labelled_key(
+                                label,
+                                Some(crate::mailer::ZONEMAIL_MAIL_ROLE),
+                            )
+                            .await
+                            .map_err(|e| anyhow::anyhow!("tenant '{}': {e}", t.tenant_name()))?;
                     }
                 }
                 for d in t.domains() {

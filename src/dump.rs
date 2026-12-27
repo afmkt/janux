@@ -1046,7 +1046,7 @@ mod tests {
     async fn dump_prefers_the_driver_row_over_the_seed_file() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut storage = crate::db::Storage::init(tmp.path())
+        let storage = crate::db::Storage::init(tmp.path())
             .await
             .expect("storage init");
         storage.new_tenant("dump-drv").await.expect("tenant");

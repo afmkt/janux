@@ -522,6 +522,7 @@ impl Tenant {
     ///   token's own claims (issuer, frozen username/mfa, original lifetime);
     ///   the caller's identity/roles/lifetime arguments are ignored here —
     ///   one row per label keeps its original shape forever.
+    #[allow(clippy::too_many_arguments)]
     pub async fn mint_or_rotate_labelled(
         &mut self,
         caller_user_id: uuid::Uuid,

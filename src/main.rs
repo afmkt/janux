@@ -322,14 +322,14 @@ async fn main() {
         {
             Ok(report) => {
                 eprintln!(
-                    "minted API key for '{}' on '{}' (tenant '{}'): issuer '{}', expires in {}s, registry id {}{}",
+                    "minted API key for '{}' on '{}' (tenant '{}'): issuer '{}', expires in {}s, registry id {}, label '{}'",
                     report.username,
                     report.domain,
                     report.tenant,
                     report.issuer,
                     report.expires_in,
                     report.id,
-                    format!(", label '{}'", report.label)
+                    report.label
                 );
                 // stdout carries the token ALONE so it pipes cleanly.
                 println!("{}", report.token);
