@@ -36,7 +36,6 @@ mod totp;
 mod user;
 mod utils;
 mod verify;
-mod zonemail;
 use std::path::Path;
 
 use crate::server::JanuxConfig;
