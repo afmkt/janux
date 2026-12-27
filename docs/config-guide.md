@@ -297,25 +297,26 @@ insecure = false                           # dev only: accept unverified certs
 ```
 
 Zonemail's send surface requires the `from` address to be a **provisioned
-mailbox** in a **verified domain**. janux repairs that INLINE (the D5
-lazy-provisioning ladder): a rejected send — 409 sender-not-provisioned, or
-403 domain-not-verified — makes janux provision through the same credential
-(`POST /domains/{d}`, the standard mail-record bundle via
-`POST /domains/{d}/mail-records` applied to Zonemail's served zone, the
-sender's mailbox), runs the closed verification loop (challenge TXT
-self-published via `POST /records`, then `verify/check`), and retries. The
-first magic link for a new domain pays this inline (seconds); everything
-after is warm. A failing step — or a check that still reports unverified
-after the publish — fails the ceremony LOUDLY, naming both outs: publish the
-TXT at the real DNS provider (zones Zonemail does not serve), or set
-`require_verified_domain = false` on Zonemail for trusted deployments.
+mailbox** in a **verified domain** — but janux no longer repairs that
+client-side. Its mailer is a thin client: one `POST /mail`, the rejection
+surfaced as-is (the old D5 lazy-provisioning ladder is retired). Provisioning
+lives server-side, in Zonemail's `auto_provision` flag: on a first send from
+an unprovisioned sender, Zonemail provisions the whole chain itself when the
+domain's NS records delegate to it (mail-record bundle into its own zone,
+mailbox, DKIM key, self-verify, deliver), or — for external DNS — provisions
+unverified and queues the send pending until the domain owner publishes a
+consent challenge at their DNS provider. Zonemail then detects the consent on
+a later send and delivers. Nothing is silently sent from an unverified domain
+unless the operator sets `require_verified_domain = false` (the documented
+trusted-deployment opt-out).
 
-The credential janux uses must carry the full provisioning union:
-`mail-write` + `domain-write` + `mailbox-write` + `record-write` (plus the
-reserved marker role — e.g. `service` — when Zonemail's `service_role`
-service lane is configured, D4). A send-only key passes warm sends but fails
-the ladder on a cold start; a quota wall (409 mailbox quota) is never
-repaired by provisioning — it surfaces as-is.
+The credential janux uses must carry `mail-write` (to send) plus
+`domain-write` — the privilege gate Zonemail's auto-provisioning checks on
+unbound/service tokens, since provisioning grants domain-creation rights —
+plus the reserved marker role (e.g. `service`) when Zonemail's `service_role`
+service lane is configured. A `mail-write`-only key passes warm sends but
+gets a loud refusal from auto-provisioning on a cold start; a quota wall
+surfaces as-is — janux never repairs or retries.
 
 `api_token` and `api_key_label` are **mutually exclusive** — setting both fails
 the boot. `api_key_label` references a janux-minted API key by label: janux
@@ -336,7 +337,8 @@ delivery reputation belong to the relay or to Zonemail.
 `from` may also be a **sender template** (Q1): `{domain}` is replaced with
 the requesting domain at send time — `from = "noreply@{domain}"` is the
 zero-config per-tenant sender. The derived address must still be a provisioned
-mailbox on the backend side (see the Zonemail note above).
+mailbox on the backend side — Zonemail provisions it on the first send when
+`auto_provision` is on (see the Zonemail note above).
 
 `verify_url` gotcha: only its **PATH** is honored. The origin
 (scheme/host/port) is replaced with the requesting domain's issuer at send

@@ -274,14 +274,15 @@ tls = "plain"
 # verify_url = "http://localhost/login"
 # api_token = "..."                     # only when Zonemail's API auth is on
 # api_key_label = "mailer"              # OR: a labelled janux API key — mutually
-#                                       # exclusive with api_token. The key needs
-#                                       # the provisioning union (mail-write,
-#                                       # domain-write, mailbox-write,
-#                                       # record-write, + the "service" marker
-#                                       # role when zonemail's service_role is
-#                                       # set). janux self-provisions the sender
-#                                       # domain/mailbox/TXT-verification inline
-#                                       # on the first rejected send (D5 ladder).
+#                                       # exclusive with api_token. janux is a
+#                                       # thin client (one POST /mail); with
+#                                       # zonemail's auto_provision on, the
+#                                       # server provisions first-send senders.
+#                                       # The key needs "mail-write" to send,
+#                                       # "domain-write" for auto-provisioning's
+#                                       # privilege gate on unbound tokens, and
+#                                       # the "service" marker role when
+#                                       # zonemail's service_role is set.
 #
 # Your own SMTP relay:
 # [seed.smtp]
