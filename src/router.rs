@@ -156,6 +156,21 @@ pub fn api(disable_rate_limits: bool) -> Router {
         crate::utils::JanuxIssuer,
         BasicQuota::per_minute(quota(disable_rate_limits, 6)),
     );
+    // M-14: `/auth/verify` (forward-auth) was the ONLY auth route without a
+    // per-IP brake — every proxied API request hits it, making it the
+    // hottest endpoint in a deployment. Generous tier on purpose: with
+    // `trust_forwarded_headers` on, this keys per END-USER IP, where
+    // 6000/min is beyond legitimate reach; an untrusted single-proxy
+    // deployment reads it as a global cap — still orders of magnitude below
+    // a line-rate anonymous flood. The DB amplification itself (store
+    // cache-miss → two point queries per unknown token) is killed by the
+    // malformed-token short-circuit in `validate_token`, also M-14.
+    let verify_limiter = RateLimiter::new(
+        FixedGuard::new(),
+        MokaStore::new(),
+        crate::utils::JanuxIssuer,
+        BasicQuota::per_minute(quota(disable_rate_limits, 6000)),
+    );
 
     Router::with_path("api/v1")
         // metrics_hoop is outermost so it also observes 429s produced by
@@ -171,8 +186,11 @@ pub fn api(disable_rate_limits: bool) -> Router {
         .push(
             // GET + POST are the two methods forward-auth proxies use
             // (Step 1.4); the other five methods were never a meaningful
-            // entry point for authorization decisions.
+            // entry point for authorization decisions. M-14: the per-IP
+            // brake (`verify_limiter`) — see its construction for the
+            // quota rationale.
             Router::with_path("auth/verify")
+                .hoop(verify_limiter)
                 .post(crate::verify::verify)
                 .get(crate::verify::verify),
         )

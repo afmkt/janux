@@ -800,6 +800,20 @@ pub async fn validate_token<T>(
 where
     T: serde::de::DeserializeOwned + crate::db::TokenPayload,
 {
+    // M-14: short-circuit structurally malformed tokens BEFORE the
+    // revocation read-through — `/auth/verify` is the hottest endpoint in
+    // a deployment (every forward-auth proxy request) and the store is not
+    // cheap for unknown tokens (cache miss → two DB point queries), so an
+    // anonymous flood of garbage bearer tokens must not become a DB
+    // amplification vector. `decode_header` refuses malformed base64/JSON
+    // with no key lookup and no crypto; a missing `kid` is refused here
+    // exactly as `jwt_decode` would refuse it — just before any store/DB
+    // work. Structurally valid tokens continue through the identical
+    // checks below, in the identical order.
+    let header = jsonwebtoken::decode_header(jwt).map_err(|_| TokenReject::Invalid)?;
+    if header.kid.is_none() {
+        return Err(TokenReject::Invalid);
+    }
     // Revocation gate first: the store is the only authority on
     // revocation state, and checking it before decoding keeps a revoked
     // token from being processed any further on every path.
