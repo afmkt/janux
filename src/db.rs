@@ -1412,6 +1412,14 @@ impl Storage {
             .expect("shared database is initialized by Storage::init")
             .clone()
     }
+    /// Storage-level CORS setter for a domain. No PRODUCTION caller: the
+    /// dead `admin::set_cors` handler (never routed — Low/P2-15) was the
+    /// only writer and has been removed. The cors test harness drives it as
+    /// a fixture, and it remains the write path of the CORS feature whose
+    /// `"tenant"` expansion [`Self::load_domain_cors`] now normalizes to
+    /// matchable origins — a re-wired admin surface (or a seed) writes
+    /// through here. (Same fixture posture as the totp test helpers.)
+    #[allow(dead_code)] // fixture + future write path: not exercised by the prod build
     pub async fn domain_cors(&self, domain: &str, cors: Vec<String>) -> Result<()> {
         let tenant = self.tenant_by_domain(domain);
         if let Some(mut item) = tenant {
@@ -1432,9 +1440,22 @@ impl Storage {
         if let Ok(d) = self.load_domain(domain).await {
             if d.cors.len() == 1 && d.cors[0] == "tenant" {
                 if let Some(mut t) = self.tenant_by_domain(domain) {
-                    //share among tenant
+                    // Share among the tenant's domains — normalized to full
+                    // ORIGINS (Low/P2-15): the middleware matches the
+                    // request's `Origin` string (`https://host`), and the
+                    // bare hostnames this returned before could NEVER match
+                    // (the feature was broken, fail-closed). The deployment
+                    // scheme is not knowable here (http in dev, https in
+                    // prod), so each tenant domain expands to both variants;
+                    // the tenant's own hosts are the trust boundary here,
+                    // not the scheme.
                     let all = t.all_domains().await;
-                    return Ok(all.iter().map(|a| a.id.clone()).collect());
+                    return Ok(all
+                        .iter()
+                        .flat_map(|a| {
+                            [format!("https://{}", a.id), format!("http://{}", a.id)]
+                        })
+                        .collect());
                 }
             } else if d.cors.is_empty() {
                 return Ok(vec![]);

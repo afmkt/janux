@@ -95,7 +95,12 @@ impl Totp {
     /// current step, and that step must not have been consumed already
     /// (TOTP codes are one-shot).
     pub fn code_is_fresh(&self, code: &str) -> bool {
-        self.last_used < step_start() && self.code().ok().as_deref() == Some(code)
+        // Low (P2-15): constant-time compare of the generated code against
+        // the presented one (the `==` on a String leaked by timing).
+        self.last_used < step_start()
+            && self.code().ok().is_some_and(|generated| {
+                crate::oidc::constant_time_eq(generated.as_bytes(), code.as_bytes())
+            })
     }
     pub fn uri(&self) -> Result<String> {
         let totp = self.totp()?;

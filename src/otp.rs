@@ -709,7 +709,15 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 if data_wrap.is_ok() {
                     ceremony_valid = true;
                     let data = data_wrap.unwrap();
-                    if data.mobile == mobile && stored_code == verify_reqest.code {
+                    if data.mobile == mobile
+                        // Low (P2-15): constant-time code compare — the
+                        // OIDC PKCE verifier compare already uses this; a
+                        // one-shot code must not leak by timing.
+                        && crate::oidc::constant_time_eq(
+                            stored_code.as_bytes(),
+                            verify_reqest.code.as_bytes(),
+                        )
+                    {
                         let bound = if data.signup {
                             tenant
                                 .signup_user_mobile_nameless(&mobile)
@@ -1440,7 +1448,11 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
                 && let Ok(data) = tenant
                     .jwt_verify::<OtpAddData>(&issuer, &uid, &verify_request.token)
                     .await
-                && stored_code == verify_request.code
+                // Low (P2-15): constant-time code compare.
+                && crate::oidc::constant_time_eq(
+                    stored_code.as_bytes(),
+                    verify_request.code.as_bytes(),
+                )
             {
                 if tenant
                     .mobile_create_for_user(user_id, &data.mobile)
@@ -1771,7 +1783,11 @@ pub async fn attach_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         && let Ok(data) = tenant
             .jwt_verify::<OtpAddData>(&issuer, &target.id.to_string(), &verify_request.token)
             .await
-        && stored_code == verify_request.code
+        // Low (P2-15): constant-time code compare.
+        && crate::oidc::constant_time_eq(
+            stored_code.as_bytes(),
+            verify_request.code.as_bytes(),
+        )
     {
         if tenant
             .mobile_create_for_user(target.id, &data.mobile)
@@ -2071,7 +2087,7 @@ mod tests {
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
 
-        let mut res = salvo::test::TestClient::post("http://localhost/verify")
+        let res = salvo::test::TestClient::post("http://localhost/verify")
             .add_header("Host", DOMAIN, true)
             .json(&serde_json::json!({
                 "token": token,

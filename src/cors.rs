@@ -98,6 +98,48 @@ mod tests {
         (state, tmp)
     }
 
+    /// Low (P2-15): the `"tenant"` expansion normalizes to FULL origins —
+    /// the middleware matches the request's `Origin` string
+    /// (`https://host`), so the bare hostnames this returned before could
+    /// NEVER match (the feature was broken, fail-closed). Each tenant
+    /// domain expands to both scheme variants: the deployment scheme
+    /// (http in dev, https in prod) is not knowable at expansion time, and
+    /// the tenant's own hosts are the trust boundary here, not the scheme.
+    #[tokio::test]
+    async fn tenant_cors_expansion_yields_matchable_origins() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage");
+        storage.new_tenant("test-tenant").await.expect("tenant");
+        storage.add_domain(DOMAIN, "test-tenant").await.expect("domain");
+        storage
+            .add_domain("sibling.localhost", "test-tenant")
+            .await
+            .expect("sibling domain");
+        storage
+            .domain_cors(DOMAIN, vec!["tenant".to_string()])
+            .await
+            .expect("tenant scheme");
+
+        let origins = storage.load_domain_cors(DOMAIN).await.expect("cors origins");
+        for expected in [
+            format!("https://{DOMAIN}"),
+            format!("http://{DOMAIN}"),
+            "https://sibling.localhost".to_string(),
+            "http://sibling.localhost".to_string(),
+        ] {
+            assert!(
+                origins.contains(&expected),
+                "{expected} missing from {origins:?}"
+            );
+        }
+        assert!(
+            !origins.iter().any(|o| !o.contains("://")),
+            "a bare hostname can never match an Origin header: {origins:?}"
+        );
+    }
+
     #[handler]
     async fn ping(res: &mut Response) {
         res.render("pong");

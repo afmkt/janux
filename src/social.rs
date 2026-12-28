@@ -1558,11 +1558,24 @@ fn link_landing_url(session: &SocialAuthSession, marker: &str, provider: &uuid::
 /// A 303 to `location`: the social callback is a top-level navigation, so the
 /// SPA lands there (not a raw JSON body).
 fn redirect_to(res: &mut Response, location: &str) {
-    res.status_code(StatusCode::SEE_OTHER);
-    res.headers_mut().insert(
-        salvo::http::header::LOCATION,
-        salvo::http::HeaderValue::from_str(location).unwrap(),
-    );
+    // Low (P2-15): fail CLOSED on a header value that cannot be
+    // represented — the `.unwrap()` used to panic the request task on
+    // anything `HeaderValue::from_str` rejects (the live vector: a control
+    // character in the link-flow `redirect_uri` — CRLF is a
+    // response-splitting attempt). The OIDC equivalent already fails
+    // closed with a 400.
+    match salvo::http::HeaderValue::from_str(location) {
+        Ok(value) => {
+            res.status_code(StatusCode::SEE_OTHER);
+            res.headers_mut().insert(salvo::http::header::LOCATION, value);
+        }
+        Err(_) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(ApiProblem::bad_request(
+                "redirect location is not header-representable",
+            )));
+        }
+    }
 }
 
 #[endpoint(
@@ -3137,6 +3150,35 @@ mod tests {
         assert!(!same_origin_path("/\\evil.com"));
         assert!(!same_origin_path("/\\/evil.com"));
         assert!(!same_origin_path("/path/\\evil.com"));
+    }
+
+    /// Low (P2-15): `redirect_to` fails CLOSED on a header value that
+    /// cannot be represented — the `.unwrap()` used to panic the request
+    /// task on anything `HeaderValue::from_str` rejects. The live vector is
+    /// a control character in the link-flow `redirect_uri` (CRLF =
+    /// response-splitting attempt; obs-text like `é` is actually ACCEPTED
+    /// by the http crate, so the audit's "non-ASCII" label was off — the
+    /// fix covers every rejected value either way). The OIDC equivalent
+    /// already failed closed with a 400.
+    #[test]
+    fn redirect_to_fails_closed_on_unrepresentable_location() {
+        let mut res = salvo::Response::new();
+        redirect_to(&mut res, "/login?r=https://ex.com/\r\nInjected: yes");
+        assert_eq!(
+            res.status_code,
+            Some(StatusCode::BAD_REQUEST),
+            "a CRLF-laden Location must 400, not panic"
+        );
+
+        let mut ok = salvo::Response::new();
+        redirect_to(&mut ok, "/login?ok=1");
+        assert_eq!(ok.status_code, Some(StatusCode::SEE_OTHER));
+        assert!(
+            ok.headers()
+                .get(salvo::http::header::LOCATION)
+                .is_some(),
+            "a representable location still redirects"
+        );
     }
 
     // Test shim over the credential-first resolver: call sites name the

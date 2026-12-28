@@ -444,13 +444,6 @@ pub async fn domain_verify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     res.render(Json(err))
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct SetCors {
-    pub domain: String,
-    pub share_tenant: Option<bool>,
-    pub cors: Vec<String>,
-}
-
 #[endpoint(
     summary = "List all tenants",
     parameters(
@@ -472,42 +465,6 @@ pub async fn all_tenants(req: &mut Request, depot: &mut Depot, res: &mut Respons
         res.status_code(StatusCode::OK);
         res.render(Json(ApiResponse::ok(Page::from_all(data, limit, offset))));
         return;
-    }
-    let err = ApiProblem::validation_error("Failed to parse request body");
-    res.status_code(StatusCode::BAD_REQUEST);
-    res.render(Json(err))
-}
-
-#[endpoint(
-    summary = "Set CORS",
-    request_body = SetCors,
-    responses(
-        (status_code = 200, description = "Success", body = ApiResponse<()>),
-        (status_code = 400, description = "Bad request", body = ApiProblem)
-    )
-)]
-pub async fn set_cors(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
-    if let Some(body) = crate::utils::extract::<SetCors>(req, None).await {
-        crate::audit::record_target_detail(res, "domain", &body.domain, "cors");
-        if body.share_tenant.is_some() && body.share_tenant.unwrap() {
-            let ret = state
-                .storage
-                .domain_cors(&body.domain, vec!["tenant".to_string()])
-                .await;
-            if ret.is_ok() {
-                res.status_code(StatusCode::OK);
-                res.render(Json(ApiResponse::ok(())));
-                return;
-            }
-        } else {
-            let ret = state.storage.domain_cors(&body.domain, body.cors).await;
-            if ret.is_ok() {
-                res.status_code(StatusCode::OK);
-                res.render(Json(ApiResponse::ok(())));
-                return;
-            }
-        }
     }
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);

@@ -266,7 +266,14 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 .push(
                     Router::new()
                         .hoop(limiter)
-                        .push(Router::with_path("email/request").post(crate::email::request))
+                        // Low (P2-15): the request-side ceremonies now ride
+                        // the audit hoop too — the verify endpoints already
+                        // did; a dispatch-only trail was half a story.
+                        .push(
+                            Router::with_path("email/request")
+                                .hoop(crate::audit::audit)
+                                .post(crate::email::request),
+                        )
                         .push(
                             Router::with_path("email/verify")
                                 .hoop(crate::audit::audit)
@@ -285,7 +292,11 @@ pub fn api(disable_rate_limits: bool) -> Router {
                                 .hoop(crate::audit::audit)
                                 .post(crate::email::add_verify),
                         )
-                        .push(Router::with_path("otp/request").post(crate::otp::request))
+                        .push(
+                            Router::with_path("otp/request")
+                                .hoop(crate::audit::audit)
+                                .post(crate::otp::request),
+                        )
                         .push(
                             Router::with_path("otp/verify")
                                 .hoop(crate::audit::audit)
@@ -376,7 +387,9 @@ pub fn api(disable_rate_limits: bool) -> Router {
                             // Onboard a NEW user with TOTP (create-or-refuse,
                             // no session). Onboarding finishes via `totp/verify`
                             // (which also handles sign-in and enrollment).
-                            Router::with_path("totp/onboard").post(crate::totp::onboard),
+                            Router::with_path("totp/onboard")
+                                .hoop(crate::audit::audit)
+                                .post(crate::totp::onboard),
                         )
                         .push(
                             Router::with_path("totp/verify")
