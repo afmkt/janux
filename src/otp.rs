@@ -10,7 +10,6 @@ use crate::utils::{ApiProblem, ApiResponse, Page};
 use crate::tenant::TenantRecord;
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
-use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -746,14 +745,22 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                                 if let Some(key) = &gate_key {
                                     crate::utils::clear_verify_failures(key).await;
                                 }
-                                if let Some(name) = verify_reqest.cookie {
-                                    let cookie = Cookie::build((name, jwt.clone()))
-                                        .path("/")
-                                        .http_only(true)
-                                        .secure(true)
-                                        .same_site(SameSite::Strict)
-                                        .build();
-                                    res.add_cookie(cookie);
+                                // M-11: the client-chosen cookie NAME is
+                                // ignored — the canonical SESSION_COOKIE with
+                                // the operator scope (the cookie `refresh`/
+                                // `logout` manipulate) is always set. Arbitrary
+                                // names enabled cookie planting (login CSRF),
+                                // sibling-cookie clobbering, and host-only vs
+                                // scoped divergence (first-match wins →
+                                // post-refresh 401s). The SPA passes the
+                                // canonical name (G-139): transparent for it.
+                                if verify_reqest.cookie.is_some() {
+                                    let scope = state.session_config(&domain).cookie_scope;
+                                    crate::verify::set_session_cookie(
+                                        res,
+                                        Some(&jwt),
+                                        scope.as_deref(),
+                                    );
                                 }
                                 res.status_code(StatusCode::OK);
                                 res.render(Json(MobileResponse {
@@ -2051,6 +2058,55 @@ mod tests {
             "the junk attempt must not have consumed the one-shot code"
         );
         assert_eq!(body["ok"], true);
+    }
+
+    /// M-11: the client-chosen cookie NAME is ignored — the ceremony sets
+    /// the CANONICAL `janux.session` cookie (the one `refresh`/`logout`
+    /// manipulate, with the operator scope) with the canonical attributes.
+    /// A client-supplied name was a cookie-planting vector (login CSRF), a
+    /// sibling-cookie clobber, and a host-only-vs-scoped divergence source.
+    #[tokio::test]
+    async fn verify_sets_canonical_cookie_not_the_client_chosen_name() {
+        let (state, _tmp) = otp_test_env().await;
+        let service = otp_service(state.clone());
+        let token = issue_ceremony(&state, "123456").await;
+
+        let mut res = salvo::test::TestClient::post("http://localhost/verify")
+            .add_header("Host", DOMAIN, true)
+            .json(&serde_json::json!({
+                "token": token,
+                "name": "alice",
+                "mobile": MOBILE,
+                "code": "123456",
+                "cookie": "attacker-chosen-name",
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        let canonical = cookies
+            .iter()
+            .find(|c| c.starts_with("janux.session="))
+            .cloned();
+        assert!(
+            canonical.is_some(),
+            "the canonical session cookie must be set, got: {cookies:?}"
+        );
+        assert!(
+            !cookies
+                .iter()
+                .any(|c| c.starts_with("attacker-chosen-name=")),
+            "the client-chosen cookie name must be ignored (M-11), got: {cookies:?}"
+        );
+        let canonical = canonical.expect("found above");
+        assert!(canonical.contains("HttpOnly"), "{canonical}");
+        assert!(canonical.contains("SameSite=Strict"), "{canonical}");
     }
 
     /// regression H1: the token `request` hands out is an opaque flow

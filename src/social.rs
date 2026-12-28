@@ -2150,7 +2150,7 @@ struct RedeemResponse {
         (status_code = 401, description = "Unknown, expired, or already-redeemed code"),
     )
 )]
-pub async fn redeem(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+pub async fn redeem(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // The bind cookie was set by the callback's 303 for the browser that
     // completed the IdP round-trip. Requiring it at exchange couples the
     // code to that browser — a code copied from the address bar (or an
@@ -2189,15 +2189,19 @@ pub async fn redeem(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
             &format!("factor=social,bind={}", entry.bind),
         );
         // G-139: same HttpOnly session-cookie option as the other verify
-        // endpoints (attributes are server-side, H5/G-111).
-        if let Some(name) = body.cookie {
-            let cookie = Cookie::build((name, entry.jwt.clone()))
-                .path("/")
-                .http_only(true)
-                .secure(true)
-                .same_site(SameSite::Strict)
-                .build();
-            res.add_cookie(cookie);
+        // endpoints (attributes are server-side, H5/G-111). M-11: the
+        // client-chosen NAME is ignored — the canonical SESSION_COOKIE with
+        // the operator scope is always set (see otp.rs's verify for the
+        // planting/clobber rationale).
+        if body.cookie.is_some() {
+            let state = depot
+                .get_typed_mut::<crate::server::ServerState>()
+                .expect("ServerState not found");
+            let domain = crate::utils::get_domain(req, state)
+                .unwrap_or_default()
+                .to_string();
+            let scope = state.session_config(&domain).cookie_scope;
+            crate::verify::set_session_cookie(res, Some(&entry.jwt), scope.as_deref());
         }
         res.status_code(StatusCode::OK);
         res.render(Json(RedeemResponse {

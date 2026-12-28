@@ -12,7 +12,6 @@ use crate::tenant::TenantRecord;
 use crate::utils::extract;
 use anyhow::Result;
 use dashmap::mapref::one::RefMut;
-use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -1047,14 +1046,13 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     )
                     .await
                 {
-                    if let Some(cookie_name) = verify_reqest.cookie {
-                        let cookie = Cookie::build((cookie_name, jwt.clone()))
-                            .path("/")
-                            .http_only(true)
-                            .secure(true)
-                            .same_site(SameSite::Strict)
-                            .build();
-                        res.add_cookie(cookie);
+                    // M-11: the client-chosen cookie NAME is ignored — the
+                    // canonical SESSION_COOKIE with the operator scope (the
+                    // cookie `refresh`/`logout` manipulate) is always set;
+                    // see otp.rs's verify for the planting/clobber rationale.
+                    if verify_reqest.cookie.is_some() {
+                        let scope = state.session_config(&domain).cookie_scope;
+                        crate::verify::set_session_cookie(res, Some(&jwt), scope.as_deref());
                     }
                     res.status_code(StatusCode::OK);
                     res.render(Json(EmailResponse {

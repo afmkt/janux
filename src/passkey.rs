@@ -6,7 +6,6 @@ use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse};
 use anyhow::Result;
 use base64::Engine as _;
-use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -415,7 +414,11 @@ async fn render_passkey_auth_success(
     domain: &str,
     user_id: uuid::Uuid,
     previous_fa: &HashSet<String>,
-    cookie_name: Option<String>,
+    // M-11: presence-only signal — the client-chosen cookie NAME is
+    // ignored; the canonical SESSION_COOKIE is set instead.
+    cookie: Option<String>,
+    // M-11: the operator-declared scope for the canonical session cookie.
+    cookie_scope: Option<String>,
     // G-90: session lifetime in minutes, already clamped by the caller.
     lifetime_min: i32,
 ) {
@@ -430,14 +433,12 @@ async fn render_passkey_auth_success(
         .authenticate_jwt_by_id(&fa, issuer, domain, user_id, lifetime_min)
         .await
     {
-        if let Some(cookie_name) = cookie_name {
-            let cookie = Cookie::build((cookie_name, jwt.clone()))
-                .path("/")
-                .http_only(true)
-                .secure(true)
-                .same_site(SameSite::Strict)
-                .build();
-            res.add_cookie(cookie);
+        // M-11: the client-chosen cookie NAME is ignored — the canonical
+        // SESSION_COOKIE with the operator scope (the cookie `refresh`/
+        // `logout` manipulate) is always set; see otp.rs's verify for the
+        // planting/clobber rationale.
+        if cookie.is_some() {
+            crate::verify::set_session_cookie(res, Some(&jwt), cookie_scope.as_deref());
         }
         res.status_code(StatusCode::OK);
         res.render(Json(ApiResponse::ok(jwt)));
@@ -750,6 +751,9 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         .as_ref()
                         .map(|s| s.jwt_data.mfa.clone())
                         .unwrap_or_default();
+                    // M-11: resolve the operator scope for the canonical
+                    // session cookie (the client-chosen name is ignored).
+                    let cookie_scope = state.session_config(&domain).cookie_scope;
                     render_passkey_auth_success(
                         res,
                         &mut tenant,
@@ -758,6 +762,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         attach_uid,
                         &previous_fa,
                         rqst.cookie.clone(),
+                        cookie_scope,
                         crate::utils::clamped_token_lifetime_minutes(rqst.lifetime, 15),
                     )
                     .await;
@@ -819,6 +824,9 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         .filter(|s| s.jwt_data.user == uid)
                         .map(|s| s.jwt_data.mfa.clone())
                         .unwrap_or_default();
+                    // M-11: resolve the operator scope for the canonical
+                    // session cookie (the client-chosen name is ignored).
+                    let cookie_scope = state.session_config(&domain).cookie_scope;
                     render_passkey_auth_success(
                         res,
                         &mut tenant,
@@ -827,6 +835,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         user.id,
                         &previous_fa,
                         rqst.cookie.clone(),
+                        cookie_scope,
                         crate::utils::clamped_token_lifetime_minutes(rqst.lifetime, 15),
                     )
                     .await;

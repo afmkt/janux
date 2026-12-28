@@ -6,7 +6,6 @@ use crate::server::ServerState;
 use crate::user::User;
 use crate::utils::{ApiProblem, ApiResponse, Page, extract};
 use anyhow::Result;
-use salvo::http::cookie::{Cookie, SameSite};
 
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -952,14 +951,12 @@ async fn verify_totp(
                     )
                     .await
                 {
-                    if let Some(name) = verify_reqest.cookie {
-                        let cookie = Cookie::build((name, jwt.clone()))
-                            .path("/")
-                            .http_only(true)
-                            .secure(true)
-                            .same_site(SameSite::Strict)
-                            .build();
-                        res.add_cookie(cookie);
+                    // M-11: the client-chosen cookie NAME is ignored — the
+                    // canonical SESSION_COOKIE with the operator scope is
+                    // always set; see otp.rs's verify for the rationale.
+                    if verify_reqest.cookie.is_some() {
+                        let scope = state.session_config(domain).cookie_scope;
+                        crate::verify::set_session_cookie(res, Some(&jwt), scope.as_deref());
                     }
                     res.status_code(StatusCode::OK);
                     res.render(Json(ApiResponse::ok(jwt)));
@@ -1103,14 +1100,17 @@ async fn verify_totp(
                         if let Some(key) = &gate_key {
                             crate::utils::clear_verify_failures(key).await;
                         }
-                        if let Some(name) = verify_reqest.cookie {
-                            let cookie = Cookie::build((name, jwt.clone()))
-                                .path("/")
-                                .http_only(true)
-                                .secure(true)
-                                .same_site(SameSite::Strict)
-                                .build();
-                            res.add_cookie(cookie);
+                        // M-11: the client-chosen cookie NAME is ignored —
+                        // the canonical SESSION_COOKIE with the operator
+                        // scope is always set; see otp.rs's verify for the
+                        // rationale.
+                        if verify_reqest.cookie.is_some() {
+                            let scope = state.session_config(domain).cookie_scope;
+                            crate::verify::set_session_cookie(
+                                res,
+                                Some(&jwt),
+                                scope.as_deref(),
+                            );
                         }
                         res.status_code(StatusCode::OK);
                         res.render(Json(ApiResponse::ok(jwt)));
