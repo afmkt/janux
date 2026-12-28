@@ -2780,6 +2780,7 @@ mod tests {
     /// `at_hash` presence — the shape knobs that discriminate janux's
     /// token families (ID tokens are the ONLY family minted with an
     /// `at_hash`, derived from the paired access token).
+    #[allow(clippy::too_many_arguments)] // shape knobs are the point: payload, at_hash, lifetime
     fn mint_shaped_token(
         tenant: &mut crate::db::Tenant,
         domain: &str,
