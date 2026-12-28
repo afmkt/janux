@@ -98,8 +98,14 @@ impl Tenant {
     }
 
     pub async fn key_create(&mut self, domain: &str, name: &str) -> Result<()> {
+        // P2-15: RSA-3072 for NEW keys — 2048 is below the current
+        // recommendation for long-lived IdP signing keys. Existing rows keep
+        // their size until rotated (verification is per-kid, so a mixed-size
+        // set verifies unchanged). `generate_rsa_for` needs rcgen's
+        // `aws_lc_rs` feature (ring cannot generate RSA) — declared
+        // explicitly in Cargo.toml rather than riding feature unification.
         let alg = &rcgen::PKCS_RSA_SHA256;
-        let pruned_key = rcgen::KeyPair::generate_for(alg)?;
+        let pruned_key = rcgen::KeyPair::generate_rsa_for(alg, rcgen::RsaKeySize::_3072)?;
         // H2: the private signing key is the crown jewel — encrypt it at
         // rest like every other secret (TOTP/social/provider). Fail closed
         // when the process encryption key is missing: production cannot

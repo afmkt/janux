@@ -80,7 +80,7 @@ totp-rs = { version = "5.7.2", features = ["qr", "gen_secret", "otpauth"] }
 jsonwebtoken = { version = "11.1.0", default-features = true, features = [
     "aws_lc_rs",
 ] }
-rcgen = "0.14.8"
+rcgen = { version = "0.14.8", features = ["aws_lc_rs"] }
 aes-gcm = "0.10"
 argon2 = "0.5.3"
 prometheus = { version = "0.13", default-features = false }

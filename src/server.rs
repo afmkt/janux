@@ -381,10 +381,11 @@ pub struct JanuxConfig {
     /// field (which token check failed, which role was missing); when `false`
     /// the reason stays server-side so a client learns only *that* it was
     /// refused. Resolved in [`JanuxConfig::load_from`]: an explicit value
-    /// (TOML `debug =` or `JANUX__debug`) wins; otherwise it follows the run
-    /// environment — `RUN_ENV=development` (the default) enables it, so local
-    /// development gets rich diagnostics by default while a `production`
-    /// deployment stays fail-closed.
+    /// (TOML `debug =` or `JANUX__debug`) wins; otherwise rich diagnostics
+    /// are OPT-IN (P2-15): the old default followed `RUN_ENV`, whose
+    /// "development" default meant a deployment that forgot
+    /// `RUN_ENV=production` served full reasons — local development opts in
+    /// explicitly (`debug = true` / `JANUX__debug=true`).
     #[serde(default)]
     pub debug: Option<bool>,
 }
@@ -416,13 +417,13 @@ impl JanuxConfig {
             .add_source(Environment::with_prefix("JANUX").separator("__"))
             .build()?;
         let mut cfg: Self = s.try_deserialize()?;
-        // An explicit `debug =` (TOML) or `JANUX__debug` wins; otherwise the
-        // flag follows the run environment — development (the default) enables
-        // rich diagnostics, production keeps them fail-closed.
-        cfg.debug = Some(
-            cfg.debug
-                .unwrap_or(run_mode.eq_ignore_ascii_case("development")),
-        );
+        // An explicit `debug =` (TOML) or `JANUX__debug` wins; otherwise
+        // rich diagnostics are OPT-IN (P2-15, the production-safe default):
+        // the old flag followed `RUN_ENV`, whose "development" default
+        // served full 401/403 reasons in a deployment that forgot
+        // `RUN_ENV=production`. Local development sets `debug = true` (or
+        // `JANUX__debug=true`) to keep the rich diagnostics.
+        cfg.debug = Some(cfg.debug.unwrap_or(false));
         Ok(cfg)
     }
 
@@ -1145,6 +1146,33 @@ api_token = "pasted-token"
                 "{err:#}"
             );
         }
+    }
+
+    #[test]
+    fn debug_is_opt_in_and_explicit_true_still_wins() {
+        // P2-15: `load_from` no longer derives `debug` from `RUN_ENV` —
+        // the old "development" default leaked full 401/403 reasons into
+        // any deployment that forgot `RUN_ENV=production`.
+        let dir = tempfile::tempdir().unwrap();
+        let plain_path = dir.path().join("plain.toml");
+        std::fs::write(
+            &plain_path,
+            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+        )
+        .unwrap();
+        let plain = plain_path.with_extension("").to_string_lossy().to_string();
+        let config = JanuxConfig::load_from(None, &[plain]).unwrap();
+        assert_eq!(config.debug, Some(false), "debug must be opt-in");
+
+        let explicit_path = dir.path().join("explicit.toml");
+        std::fs::write(
+            &explicit_path,
+            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\ndebug = true\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+        )
+        .unwrap();
+        let explicit = explicit_path.with_extension("").to_string_lossy().to_string();
+        let config = JanuxConfig::load_from(None, &[explicit]).unwrap();
+        assert_eq!(config.debug, Some(true), "an explicit debug = true wins");
     }
 
     #[test]

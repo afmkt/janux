@@ -239,10 +239,21 @@ async fn main() {
     }
 
     // G-150: the example key is public knowledge — accepting it silently
-    // would mean at-rest encryption protects nothing.
+    // would mean at-rest encryption protects nothing. P2-15: under
+    // RUN_ENV=production this is a HARD FAIL — a deployment that forgot
+    // the env var must not boot with effectively-plaintext secrets at
+    // rest; other environments keep the loud WARN.
     if server_config.encryption_key.as_deref()
         == Some("1234567812345678123456781234567812345678123456781234567812345678")
     {
+        if std::env::var("RUN_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production")) {
+            eprintln!(
+                "FATAL: encryption_key is the well-known example key from `janux.example.toml` \
+                 and RUN_ENV=production — refusing to start with effectively-plaintext secrets \
+                 at rest. Generate a fresh 32-byte hex key (e.g. `openssl rand -hex 32`)."
+            );
+            std::process::exit(1);
+        }
         tracing::warn!(
             "encryption_key is the well-known example key from the example template `janux.example.toml` — \
              secrets at \
