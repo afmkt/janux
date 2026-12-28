@@ -367,11 +367,13 @@ impl Tenant {
         .map_err(Into::into)
     }
 
-    /// record the accepted time step. From then on, codes from this
-    /// step or an earlier one are refused — TOTP codes are one-shot.
+    /// Test fixture: UNCONDITIONALLY sets `last_used` — the REWIND
+    /// direction. The production claim path only ever moves the step
+    /// FORWARD (conditionally), so tests that simulate the next time step
+    /// without sleeping 30 s need this escape hatch.
     #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
-    pub async fn totp_mark_used(
+    pub async fn totp_set_last_used(
         &mut self,
         user: &str,
         name: &str,
@@ -380,12 +382,13 @@ impl Tenant {
     ) -> Result<()> {
         // Test fixture: resolve by external join key, then update by id.
         let user = self.user(user).await?;
-        self.totp_mark_used_for_user(user.id, name, domain, step)
+        self.totp_set_last_used_for_user(user.id, name, domain, step)
             .await
     }
 
-    /// UUID-keyed core (credential-first): records the step by id.
-    pub async fn totp_mark_used_for_user(
+    #[cfg(all(test, janux_internal_tests))]
+    #[allow(dead_code)] // fixture: not exercised by every target's tests
+    pub async fn totp_set_last_used_for_user(
         &mut self,
         user_id: uuid::Uuid,
         name: &str,
@@ -399,6 +402,54 @@ impl Tenant {
                 .and(Totp::fields().name().eq(name))
                 .and(Totp::fields().domain_id().eq(domain)))
         { last_used: step })
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// UUID-keyed core (credential-first): records the step by id.
+    ///
+    /// M-7: the UPDATE carries the freshness predicate (`last_used <
+    /// step`), so a late or stale step can never roll the recorded
+    /// consumed step BACKWARD.
+    ///
+    /// Why the audit's concurrent-verify race is unreachable here: the
+    /// finding described check-then-act (in-memory `code_is_fresh` on the
+    /// loaded row, then this update) letting two concurrent verifies of
+    /// one code both mint sessions. In practice every TOTP ceremony
+    /// handler runs under the PER-TENANT dashmap write guard that
+    /// `Storage::tenant_by_domain` hands out for the whole request — a
+    /// second concurrent verify for the same tenant cannot load the row
+    /// until the first handler has completed and dropped the guard
+    /// (demonstrated: concurrent same-tenant requests block each other
+    /// at guard acquisition — `ops::record_guard_wait` exists precisely
+    /// because this contention is real). The second verifier therefore
+    /// always re-reads the committed `last_used` and fails
+    /// `code_is_fresh`. The predicate is defense-in-depth: should the
+    /// guard architecture ever be refactored into true concurrency, the
+    /// recorded step stays monotonic — though at that point the one-shot
+    /// winner semantics need a real claim primitive (the typed update
+    /// reports no affected-row count), not just this predicate. The
+    /// invariant is pinned by
+    /// `concurrent_signin_of_one_code_mints_exactly_one_session`.
+    pub async fn totp_mark_used_for_user(
+        &mut self,
+        user_id: uuid::Uuid,
+        name: &str,
+        domain: &str,
+        step: jiff::Timestamp,
+    ) -> Result<()> {
+        toasty::update!(
+            Totp::filter(
+                Totp::fields()
+                    .user_id()
+                    .eq(user_id)
+                    .and(Totp::fields().name().eq(name))
+                    .and(Totp::fields().domain_id().eq(domain))
+                    .and(Totp::fields().last_used().lt(step))
+            ) { last_used: step }
+        )
         .exec(&mut self.database)
         .await
         .map(|_| ())
@@ -595,12 +646,16 @@ pub async fn enroll(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         res.render(Json(ApiProblem::unauthorized()));
                         return;
                     }
+                    // M-7: the step claim — the conditional UPDATE predicate
+                    // keeps the recorded step monotonic, and the per-tenant
+                    // guard serializes this handler against any concurrent
+                    // ceremony (see `totp_mark_used_for_user`'s doc). An Err
+                    // is a server-side fault: not charged to the account.
                     if tenant
                         .totp_mark_used_for_user(user, &req_request.name, &domain, step_start())
                         .await
                         .is_err()
                     {
-                        // Server-side failure — not charged to the account.
                         res.status_code(StatusCode::UNAUTHORIZED);
                         res.render(Json(ApiProblem::unauthorized()));
                         return;
@@ -1003,6 +1058,13 @@ async fn verify_totp(
                                 .await
                                 .is_ok()))
                 {
+                    // M-7: the step claim — the conditional UPDATE predicate
+                    // (`last_used < step`) keeps the recorded step
+                    // monotonic; the audit's concurrent-verify race is
+                    // unreachable here (per-tenant guard serialization — see
+                    // `totp_mark_used_for_user`'s doc). An Err is a
+                    // server-side fault: fail closed, no session, not charged
+                    // to the account.
                     if tenant
                         .totp_mark_used_for_user(
                             resolved.id,
@@ -1889,11 +1951,13 @@ mod tests {
         for subject in ["alice@example.com".to_string(), alice_subject(&state).await] {
             // Rewind last_used so the current code is fresh again (the
             // consumed-step guard is per time step; each sign-in consumes it).
+            // The UNCONDITIONAL setter — the production claim only moves
+            // the step forward (M-7).
             {
                 let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
                 let alice = tenant.user("alice").await.expect("alice");
                 tenant
-                    .totp_mark_used_for_user(
+                    .totp_set_last_used_for_user(
                         alice.id,
                         "device1",
                         DOMAIN,
@@ -2272,6 +2336,121 @@ mod tests {
         );
     }
 
+    /// M-7: concurrent sign-in verifies of ONE code mint exactly ONE
+    /// session. The guarantee is structural: `tenant_by_domain` holds the
+    /// per-tenant dashmap write guard for the whole handler, so the second
+    /// racer cannot load the row until the first has completed and dropped
+    /// the guard — it then re-reads the committed `last_used` and fails
+    /// `code_is_fresh`. (Pre-M-7 the mark was also an UNCONDITIONAL update;
+    /// the conditional predicate keeps the step monotonic underneath — see
+    /// `totp_mark_used_for_user`'s doc.) MULTI-THREAD runtime on purpose:
+    /// on the default current-thread runtime the second racer's synchronous
+    /// guard wait parks the only worker while the first still awaits DB
+    /// I/O — the test would deadlock on the guard, which is itself the
+    /// serialization it pins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_signin_of_one_code_mints_exactly_one_session() {
+        let (state, _tmp) = totp_test_env().await;
+        let subject = alice_subject(&state).await;
+        let service = totp_service(state.clone());
+
+        // Enroll + activate device1 (the enrollment token is consumed by
+        // the activating verify, which also consumes the current step).
+        let (_status, body) =
+            post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
+        let token = body["data"]["token"].as_str().expect("token").to_string();
+        let code = current_code(&totp_record(&state, "device1").await.expect("totp"));
+        let (status, _) = post_verify(
+            &service,
+            &serde_json::json!({ "user": subject.clone(), "name": "device1", "code": code, "token": token }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "activation must succeed");
+
+        // Rewind last_used so both racers face a FRESH code (simulates the
+        // next time step without sleeping 30 s). UNCONDITIONAL setter —
+        // the production claim only moves the step forward.
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            tenant
+                .totp_set_last_used_for_user(
+                    alice.id,
+                    "device1",
+                    DOMAIN,
+                    jiff::Timestamp::from_second(0).expect("epoch"),
+                )
+                .await
+                .expect("rewind");
+        }
+
+        // Two concurrent SIGN-IN verifies (no token — the sign-in path is
+        // where the audit's unsynchronized race lived: no enroll-token
+        // one-shot to serialize on). SPAWNED on the multi-thread runtime,
+        // NOT join!-ed inline: join! polls both branches on ONE thread, and
+        // the loser's SYNCHRONOUS dashmap guard wait (tenant_by_domain's
+        // get_mut parks the calling thread) would park that very thread
+        // while the winner still awaits DB I/O — a harness deadlock, not
+        // the product's. Spawned, each racer owns a worker: the loser parks
+        // its worker at the guard, the winner completes, drops the guard,
+        // and the loser then re-reads the consumed step.
+        let body = serde_json::json!({ "user": subject, "name": "device1", "code": code });
+        let service_a = totp_service(state.clone());
+        let service_b = totp_service(state.clone());
+        let body_a = body.clone();
+        let body_b = body.clone();
+        let ta = tokio::spawn(async move { post_verify(&service_a, &body_a).await });
+        let tb = tokio::spawn(async move { post_verify(&service_b, &body_b).await });
+        let a = ta.await.expect("racer A completed");
+        let b = tb.await.expect("racer B completed");
+        let oks = [a.0, b.0].iter().filter(|s| **s == StatusCode::OK).count();
+        assert_eq!(
+            oks, 1,
+            "exactly one of the two concurrent verifies may mint a session — got {:?}",
+            [a.0, b.0]
+        );
+    }
+
+    /// M-7 backstop: the conditional UPDATE predicate
+    /// (`last_used < step`) never rolls the recorded consumed step
+    /// BACKWARD — a stale/older step's mark is a silent no-op, so an
+    /// out-of-order write can never re-open a consumed step. (The
+    /// winner semantics come from the claim lock; this keeps the record
+    /// monotonic underneath.)
+    #[tokio::test]
+    async fn totp_mark_used_never_regresses_the_consumed_step() {
+        let (state, _tmp) = totp_test_env().await;
+        let service = totp_service(state.clone());
+        // Create the row — enroll leaves it inactive, and the mark works
+        // on any row.
+        let (_status, _body) =
+            post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
+
+        let current = step_start();
+        let newer = current
+            .checked_add(jiff::Span::new().seconds(30))
+            .expect("newer step");
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            // Claim the newer step …
+            tenant
+                .totp_mark_used_for_user(alice.id, "device1", DOMAIN, newer)
+                .await
+                .expect("claim newer step");
+            // … then an OLDER one: the predicate refuses the write.
+            tenant
+                .totp_mark_used_for_user(alice.id, "device1", DOMAIN, current)
+                .await
+                .expect("stale claim is a no-op, not an error");
+        }
+        let row = totp_record(&state, "device1").await.expect("totp");
+        assert_eq!(
+            row.last_used, newer,
+            "the recorded consumed step must not regress"
+        );
+    }
+
     /// Re-enrolling an ACTIVE record re-exposes the live secret — it must
     /// require (and consume) a valid current code as proof of possession.
     #[tokio::test]
@@ -2295,11 +2474,12 @@ mod tests {
 
         // The verify consumed the current step — rewind last_used so the
         // current code is fresh again (simulates the next time step
-        // without sleeping 30 s).
+        // without sleeping 30 s). UNCONDITIONAL setter: the production
+        // claim only moves the step forward (M-7).
         {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
             tenant
-                .totp_mark_used(
+                .totp_set_last_used(
                     "alice",
                     "device1",
                     DOMAIN,
