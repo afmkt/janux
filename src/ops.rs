@@ -241,6 +241,22 @@ static TENANT_GUARD_WAIT: LazyLock<Histogram> = LazyLock::new(|| {
     .expect("valid metric definition")
 });
 
+/// M-9 eviction hardening: CAPACITY-driven evictions by cache. A rising
+/// counter is the flood signal — an attacker filling the cache with junk
+/// keys evicts live security state (throttle windows, lockouts, consumed
+/// captcha digests, one-shot codes). TTL expiry and explicit removals
+/// (one-shot consumption) are normal lifecycle and NOT counted.
+static CACHE_EVICTIONS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "janux_cache_evictions_total",
+            "Capacity-driven cache evictions by cache name (flood signal; TTL/explicit removals not counted)",
+        ),
+        &["cache"],
+    )
+    .expect("valid metric definition")
+});
+
 /// M-8: secret reads that fell back to the stored value as legacy
 /// plaintext (unmarked, not ciphertext-shaped). Every occurrence fires this
 /// counter + a WARN — the legacy corpus stays visible until `janux rekey`
@@ -277,6 +293,8 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         .expect("registration cannot fail");
     r.register(Box::new(SECRET_LEGACY_FALLBACK.clone()))
         .expect("registration cannot fail");
+    r.register(Box::new(CACHE_EVICTIONS.clone()))
+        .expect("registration cannot fail");
     r
 });
 
@@ -302,6 +320,12 @@ pub fn record_guard_wait(elapsed: Duration) {
 /// `crypto::decrypt_stored` together with a WARN log).
 pub fn record_secret_legacy_fallback() {
     SECRET_LEGACY_FALLBACK.inc();
+}
+
+/// M-9: record one capacity-driven cache eviction (fired from the
+/// `EphemCache` eviction listener; see [`CACHE_EVICTIONS`]).
+pub fn record_cache_eviction(name: &str) {
+    CACHE_EVICTIONS.with_label_values(&[name]).inc();
 }
 
 /// Test-only visibility into the M-8 fallback counter (its only callers are

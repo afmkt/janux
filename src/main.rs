@@ -506,6 +506,10 @@ async fn main() {
         );
     }
 
+    // M-9: install the captcha default for NEW tenants before the router is
+    // built (existing TenantRecord rows keep their stored column value).
+    crate::captcha::set_default_enabled(server_config.captcha_default_enabled);
+
     let disable_rate_limits = server_config.disable_rate_limits;
     let result = server_config
         .run(item_config, move || {

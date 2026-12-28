@@ -1677,8 +1677,13 @@ impl Storage {
         if TenantRecord::get_by_id(&mut db, name).await.is_ok() {
             return Err(anyhow::anyhow!("Tenant '{}' already exists", name));
         }
+        // M-9: the captcha posture for the new tenant comes from the
+        // deployment default (`captcha_default_enabled`, default true —
+        // installed from config at startup; unset in cold tooling / the
+        // in-process test suites). Existing rows are untouched by this.
         toasty::create!(TenantRecord {
             id: name.to_string(),
+            captcha_enabled: crate::captcha::default_enabled(),
         })
         .exec(&mut db)
         .await
@@ -3774,6 +3779,25 @@ mod tests {
 
         storage.delete_tenant("g72-tenant").await.expect("delete");
         assert!(storage.tenant_by_id("g72-tenant").is_none());
+    }
+
+    /// M-9: `new_tenant` seeds the tenant's captcha switch from the
+    /// deployment default. The in-process suite never loads config, so the
+    /// static reads its cold-tooling value (unset = OFF) — this pins the
+    /// WIRING (row ← switch) without flipping the process-global (parallel
+    /// dispatch tests create tenants concurrently and would inherit a flip).
+    /// The ON side of the default is pinned by the config test in server.rs.
+    #[tokio::test]
+    async fn new_tenant_seeds_captcha_from_the_deployment_default() {
+        init_revocation_store().await;
+        assert!(!crate::captcha::default_enabled(), "unset in the in-process suite");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        let mut tenant = storage.new_tenant("captcha-wiring").await.expect("tenant");
+        assert!(
+            !tenant.captcha_enabled().await,
+            "a new tenant seeds the deployment default (unset here = OFF)"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

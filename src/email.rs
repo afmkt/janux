@@ -818,12 +818,45 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             }));
             return;
         }
-        if !crate::utils::send_throttle_allows(
-            &format!("{domain}|email:{}", req_request.email.to_lowercase()),
-            3,
-        )
-        .await
+        let email_ident = req_request.email.to_lowercase();
+        if !crate::utils::send_throttle_allows(&format!("{domain}|email:{email_ident}"), 3)
+            .await
         {
+            res.status_code(StatusCode::TOO_MANY_REQUESTS);
+            res.render(Json(EmailResponse {
+                ok: false,
+                code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                msg: "Too many requests".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
+        // M-9 day budgets: the per-recipient ceiling (mail flooding per
+        // address) and the per-tenant ceiling (the aggregate fraud cap —
+        // keyed by TENANT via the domain→tenant router). Refused sends
+        // consume no budget; a missing router mapping fails CLOSED (the
+        // per-recipient ceiling alone never justifies burning mail quota).
+        let tenant_name = state
+            .storage
+            .router
+            .get(domain.as_str())
+            .map(|g| g.value().clone());
+        let daily_ok =
+            crate::utils::send_daily_allows(domain.as_str(), "email", &email_ident, crate::utils::EMAIL_PER_DAY)
+                .await
+                && match &tenant_name {
+                    Some(t) => {
+                        crate::utils::tenant_daily_allows(t, crate::utils::TENANT_PER_DAY).await
+                    }
+                    None => {
+                        tracing::warn!(
+                            domain = %domain,
+                            "dispatch budget: no tenant mapping for domain — failing closed"
+                        );
+                        false
+                    }
+                };
+        if !daily_ok {
             res.status_code(StatusCode::TOO_MANY_REQUESTS);
             res.render(Json(EmailResponse {
                 ok: false,
@@ -1791,7 +1824,8 @@ pub async fn add(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     request_body = EmailAddVerifyRequest,
     responses(
         (status_code = 200, description = "Success — email attached to the session's account", body = EmailResponse),
-        (status_code = 401, description = "No valid session, unknown/consumed token, or the email was claimed in the meantime", body = EmailResponse)
+        (status_code = 401, description = "No valid session, unknown/consumed token, or the email was claimed in the meantime", body = EmailResponse),
+        (status_code = 403, description = "Sudo window expired — re-authenticate (P2-15: completing an add is gated like starting one)", body = EmailResponse)
     )
 )]
 pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -1799,6 +1833,20 @@ pub async fn add_verify(req: &mut Request, depot: &mut Depot, res: &mut Response
     // Credential-first: the session's own UUID is the actor and the
     // ceremony binding — no name resolution anywhere in this flow.
     let uid = match depot.get_typed_mut::<JwtVerify>() {
+        // P2-15 Low: COMPLETING an add is a credential mutation — the same
+        // sudo gate the `add` that started it enforces. A stale (rotated but
+        // still valid) session must not finish attaching an email even while
+        // holding the one-shot token; the gate mirrors `add`'s.
+        Ok(v) if !crate::verify::session_is_fresh(v) => {
+            crate::verify::mark_reauth_required(res);
+            res.render(Json(EmailResponse {
+                ok: false,
+                code: StatusCode::FORBIDDEN.as_u16(),
+                msg: "Re-authentication required before changing credentials".to_string(),
+                jwt: None,
+            }));
+            return;
+        }
         Ok(v) => v.jwt_data.user.clone(),
         Err(_) => {
             res.status_code(StatusCode::UNAUTHORIZED);

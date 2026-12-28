@@ -26,6 +26,16 @@ where
         if let Some(secs) = ttl_sec {
             builder = builder.time_to_live(std::time::Duration::from_secs(secs));
         }
+        // M-9 eviction hardening: count CAPACITY-driven evictions — the
+        // flood signal (junk keys evicting live security state). TTL expiry
+        // and explicit removals (one-shot consumption) are normal lifecycle
+        // and deliberately not counted.
+        let metric_name = name.to_string();
+        builder = builder.eviction_listener(move |_key, _value, cause| {
+            if cause == moka::notification::RemovalCause::Size {
+                crate::ops::record_cache_eviction(&metric_name);
+            }
+        });
         Self {
             inner: builder.build(),
         }

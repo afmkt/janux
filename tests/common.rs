@@ -469,6 +469,11 @@ trust_forwarded_headers = {trust_forwarded_headers}
 # suite does not 429 itself as it exercises the auth subtree (the
 # rate-limiter is still wired and reachable, just not tripped by the run).
 disable_rate_limits = true
+# M-9: the product default is captcha-on for NEW tenants; the harness opts
+# out so the dispatch ceremonies stay testable without solving a PoW (the
+# captcha gating itself is covered by e2e/captcha_flow.rs, which flips the
+# per-tenant switch).
+captcha_default_enabled = false
 
 [bind]
 address = "127.0.0.1"

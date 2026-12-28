@@ -1287,8 +1287,13 @@ impl RateIssuer for JanuxIssuer {
 /// on `/api/v1/auth` only bounds single-source floods; distributed clients
 /// could still SMS-bomb one phone or burn the mail quota. Entries die
 /// shortly after their window closes.
+// M-9 eviction hardening: the capacity was the 10k default — an attacker
+// flooding junk recipient keys could evict a victim's live throttle state
+// (and the day budgets below) before it did any damage. 200k entries of
+// short-lived timestamp vectors is a few MB; the eviction metric on every
+// EphemCache makes capacity pressure visible if it ever recurs.
 static SEND_THROTTLE: LazyLock<crate::cache::EphemCache<String, Vec<i64>>> =
-    LazyLock::new(|| crate::cache::EphemCache::new("send_throttle", Some(120)));
+    LazyLock::new(|| crate::cache::EphemCache::with_capacity("send_throttle", Some(120), 200_000));
 
 /// Sliding-window budget per recipient identifier, independent of the
 /// client IP. Returns `true` while `key` has fewer than `limit` sends in
@@ -1322,6 +1327,79 @@ pub async fn send_throttle_allows(key: &str, limit: u64) -> bool {
             true
         })
         .await
+}
+
+// ── M-9: per-day dispatch budgets ─────────────────────────────────────────
+
+/// The daily ceiling that bounds TOTAL abuse over time. The 60 s sliding
+/// window ([`send_throttle_allows`]) bounds bursts — but 3/min still allows
+/// ~4,320 sends per recipient per DAY, and nothing bounded aggregate
+/// dispatch at all: a botnet rotating recipients (or one compromised
+/// sender) pumps SMS/email without a ceiling — toll fraud is the #1 cost
+/// attack on self-hosters paying for SMS.
+///
+/// IN-MEMORY by decision (M-9): day-keyed entries live as long as the
+/// process; a restart resets the budgets (an attacker cannot force a
+/// restart, and every crash also halts dispatch). Day keys are UTC day
+/// indices, so rollover needs no cleanup — stale days simply stop being
+/// read and the TTL reclaims the entries.
+static SEND_DAILY: LazyLock<crate::cache::EphemCache<String, u64>> =
+    LazyLock::new(|| {
+        crate::cache::EphemCache::with_capacity("send_daily", Some(48 * 3600), 200_000)
+    });
+
+/// Per-recipient per-UTC-day ceilings. Generous for legitimate use — nobody
+/// needs >10 SMS or >20 emails to ONE address per day — low enough that
+/// pumping a single number/mailbox is not worth the spend.
+pub const SMS_PER_DAY: u64 = 10;
+pub const EMAIL_PER_DAY: u64 = 20;
+
+/// Per-tenant per-day aggregate ceiling (the toll-fraud cap): bounds one
+/// tenant's TOTAL dispatch across all recipients. 0 disables. Keyed by
+/// TENANT (via the domain→tenant router), not by domain, so a tenant owning
+/// several domains cannot multiply the ceiling.
+pub const TENANT_PER_DAY: u64 = 10_000;
+
+/// UTC day index — the day-key component that makes rollover cleanup-free.
+fn day_index() -> i64 {
+    jiff::Timestamp::now().as_second().div_euclid(86_400)
+}
+
+/// One day-budget check. A REFUSED send consumes no budget — mirrors the
+/// sliding window — and the create-and-increment runs inside moka's per-key
+/// compute, so concurrent first dispatches on a cold key cannot all observe
+/// an empty counter. `limit == 0` disables the budget.
+pub async fn dispatch_budget_allows(key: &str, limit: u64) -> bool {
+    if limit == 0 {
+        return true;
+    }
+    SEND_DAILY
+        .compute_or_insert(key, || 0u64, |count| {
+            if *count >= limit {
+                false
+            } else {
+                *count += 1;
+                true
+            }
+        })
+        .await
+}
+
+/// The per-RECIPIENT day budget for one dispatch — `kind` is `mobile` or
+/// `email`, `ident` the canonical identifier. Tenant-scope the key via
+/// `domain` exactly like [`send_throttle_allows`] (G-152).
+pub async fn send_daily_allows(domain: &str, kind: &str, ident: &str, limit: u64) -> bool {
+    dispatch_budget_allows(
+        &format!("{domain}|{kind}:{ident}|day:{}", day_index()),
+        limit,
+    )
+    .await
+}
+
+/// The per-TENANT day budget (toll-fraud ceiling). `tenant` comes from the
+/// domain→tenant router — callers fail CLOSED on a missing mapping.
+pub async fn tenant_daily_allows(tenant: &str, limit: u64) -> bool {
+    dispatch_budget_allows(&format!("tenant:{tenant}|day:{}", day_index()), limit).await
 }
 
 /// Per-account verify-failure state: the current fixed window and the
@@ -2234,6 +2312,82 @@ mod tests {
         assert_eq!(
             allowed, 3,
             "a concurrent burst on a cold key must not exceed the budget"
+        );
+    }
+
+    /// M-9: the per-day dispatch budget caps sends per UTC day, refuses
+    /// WITHOUT consuming budget (a refused send is not a send — mirrors the
+    /// sliding window), and `limit == 0` disables the budget entirely.
+    #[tokio::test]
+    async fn dispatch_daily_budget_caps_per_day_and_never_consumes_on_refusal() {
+        let day = day_index();
+        let key = format!("budget:{}|mobile:1|day:{day}", uuid::Uuid::new_v4());
+        assert!(dispatch_budget_allows(&key, 3).await);
+        assert!(dispatch_budget_allows(&key, 3).await);
+        assert!(dispatch_budget_allows(&key, 3).await);
+        assert!(
+            !dispatch_budget_allows(&key, 3).await,
+            "the day's cap is reached"
+        );
+        // Refusals do not consume: the counter stays at the cap and the
+        // budget does not drift (no double-penalty on repeated refusals).
+        assert!(!dispatch_budget_allows(&key, 3).await);
+        assert!(!dispatch_budget_allows(&key, 3).await);
+
+        // 0 = disabled.
+        let off = format!("budget-off:{}|day:{day}", uuid::Uuid::new_v4());
+        for _ in 0..50 {
+            assert!(dispatch_budget_allows(&off, 0).await);
+        }
+
+        // The tenant-ceiling helper behaves identically under its own key.
+        let tenant = format!("tenant-budget:{}", uuid::Uuid::new_v4());
+        assert!(tenant_daily_allows(&tenant, 2).await);
+        assert!(tenant_daily_allows(&tenant, 2).await);
+        assert!(!tenant_daily_allows(&tenant, 2).await);
+    }
+
+    /// M-9: a concurrent burst on a cold day-key must not exceed the budget
+    /// — create-and-increment is one atomic per-key compute, exactly like
+    /// the sliding window's cold-key guarantee.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dispatch_daily_budget_cold_key_burst_respects_the_limit() {
+        let key = format!(
+            "budget-burst:{}|mobile:2|day:{}",
+            uuid::Uuid::new_v4(),
+            day_index()
+        );
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let key = key.clone();
+            handles.push(tokio::spawn(async move { dispatch_budget_allows(&key, 4).await }));
+        }
+        let mut allowed = 0;
+        for h in handles {
+            if h.await.expect("task") {
+                allowed += 1;
+            }
+        }
+        assert_eq!(
+            allowed, 4,
+            "a concurrent burst on a cold day-key must not exceed the budget"
+        );
+    }
+
+    /// M-9/G-152: the per-recipient day budget is domain-scoped like the
+    /// sliding window — one tenant burning its recipients' budgets cannot
+    /// touch another tenant's (same identifier, different domain).
+    #[tokio::test]
+    async fn send_daily_budget_is_domain_scoped() {
+        let ident = format!("g104-{}", uuid::Uuid::new_v4());
+        assert!(send_daily_allows("domain-a.test", "mobile", &ident, 1).await);
+        assert!(
+            !send_daily_allows("domain-a.test", "mobile", &ident, 1).await,
+            "domain A's budget is spent"
+        );
+        assert!(
+            send_daily_allows("domain-b.test", "mobile", &ident, 1).await,
+            "domain B's budget is independent of A's (G-152 scoping)"
         );
     }
 

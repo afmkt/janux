@@ -97,8 +97,12 @@ pub struct OAuth2TokenError {
     pub error_description: String,
 }
 
-pub(crate) fn token_error(res: &mut Response, status: StatusCode, error: &str, description: &str) {
-    res.status_code(status);
+/// RFC 6749 §5.1 / P2-15 Low: token (and userinfo) responses must never be
+/// stored by a cache — an access/ID/refresh token sitting in a shared or
+/// proxy cache is a token leak. The error path (`token_error`) always set
+/// this pair; the SUCCESS paths now do too (previously only errors carried
+/// it, so a 200 token response was cacheable).
+pub(crate) fn set_no_store(res: &mut Response) {
     res.headers_mut().insert(
         salvo::http::header::CACHE_CONTROL,
         salvo::http::HeaderValue::from_static("no-store"),
@@ -107,6 +111,11 @@ pub(crate) fn token_error(res: &mut Response, status: StatusCode, error: &str, d
         salvo::http::header::PRAGMA,
         salvo::http::HeaderValue::from_static("no-cache"),
     );
+}
+
+pub(crate) fn token_error(res: &mut Response, status: StatusCode, error: &str, description: &str) {
+    res.status_code(status);
+    set_no_store(res);
     res.render(Json(OAuth2TokenError {
         error: error.to_string(),
         error_description: description.to_string(),
@@ -580,6 +589,7 @@ async fn handle_client_credentials(
         Ok(access_token) => {
             crate::ops::token_issued("client_credentials");
             res.status_code(StatusCode::OK);
+            set_no_store(res);
             res.render(Json(TokenResponse {
                 access_token,
                 token_type: "Bearer".into(),
@@ -1111,7 +1121,10 @@ async fn authorize_flow(
         );
         return;
     }
-    let mut pkce: Option<(&'static str, String)> = None;
+    // PKCE-for-all (P2-15 Low): every path below either ASSIGNS `pkce` or
+    // returns — a confidential client without `code_challenge` is refused
+    // like a public one, so no `None` state ever flows onward.
+    let pkce: Option<(&'static str, String)>;
 
     if let Some(ref code_challenge) = params.code_challenge {
         // OAuth 2.1 / RFC 9700 §2.1.2: S256 is the only acceptable
@@ -1167,12 +1180,18 @@ async fn authorize_flow(
                 return;
             }
         }
-    } else if client.token_endpoint_auth_method == "none" {
+    } else {
+        // OAuth 2.1 / RFC 9700 §2.1.2 + P2-15 Low: PKCE is REQUIRED for
+        // EVERY authorization-code client, confidential ones included —
+        // client authentication alone does not stop code interception (a
+        // malicious/open redirect_uri, a leaked Referer). The old rule
+        // exempted confidential clients; the conformance harness has always
+        // sent S256 for every client, so nothing legitimate regresses.
         oauth2_error(
             res,
             "/error",
             "invalid_request",
-            "PKCE is required for public clients",
+            "PKCE is required: code_challenge must be present (S256 only)",
             state.as_deref(),
         );
         return;
@@ -2287,6 +2306,7 @@ pub async fn token(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                     {
                         Ok(token_resp) => {
                             res.status_code(StatusCode::OK);
+                            set_no_store(res);
                             res.render(Json(token_resp));
                         }
                         Err(e) => {
@@ -2908,6 +2928,7 @@ async fn handle_auth_code(
     crate::ops::token_issued("oidc");
 
     res.status_code(StatusCode::OK);
+    set_no_store(res);
     res.render(Json(TokenResponse {
         access_token,
         token_type: "Bearer".into(),
@@ -3237,6 +3258,7 @@ async fn handle_refresh(
 
     // STEP F: TokenResponse with the rotated refresh_token.
     res.status_code(StatusCode::OK);
+    set_no_store(res);
     res.render(Json(TokenResponse {
         access_token,
         token_type: "Bearer".into(),
@@ -3501,8 +3523,10 @@ pub async fn userinfo(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         picture: None,
     };
 
-    // STEP 5: 200 with application/json per OIDC Core §5.3.2.
+    // STEP 5: 200 with application/json per OIDC Core §5.3.2 — and
+    // no-store: a cached userinfo response is a claims leak (P2-15 Low).
     res.status_code(StatusCode::OK);
+    set_no_store(res);
     res.render(Json(resp));
 }
 
@@ -4019,14 +4043,7 @@ pub async fn introspect(req: &mut Request, depot: &mut Depot, res: &mut Response
 /// metadata out of intermediate caches.
 fn introspect_ok(res: &mut Response, body: IntrospectResponse) {
     res.status_code(StatusCode::OK);
-    res.headers_mut().insert(
-        salvo::http::header::CACHE_CONTROL,
-        salvo::http::HeaderValue::from_static("no-store"),
-    );
-    res.headers_mut().insert(
-        salvo::http::header::PRAGMA,
-        salvo::http::HeaderValue::from_static("no-cache"),
-    );
+    set_no_store(res);
     res.render(Json(body));
 }
 
@@ -4948,6 +4965,15 @@ mod tests {
                 .send(service)
                 .await;
             assert_eq!(res.status_code.expect("status code"), StatusCode::OK);
+            // P2-15 Low: userinfo SUCCESS must carry the same no-store pair
+            // as the error paths — a cached claims response is a claims leak.
+            assert_eq!(
+                res.headers()
+                    .get(salvo::http::header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "userinfo success must carry Cache-Control: no-store"
+            );
             serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json body")
         }
 
@@ -5762,6 +5788,45 @@ mod tests {
             status,
             serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    /// P2-15 Low: token SUCCESS responses must carry the same no-store pair
+    /// as the error paths (`token_error` always did) — RFC 6749 §5.1: a
+    /// cached token response is a token leak.
+    #[tokio::test]
+    async fn token_success_responses_are_no_store() {
+        let (state, _tmp) = revoke_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("user1").await.expect("user");
+        }
+        let (rt, _family) = mint_user1_refresh(&state).await;
+        let res = salvo::test::TestClient::post("http://localhost/token")
+            .add_header("Host", "localhost", true)
+            .raw_form(format!(
+                "grant_type=refresh_token&refresh_token={rt}&client_id=client-a&client_secret=secret-a"
+            ))
+            .send(&token_service(state))
+            .await;
+        assert_eq!(
+            res.status_code.expect("status code"),
+            StatusCode::OK,
+            "the refresh grant must succeed"
+        );
+        assert_eq!(
+            res.headers()
+                .get(salvo::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "token success must carry Cache-Control: no-store"
+        );
+        assert_eq!(
+            res.headers()
+                .get(salvo::http::header::PRAGMA)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache"),
+            "token success must carry Pragma: no-cache"
+        );
     }
 
     /// Mint a refresh token for `user1` and return (token, family).
@@ -6778,7 +6843,7 @@ mod tests {
         let service = device_service(state.clone());
 
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid&state=rp-state-123",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid&state=rp-state-123&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)
@@ -7518,8 +7583,11 @@ mod tests {
     }
 
     fn authorize_url(extra: &str) -> String {
+        // PKCE-for-all (P2-15 Low): /authorize now requires code_challenge
+        // for EVERY client, so the shared test URL carries the RFC 7636
+        // Appendix-B example challenge.
         format!(
-            "http://localhost/authorize?response_type=code&client_id=rp-g93&redirect_uri=https%3A%2F%2Frp.example%2Fcb&scope=openid&state=st1{extra}"
+            "http://localhost/authorize?response_type=code&client_id=rp-g93&redirect_uri=https%3A%2F%2Frp.example%2Fcb&scope=openid&state=st1&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256{extra}"
         )
     }
 
@@ -7777,7 +7845,7 @@ mod tests {
         // AND the redirect-URI check (fixed the unloaded deferred),
         // parking at the session gate: 302 to /login with the OIDC context.
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st2",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st2&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)
@@ -7787,6 +7855,44 @@ mod tests {
         assert!(
             loc.starts_with("/login?client_id=client-a"),
             "a registered client must reach the session gate: {loc}"
+        );
+    }
+
+    /// PKCE-for-all (P2-15 Low / OAuth 2.1 / RFC 9700 §2.1.2): confidential
+    /// clients are no longer exempt — `/authorize` without `code_challenge`
+    /// is refused even with valid client credentials (client authentication
+    /// alone does not stop code interception).
+    #[tokio::test]
+    async fn authorize_requires_pkce_for_confidential_clients() {
+        let (state, _tmp) = revoke_test_env().await;
+        let service = device_service(state.clone());
+
+        // No code_challenge → invalid_request naming PKCE.
+        let res = salvo::test::TestClient::get(
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st-nopkce",
+        )
+        .add_header("Host", "localhost", true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code.expect("status code"), StatusCode::FOUND);
+        let loc = location_header(&res);
+        assert!(
+            loc.starts_with("/error?error=invalid_request") && loc.contains("PKCE"),
+            "a confidential client without PKCE must be refused: {loc}"
+        );
+
+        // `plain` stays forbidden for everyone (unchanged by the fix).
+        let res = salvo::test::TestClient::get(
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st-plain&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=plain",
+        )
+        .add_header("Host", "localhost", true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code.expect("status code"), StatusCode::FOUND);
+        let loc = location_header(&res);
+        assert!(
+            loc.contains("Unsupported%20code_challenge_method") || loc.contains("Unsupported code_challenge_method"),
+            "`plain` must stay refused: {loc}"
         );
     }
 
@@ -7826,7 +7932,7 @@ mod tests {
         // Registered URI → the flow parks at the session gate instead of
         // panicking (formerly a 500 for every real client).
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st2",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&state=st2&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)
@@ -7849,7 +7955,7 @@ mod tests {
 
         // Known but unregistered scope (email) → invalid_scope.
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20email&state=st1",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20email&state=st1&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)
@@ -7863,7 +7969,7 @@ mod tests {
 
         // Unknown scope → invalid_scope.
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20admin&state=st2",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20admin&state=st2&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)
@@ -7877,7 +7983,7 @@ mod tests {
 
         // Positive control: the registered scope reaches the session gate.
         let res = salvo::test::TestClient::get(
-            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20offline_access&state=st3",
+            "http://localhost/authorize?response_type=code&client_id=client-a&redirect_uri=http://localhost/client-a/callback&scope=openid%20offline_access&state=st3&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256",
         )
         .add_header("Host", "localhost", true)
         .send(&service)

@@ -388,6 +388,21 @@ pub struct JanuxConfig {
     /// explicitly (`debug = true` / `JANUX__debug=true`).
     #[serde(default)]
     pub debug: Option<bool>,
+    /// M-9: the captcha posture for NEW tenants — the `captcha_enabled`
+    /// default seeded onto every TenantRecord row (`new_tenant`). Default
+    /// TRUE: the dispatch ceremonies (`email/request`, `otp/request`,
+    /// `totp/onboard`) prove a human by default — toll fraud is the #1 cost
+    /// attack on self-hosters paying for SMS, and a captcha an operator
+    /// never flips is no captcha at all. Tenants created BEFORE this default
+    /// keep their stored column value (the flip never surprises a running
+    /// deployment); operators flip per tenant via the admin API / console.
+    /// The test harness config opts out explicitly (`tests/common.rs`).
+    #[serde(default = "default_captcha_enabled")]
+    pub captcha_default_enabled: bool,
+}
+
+fn default_captcha_enabled() -> bool {
+    true
 }
 
 impl JanuxConfig {
@@ -1173,6 +1188,39 @@ api_token = "pasted-token"
         let explicit = explicit_path.with_extension("").to_string_lossy().to_string();
         let config = JanuxConfig::load_from(None, &[explicit]).unwrap();
         assert_eq!(config.debug, Some(true), "an explicit debug = true wins");
+    }
+
+    /// M-9: the captcha default for NEW tenants is ON unless the config
+    /// opts out — a captcha an operator never flips is no captcha at all
+    /// (toll fraud is the #1 cost attack on self-hosters).
+    #[test]
+    fn captcha_default_is_on_unless_opted_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_path = dir.path().join("default.toml");
+        std::fs::write(
+            &default_path,
+            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+        )
+        .unwrap();
+        let default_p = default_path.with_extension("").to_string_lossy().to_string();
+        let config = JanuxConfig::load_from(None, &[default_p]).unwrap();
+        assert!(
+            config.captcha_default_enabled,
+            "captcha must be ON by default for new tenants"
+        );
+
+        let optout_path = dir.path().join("optout.toml");
+        std::fs::write(
+            &optout_path,
+            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\ncaptcha_default_enabled = false\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+        )
+        .unwrap();
+        let optout = optout_path.with_extension("").to_string_lossy().to_string();
+        let config = JanuxConfig::load_from(None, &[optout]).unwrap();
+        assert!(
+            !config.captcha_default_enabled,
+            "an explicit opt-out must be respected"
+        );
     }
 
     #[test]

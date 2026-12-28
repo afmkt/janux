@@ -39,17 +39,21 @@ pub struct TenantRecord {
     #[default(false)]
     pub self_service_clients_enabled: bool,
 
-    /// ALTCHA proof-of-work captcha switch for this tenant — the opt-in that
-    /// makes the sign-in/sign-up request ceremonies (`email/request`,
+    /// ALTCHA proof-of-work captcha switch for this tenant — the gate that
+    /// makes the sign-in/sign-up dispatch ceremonies (`email/request`,
     /// `otp/request`, `totp/onboard`) demand a solved captcha payload before
-    /// dispatching a magic link / SMS or provisioning an account. Default
-    /// false — captcha is an operator choice per tenant, flipped via
-    /// `POST /api/v1/admin/captcha/config` (or the admin console's Security
-    /// section). When enabled, sign-UP always proves a human (every account
-    /// creation path is gated) and sign-IN through the message-dispatching
-    /// factors (email link, SMS OTP) is gated too, so Janux cannot be used
-    /// as an email/SMS flooding tool. Passkey and social sign-in stay
-    /// ungated: the authenticator / upstream IdP already vouch for the human.
+    /// dispatching a magic link / SMS or provisioning an account. M-9: the
+    /// default for NEW tenants is the deployment's `captcha_default_enabled`
+    /// (config, default TRUE — a captcha an operator never flips is no
+    /// captcha at all, and toll fraud is the #1 cost attack on self-hosters);
+    /// rows created before that default keep whatever they stored. Operators
+    /// flip per tenant via `POST /api/v1/admin/captcha/config` (or the admin
+    /// console's Security section). When enabled, sign-UP always proves a
+    /// human (every dispatching/creation path is gated) and sign-IN through
+    /// the message-dispatching factors (email link, SMS OTP) is gated too,
+    /// so Janux cannot be used as an email/SMS flooding tool. Passkey and
+    /// social sign-in stay ungated: the authenticator / upstream IdP already
+    /// vouch for the human.
     #[default(false)]
     pub captcha_enabled: bool,
 

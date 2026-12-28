@@ -89,6 +89,23 @@ static CAPTCHA_CONSUMED: LazyLock<crate::cache::EphemCache<String, i64>> =
         )
     });
 
+/// M-9: the deployment-level default for NEW tenants' `captcha_enabled`
+/// column — set from config at startup (`captcha_default_enabled`, default
+/// TRUE: dispatch ceremonies prove a human by default; toll fraud is the #1
+/// cost attack on self-hosters). UNSET reads false: cold tooling and the
+/// in-process test suites (which never load config) keep their explicit
+/// opt-out posture. Existing rows keep their stored value — flipping the
+/// default never surprises a running deployment.
+static DEFAULT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_default_enabled(on: bool) {
+    DEFAULT_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn default_enabled() -> bool {
+    DEFAULT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Tenant {
     /// Whether the ALTCHA captcha is required for this tenant's sign-in/sign-up
     /// request ceremonies — the `captcha_enabled` column on its

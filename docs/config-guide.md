@@ -89,6 +89,7 @@ documentation only. Set variables in the real process environment (systemd
 | `on_conflict` | `"warning"` (default) / `"update"` | platform-wide default for the seed contract (below) |
 | `debug` | bool, follows `RUN_ENV` | verbose 401/403 `detail` reasons in error responses |
 | `disable_rate_limits` | bool, default `false` | **test harness only** — widens every per-IP quota to absurdity |
+| `captcha_default_enabled` | bool, default `true` | the ALTCHA captcha posture for NEW tenants: the dispatch ceremonies (`email/request`, `otp/request`, `totp/onboard`) demand a solved proof-of-work by default (toll fraud is the #1 cost attack on self-hosters). Tenants created earlier keep their stored per-tenant switch; flip per tenant via `POST /api/v1/admin/captcha/config` or the admin console. Test harnesses opt out explicitly. |
 | `seed` | list of `[[seed]]`, optional | one entry per tenant (below) |
 
 Notes that matter:

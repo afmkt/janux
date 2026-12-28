@@ -69,6 +69,14 @@ forward_auth_redirect = true
 # development, the default; OFF for production); set explicitly to override:
 # debug = false
 
+# Captcha posture for NEW tenants (default: true). The dispatch ceremonies
+# (email/request, otp/request, totp/onboard) demand a solved ALTCHA
+# proof-of-work by default — a captcha an operator never flips is no captcha
+# at all, and SMS/email pumping is the #1 cost attack on self-hosters.
+# Tenants created earlier keep their stored per-tenant switch (admin API /
+# console). Set false to opt a deployment out wholesale:
+# captcha_default_enabled = true
+
 [bind]
 address = "0.0.0.0"
 port = 8080
