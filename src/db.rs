@@ -1033,6 +1033,34 @@ async fn migrate_domain_verification(path: &Path) {
     }
 }
 
+/// M-1 micro-migration: adds `registration_token_jti` — the registration
+/// access token allow-list column on `o_auth2_clients` — to databases that
+/// predate it. Same shape and tolerance rules as
+/// [`migrate_domain_verification`]: fresh DBs get the column from
+/// `push_schema` (the model field) and this ALTER is a tolerated no-op;
+/// upgraded DBs get it here, with every existing client left at `None`
+/// (the verify-side legacy fallback) until its next RAT issuance records
+/// a jti.
+async fn migrate_rat_jti(path: &Path) {
+    async fn run(path: &Path, sql: &str) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(sql, ()).await?;
+        Ok(())
+    }
+    if let Err(e) = run(path, "ALTER TABLE o_auth2_clients ADD COLUMN registration_token_jti TEXT").await
+    {
+        let msg = e.to_string();
+        let tolerated = msg.contains("duplicate column")
+            || msg.contains("already exists")
+            || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(db = %path.display(), "rat-jti column migration skipped: {msg}");
+        }
+    }
+}
+
 /// Outbound-SCIM-provisioning micro-migration (provision.rs): creates the
 /// `scim_targets` / `scim_bindings` / `scim_outbox_events` tables on
 /// databases that predate the feature. toasty's `push_schema` emits every
@@ -1334,6 +1362,7 @@ async fn open_shared_db(
         migrate_captcha(default_path).await;
         migrate_default_roles(default_path).await;
         migrate_domain_verification(default_path).await;
+        migrate_rat_jti(default_path).await;
         drop_config_store(default_path).await;
     }
     match database_url {

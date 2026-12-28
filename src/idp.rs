@@ -114,6 +114,17 @@ pub struct OAuth2Client {
     #[default(false)]
     pub dynamic: bool,
 
+    /// `jti` of the CURRENT registration access token (M-1 allow-list).
+    /// RAT rotation (RFC 7592 §4 PUT) replaces it, so the superseded
+    /// credential fails verification despite its signature and ten-year
+    /// `exp` still being valid — a leaked RAT dies the moment the client
+    /// rotates. `None` = no credential recorded for this client (legacy
+    /// rows predating the allow-list, or a rotation whose recording
+    /// failed): verification falls back to the signature-only check
+    /// until the next issuance records a jti.
+    #[default(None)]
+    pub registration_token_jti: Option<String>,
+
     #[auto]
     pub updated_at: jiff::Timestamp,
 
@@ -1223,6 +1234,20 @@ impl crate::db::Tenant {
             .backchannel_logout_uri(meta.backchannel_logout_uri.clone())
             .post_logout_redirect_uris(meta.post_logout_redirect_uris.clone())
             .dynamic(meta.dynamic)
+            .exec(&mut self.database)
+            .await?;
+        Ok(())
+    }
+
+    /// Record the `jti` of a freshly issued registration access token (M-1
+    /// allow-list): from this write on, ONLY the credential carrying this
+    /// jti verifies — every superseded RAT is rejected at
+    /// `verify_registration_token` even though its signature and ten-year
+    /// `exp` remain valid. Field-level update: no other column of the row
+    /// is touched.
+    pub async fn client_rat_jti_set(&mut self, client_id: &str, jti: &str) -> anyhow::Result<()> {
+        OAuth2Client::update_by_id(client_id)
+            .registration_token_jti(Some(jti.to_string()))
             .exec(&mut self.database)
             .await?;
         Ok(())

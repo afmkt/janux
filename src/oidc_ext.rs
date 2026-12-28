@@ -279,27 +279,34 @@ pub(crate) fn validate_registration(
 
 /// RFC 7592 §3 registration access token lifetime. Janux clients do not
 /// expire, and the RFC wants the RAT to live at least as long as the
-/// client, so it gets a ten-year horizon; the effective kill switch is
-/// the client row itself — every management call re-resolves the client,
-/// so a deleted client's RAT dies immediately (and the delete also
-/// poisons its machine tokens, G-123).
+/// client, so it gets a ten-year horizon. The effective kill switches are
+/// the client row itself (every management call re-resolves the client,
+/// so a deleted client's RAT dies immediately — and the delete also
+/// poisons its machine tokens, G-123) and the M-1 jti allow-list: a PUT
+/// rotation replaces the recorded jti, so the superseded credential fails
+/// verification from that moment on despite its still-valid signature and
+/// ten-year `exp`.
 const REGISTRATION_TOKEN_LIFETIME_MINUTES: i32 = 10 * 365 * 24 * 60;
 
+/// Mint a registration access token, returning `(token, jti)`. The jti is
+/// generated here (UUIDv7 — every mint unique, observable even within the
+/// same whole-second `iat`) so the caller can record it on the client row
+/// via [`Tenant::client_rat_jti_set`] — the M-1 allow-list that makes
+/// rotation actually invalidate the superseded token.
 fn mint_registration_token(
     tenant: &mut crate::db::Tenant,
     issuer: &str,
     domain: &str,
     client_id: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, String)> {
     let key = tenant.current_key(domain)?;
-    crate::jwt::jwt_authenticate(
+    let jti = uuid::Uuid::now_v7().to_string();
+    let token = crate::jwt::jwt_authenticate(
         issuer,
         client_id,
-        // jti makes every mint unique — the PUT rotation must be
-        // observable even within the same whole-second iat.
         &serde_json::json!({
             "typ": "client_registration",
-            "jti": uuid::Uuid::now_v7().to_string(),
+            "jti": jti,
         }),
         &key,
         REGISTRATION_TOKEN_LIFETIME_MINUTES,
@@ -311,13 +318,22 @@ fn mint_registration_token(
             access_token: None,
             auth_time: None,
         },
-    )
+    )?;
+    Ok((token, jti))
 }
 
+/// Verify a registration access token for `client_id`. `allowed_jti` is
+/// the jti recorded on the client row (M-1): `Some(j)` means ONLY the
+/// credential carrying `j` verifies — a rotated/leaked older RAT is
+/// rejected even though its signature and ten-year `exp` are valid;
+/// `None` (legacy client, or a rotation whose recording failed) keeps the
+/// pre-M-1 signature-only check until the next issuance records a jti.
+/// A token present in the revocation store never verifies, on any path.
 async fn verify_registration_token(
     tenant: &mut crate::db::Tenant,
     issuer: &str,
     client_id: &str,
+    allowed_jti: Option<&str>,
     token: &str,
 ) -> bool {
     let Ok(decoded) = crate::jwt::jwt_decode::<serde_json::Value>(
@@ -329,10 +345,25 @@ async fn verify_registration_token(
     else {
         return false;
     };
-    decoded.claims.iss == issuer
+    let shaped = decoded.claims.iss == issuer
         && decoded.claims.sub == client_id
         && decoded.claims.aud == client_id
-        && decoded.claims.data.get("typ").and_then(|v| v.as_str()) == Some("client_registration")
+        && decoded.claims.data.get("typ").and_then(|v| v.as_str()) == Some("client_registration");
+    if !shaped {
+        return false;
+    }
+    // M-1: the revocation store is consulted AFTER the cheap shape checks
+    // (garbage never reaches the DB read-through) but BEFORE the token is
+    // accepted — a poisoned RAT dies on every path, not just rotation.
+    if crate::jwt::InvalidJwt::global().is_valid(token).await {
+        return false;
+    }
+    match allowed_jti {
+        Some(stored) => {
+            decoded.claims.data.get("jti").and_then(|v| v.as_str()) == Some(stored)
+        }
+        None => true,
+    }
 }
 
 /// RFC 7592 §2.1: management requests authenticate with the registration
@@ -353,7 +384,14 @@ async fn authenticate_management(
         && let Some(token) = header
             .strip_prefix("Bearer ")
             .or_else(|| header.strip_prefix("bearer "))
-        && verify_registration_token(tenant, issuer, &client.id, token.trim()).await
+        && verify_registration_token(
+            tenant,
+            issuer,
+            &client.id,
+            client.registration_token_jti.as_deref(),
+            token.trim(),
+        )
+        .await
     {
         return true;
     }
@@ -482,9 +520,9 @@ pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     // G-125 (RFC 7592 §3): issue the initial management credential. A
     // tenant without a signing key cannot mint it — roll the registration
     // back rather than leaving an unmanageable client behind.
-    let registration_access_token =
+    let (registration_access_token, rat_jti) =
         match mint_registration_token(&mut tenant, &issuer, &domain, &client_id) {
-            Ok(token) => token,
+            Ok(pair) => pair,
             Err(_) => {
                 let _ = tenant.oauth2client_delete(&domain, &client_id).await;
                 registration_error(
@@ -495,6 +533,19 @@ pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 return;
             }
         };
+    // M-1: record the issued jti — from this write on it is the ONLY
+    // credential that verifies for this client. A recording failure (a
+    // transient DB fault) leaves the client in the legacy-equivalent state
+    // (no recorded jti → signature-only verification), so the credential
+    // handed to the client keeps working and the next rotation retries the
+    // recording; rolling the registration back here would brick a fresh
+    // PUBLIC client (no secret fallback) over a transient fault.
+    if let Err(e) = tenant.client_rat_jti_set(&client_id, &rat_jti).await {
+        tracing::warn!(
+            client_id = %client_id,
+            "failed to record the registration access token jti: {e}"
+        );
+    }
     let registration_client_uri = format!("{issuer}/register/{client_id}");
 
     let issued_at = jiff::Timestamp::now().as_second();
@@ -741,11 +792,13 @@ pub async fn register_update(req: &mut Request, depot: &mut Depot, res: &mut Res
         return;
     }
     // RFC 7592 §4: the response carries the current credential — rotate
-    // it on every update so a leaked token's usable window is bounded by
-    // the client's own update cadence.
-    let registration_access_token =
+    // it on every update. M-1: rotation now actually kills the superseded
+    // token — the freshly issued jti REPLACES the recorded one, so a
+    // leaked older RAT fails the allow-list check immediately despite its
+    // still-valid signature and ten-year `exp`.
+    let (registration_access_token, rat_jti) =
         match mint_registration_token(&mut tenant, &issuer, &domain, &client_id) {
-            Ok(token) => token,
+            Ok(pair) => pair,
             Err(e) => {
                 registration_error(
                     res,
@@ -757,6 +810,22 @@ pub async fn register_update(req: &mut Request, depot: &mut Depot, res: &mut Res
                 return;
             }
         };
+    // Record the new jti BEFORE handing the new token out. On failure the
+    // rotation is reported failed and the fresh token is dropped: the
+    // recorded (old) jti still stands, so the client's CURRENT credential
+    // keeps verifying and the next PUT retries. Handing out a token whose
+    // recording failed would emit a credential the allow-list then rejects
+    // (or, on a legacy `None` row, one that verifies untracked).
+    if let Err(e) = tenant.client_rat_jti_set(&client_id, &rat_jti).await {
+        registration_error(
+            res,
+            "invalid_client_metadata",
+            &format!(
+                "metadata updated, but recording the rotated registration access token failed: {e}"
+            ),
+        );
+        return;
+    }
     res.status_code(StatusCode::OK);
     res.render(Json(RegisterResponse {
         client_id: client_id.clone(),
@@ -1121,11 +1190,19 @@ pub struct EndSessionRequest {
     pub state: Option<String>,
 }
 
-/// Decode an `id_token_hint` for identification only. Expiry is not
-/// enforced: a stale-but-genuine hint still names the client and user it
-/// was issued for, and the hint grants no capability on its own — the
-/// redirect target must be registered for the client it names regardless.
-/// Signature and issuer are enforced.
+/// Decode an `id_token_hint` (RP-Initiated Logout 1.0 §2.1) for
+/// identification only.
+///
+/// M-2: the hint must be in ID-token shape. Signature and issuer are
+/// enforced, `exp` is enforced with the bounded verification grace, the
+/// revocation store is consulted, `at_hash` (which every janux ID token
+/// carries — derived from the paired access token per OIDC Core
+/// §3.3.2.10, and carried by NO other token family this server mints)
+/// must be present, and the payload must not carry the marker claims of
+/// a foreign family. Previously ANY tenant-signed JWT with `sub=victim`
+/// — an expired refresh token, a revoked session, an API key, a logout
+/// token — decoded here forever, unauthenticated, and its `sub` drove
+/// the back-channel logout fan-out: an indefinite forced-logout DoS.
 async fn decode_id_token_hint(
     tenant: &mut Tenant,
     issuer: &str,
@@ -1135,13 +1212,53 @@ async fn decode_id_token_hint(
     let kid = header.kid?;
     let key = tenant.key(&kid).await.ok()?;
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
-    validation.validate_exp = false;
+    // M-2: expiry IS enforced — with the standard bounded clock-skew
+    // grace. The old `validate_exp = false` accepted expired hints
+    // forever, which is what made a stale token a permanent identity.
+    validation.validate_exp = true;
+    validation.leeway = (crate::jwt::VERIFICATION_GRACE_MINUTES * 60) as u64;
     validation.validate_aud = false;
     let decoding = jsonwebtoken::DecodingKey::from_rsa_pem(&key.public).ok()?;
     let data =
         jsonwebtoken::decode::<crate::jwt::Claim<serde_json::Value>>(hint, &decoding, &validation)
             .ok()?;
     if data.claims.iss != issuer {
+        return None;
+    }
+    // M-2 shape gate: `at_hash` is the positive marker — every janux ID
+    // token is minted paired with an access token, while access/refresh/
+    // session/API-key/machine/logout tokens never carry one. The
+    // marker-key rejection is the second net: those families stamp
+    // discriminating payload fields (`typ`, `scope`, `jti`, `client_id`,
+    // the JwtData `user`/`domain`/… set, the logout token's `events`),
+    // while janux ID tokens are minted with an EMPTY payload (custom
+    // identity claims a future ID token may carry are not markers and
+    // stay accepted).
+    data.claims.at_hash.as_ref()?;
+    const FOREIGN_MARKER_KEYS: &[&str] = &[
+        "typ",
+        "scope",
+        "jti",
+        "client_id",
+        "user",
+        "username",
+        "domain",
+        "family",
+        "events",
+        "mfa",
+        "roles",
+    ];
+    if let Some(obj) = data.claims.data.as_object()
+        && obj
+            .keys()
+            .any(|k| FOREIGN_MARKER_KEYS.contains(&k.as_str()))
+    {
+        return None;
+    }
+    // M-2: a revoked hint never identifies anyone. Checked AFTER the
+    // cheap signature/shape gates (garbage never reaches the store's
+    // DB read-through) but BEFORE the claims are used for anything.
+    if crate::jwt::InvalidJwt::global().is_valid(hint).await {
         return None;
     }
     Some(data.claims)
@@ -1186,8 +1303,24 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
     if let Some(hint) = params.id_token_hint.clone().filter(|s| !s.is_empty())
         && let Some(claims) = decode_id_token_hint(&mut tenant, &issuer, &hint).await
     {
-        client_id = Some(claims.aud.clone());
-        user_id = Some(claims.sub.clone());
+        // M-2: the hint's `aud` must name a real (active) client of THIS
+        // domain — `oauth2client_get` already enforces the §7 tenant guard,
+        // and the domain equality narrows to the request domain. A hint
+        // whose aud is an unknown string, a foreign tenant's client, or a
+        // sibling domain's client must not identify the `sub` for
+        // back-channel fan-out.
+        match tenant.oauth2client_get(&claims.aud).await {
+            Ok(c) if c.domain_id == domain => {
+                client_id = Some(claims.aud.clone());
+                user_id = Some(claims.sub.clone());
+            }
+            _ => {
+                tracing::debug!(
+                    target: "auth::oidc",
+                    "ignoring an id_token_hint whose aud is not a client of this domain"
+                );
+            }
+        }
     }
 
     // ── Validate post_logout_redirect_uri (must be previously registered) ─
@@ -1240,6 +1373,13 @@ pub async fn end_session(req: &mut Request, depot: &mut Depot, res: &mut Respons
         .await
         && tkn.claims.iss == issuer
         && tkn.claims.aud == domain
+        // M-2: a revoked session must not identify the user for the
+        // fan-out either — an already-revoked-but-unexpired token still
+        // passes `jwt_decode` (signature + exp only), and `revoke_token`'s
+        // Ok(false) ("already revoked") satisfies `.is_ok()`, so without
+        // this gate an attacker holding a dead session token could keep
+        // forcing back-channel logouts for its user indefinitely.
+        && !crate::jwt::InvalidJwt::global().is_valid(&jwt).await
         && let Ok(exp) = jiff::Timestamp::from_second(tkn.claims.exp as i64)
         && crate::utils::revoke_token(&mut tenant, &jwt, Some(exp), "rp-initiated logout")
             .await
@@ -2633,6 +2773,754 @@ mod tests {
             res.status_code.expect("status"),
             StatusCode::UNAUTHORIZED,
             "the RAT dies with the client row"
+        );
+    }
+
+    /// Mint a JWT with a caller-chosen payload and a caller-chosen
+    /// `at_hash` presence — the shape knobs that discriminate janux's
+    /// token families (ID tokens are the ONLY family minted with an
+    /// `at_hash`, derived from the paired access token).
+    fn mint_shaped_token(
+        tenant: &mut crate::db::Tenant,
+        domain: &str,
+        issuer: &str,
+        sub: &str,
+        aud: &str,
+        data: serde_json::Value,
+        with_at_hash: bool,
+        minutes: i32,
+    ) -> String {
+        let key = tenant.current_key(domain).expect("signing key");
+        crate::jwt::jwt_authenticate(
+            issuer,
+            sub,
+            &data,
+            &key,
+            minutes,
+            crate::jwt::JwtOidcParams {
+                client_id: aud.to_string(),
+                nonce: None,
+                amr: None,
+                acr: None,
+                access_token: with_at_hash.then(|| "paired-access-token".to_string()),
+                auth_time: None,
+            },
+        )
+        .expect("shaped token")
+    }
+
+    /// M-1: rotation now actually invalidates the superseded RAT — a
+    /// leaked older credential fails the jti allow-list immediately,
+    /// despite its still-valid signature and ten-year `exp`. (Negative
+    /// control: pre-fix, the old RAT kept verifying here — the PUT
+    /// rotation comment merely CLAIMED the window was bounded.)
+    #[tokio::test]
+    async fn rotated_registration_token_is_invalidated() {
+        use salvo::test::ResponseExt;
+        let (state, _tmp) = http_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant.dcr_set_enabled(true).await.expect("enable DCR");
+        }
+        let service = salvo::Service::new(ext_service(state));
+
+        let mut res = salvo::test::TestClient::post("http://oidcext.local/register")
+            .add_header("Host", HTTP_DOMAIN, true)
+            .json(&serde_json::json!({
+                "redirect_uris": ["https://rp.example.com/cb"],
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::CREATED);
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json");
+        let client_id = body["client_id"].as_str().expect("client_id").to_string();
+        let rat1 = body["registration_access_token"]
+            .as_str()
+            .expect("RAT")
+            .to_string();
+
+        // The initial credential works.
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+
+        // PUT rotates the credential.
+        let mut res =
+            salvo::test::TestClient::put(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .json(&serde_json::json!({
+                    "redirect_uris": ["https://rp.example.com/cb2"],
+                }))
+                .send(&service)
+                .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json");
+        let rat2 = body["registration_access_token"]
+            .as_str()
+            .expect("rotated RAT")
+            .to_string();
+        assert_ne!(rat2, rat1);
+
+        // M-1: the superseded credential is DEAD — 401, not 200.
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::UNAUTHORIZED,
+            "a rotated RAT must not verify — the leak window closes at rotation"
+        );
+
+        // The fresh credential works.
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat2}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+    }
+
+    /// M-1: a RAT poisoned in the revocation store never verifies again —
+    /// the store check runs on every management call, not just rotation.
+    #[tokio::test]
+    async fn registration_token_revoked_in_store_is_rejected() {
+        use salvo::test::ResponseExt;
+        let (state, _tmp) = http_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant.dcr_set_enabled(true).await.expect("enable DCR");
+        }
+        // The clone feeds the service; `state` stays live for the revocation
+        // setup below (ServerState is Arc-cheap to clone).
+        let service = salvo::Service::new(ext_service(state.clone()));
+        let mut res = salvo::test::TestClient::post("http://oidcext.local/register")
+            .add_header("Host", HTTP_DOMAIN, true)
+            .json(&serde_json::json!({
+                "redirect_uris": ["https://rp.example.com/cb"],
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::CREATED);
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json");
+        let client_id = body["client_id"].as_str().expect("client_id").to_string();
+        let rat = body["registration_access_token"]
+            .as_str()
+            .expect("RAT")
+            .to_string();
+
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            crate::jwt::InvalidJwt::global()
+                .invalid(&rat, &mut tenant)
+                .await
+                .expect("revoke the RAT");
+        }
+
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::UNAUTHORIZED,
+            "a revoked RAT must not verify"
+        );
+    }
+
+    /// M-1 upgrade path: a client row WITHOUT a recorded jti (a legacy row
+    /// predating the allow-list) keeps verifying signature-only — no
+    /// upgrade breakage — and the first rotation enrolls it: the new jti
+    /// is recorded, superseding every older credential.
+    #[tokio::test]
+    async fn legacy_client_without_recorded_jti_still_verifies_until_rotation() {
+        use salvo::test::ResponseExt;
+        let (state, _tmp) = http_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant.dcr_set_enabled(true).await.expect("enable DCR");
+        }
+        // The clone feeds the service; `state` stays live for the jti-clearing
+        // step below (ServerState is Arc-cheap to clone).
+        let service = salvo::Service::new(ext_service(state.clone()));
+        let mut res = salvo::test::TestClient::post("http://oidcext.local/register")
+            .add_header("Host", HTTP_DOMAIN, true)
+            .json(&serde_json::json!({
+                "redirect_uris": ["https://rp.example.com/cb"],
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::CREATED);
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json");
+        let client_id = body["client_id"].as_str().expect("client_id").to_string();
+        let rat1 = body["registration_access_token"]
+            .as_str()
+            .expect("RAT")
+            .to_string();
+
+        // Simulate the legacy row: clear the recorded jti.
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            crate::idp::OAuth2Client::update_by_id(&client_id)
+                .registration_token_jti(None)
+                .exec(&mut tenant.database)
+                .await
+                .expect("clear jti");
+        }
+
+        // Signature-only verification still accepts the genuine credential.
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::OK,
+            "a legacy row (no recorded jti) must not break on upgrade"
+        );
+
+        // The first rotation enrolls the row — rat1 is superseded.
+        let mut res =
+            salvo::test::TestClient::put(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .json(&serde_json::json!({
+                    "redirect_uris": ["https://rp.example.com/cb2"],
+                }))
+                .send(&service)
+                .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).expect("json");
+        let rat2 = body["registration_access_token"]
+            .as_str()
+            .expect("rotated RAT")
+            .to_string();
+
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat1}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::UNAUTHORIZED,
+            "after enrollment, the superseded credential is dead"
+        );
+
+        // The freshly issued credential works.
+        let res =
+            salvo::test::TestClient::get(format!("http://oidcext.local/register/{client_id}"))
+                .add_header("Host", HTTP_DOMAIN, true)
+                .add_header("Authorization", format!("Bearer {rat2}"), true)
+                .send(&service)
+                .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+    }
+
+    /// M-2: `decode_id_token_hint` accepts ONLY a live, shape-valid ID
+    /// token. Every non-ID-token family janux mints (OIDC access, refresh,
+    /// internal session, API key, back-channel logout token, RAT) is
+    /// refused — pre-fix ANY tenant-signed JWT with `sub=victim` decoded
+    /// here forever, unauthenticated, and its `sub` drove the back-channel
+    /// fan-out (indefinite forced-logout DoS). Custom ID-token claims a
+    /// future issuer may add are not markers and stay accepted.
+    #[tokio::test]
+    async fn id_token_hint_gate_accepts_only_live_shape_valid_id_tokens() {
+        let (state, _tmp) = http_env().await;
+        let issuer = format!("http://{HTTP_DOMAIN}");
+        let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+
+        // ── The genuine article: empty payload + at_hash + live exp.
+        let id_token = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({}),
+            true,
+            15,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &id_token)
+                .await
+                .is_some(),
+            "a live, shape-valid ID token must be accepted"
+        );
+
+        // ── Expired past the bounded grace.
+        let expired = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({}),
+            true,
+            -20,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &expired)
+                .await
+                .is_none(),
+            "an expired hint must not identify anyone (M-2 enforced exp)"
+        );
+
+        // ── Revoked (signature + exp still valid).
+        let revoked = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({}),
+            true,
+            15,
+        );
+        crate::jwt::InvalidJwt::global()
+            .invalid(&revoked, &mut tenant)
+            .await
+            .expect("revoke");
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &revoked)
+                .await
+                .is_none(),
+            "a revoked hint must not identify anyone"
+        );
+
+        // ── OIDC access-token shape: scope/jti/client_id payload, no at_hash.
+        let access = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({"scope": "openid", "jti": "j1", "client_id": "rp-client"}),
+            false,
+            15,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &access)
+                .await
+                .is_none(),
+            "an access token is not an ID token"
+        );
+
+        // ── Refresh shape: the typ marker + family payload.
+        let refresh = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({
+                "typ": "refresh", "scope": "openid", "client_id": "rp-client",
+                "mfa": [], "family": "f", "family_created_at": 0
+            }),
+            false,
+            60,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &refresh)
+                .await
+                .is_none(),
+            "a refresh token is not an ID token"
+        );
+
+        // ── Internal session shape (the JwtData field set).
+        let session = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            HTTP_DOMAIN,
+            serde_json::json!({
+                "user": "u-1", "username": "u", "domain": HTTP_DOMAIN,
+                "mfa": [], "roles": []
+            }),
+            false,
+            15,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &session)
+                .await
+                .is_none(),
+            "a session JWT is not an ID token"
+        );
+
+        // ── API-key shape: session payload + the typ marker.
+        let apikey = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            HTTP_DOMAIN,
+            serde_json::json!({
+                "user": "u-1", "username": "u", "domain": HTTP_DOMAIN,
+                "mfa": [], "roles": [], "typ": "api_key+jwt"
+            }),
+            false,
+            1440,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &apikey)
+                .await
+                .is_none(),
+            "an API key is not an ID token"
+        );
+
+        // ── Back-channel logout token (jti + events, no at_hash).
+        let key = tenant.current_key(HTTP_DOMAIN).expect("signing key");
+        let logout = crate::jwt::jwt_logout(
+            &issuer,
+            "user-1",
+            "rp-client",
+            &key,
+            120,
+            &serde_json::json!({"jti": "j2", "events": {}}),
+        )
+        .expect("logout token");
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &logout)
+                .await
+                .is_none(),
+            "a logout token is not an ID token"
+        );
+
+        // ── Registration access token shape.
+        let (rat, _jti) =
+            mint_registration_token(&mut tenant, &issuer, HTTP_DOMAIN, "rp-client")
+                .expect("RAT");
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &rat)
+                .await
+                .is_none(),
+            "a RAT is not an ID token"
+        );
+
+        // ── The second net: at_hash PRESENT but a foreign marker key in
+        // the payload is still refused (defense in depth for future
+        // families that might stamp a marker without an at_hash change).
+        let marker = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({"typ": "something-new"}),
+            true,
+            15,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &marker)
+                .await
+                .is_none(),
+            "marker keys in the payload disqualify a hint"
+        );
+
+        // ── Future-proofing: custom ID-token claims (not markers) pass.
+        let custom = mint_shaped_token(
+            &mut tenant,
+            HTTP_DOMAIN,
+            &issuer,
+            "user-1",
+            "rp-client",
+            serde_json::json!({"email": "user-1@example.com"}),
+            true,
+            15,
+        );
+        assert!(
+            decode_id_token_hint(&mut tenant, &issuer, &custom)
+                .await
+                .is_some(),
+            "custom ID-token claims are not family markers"
+        );
+    }
+
+    /// Count the durable back-channel logout tasks queued for a subject.
+    async fn backchannel_tasks_for_sub(state: &crate::server::ServerState, sub: &str) -> usize {
+        let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+        BackchannelTask::all()
+            .exec(&mut tenant.database)
+            .await
+            .expect("tasks")
+            .iter()
+            .filter(|t| t.sub == sub)
+            .count()
+    }
+
+    /// M-2 end-to-end: only a live, shape-valid hint whose `aud` names an
+    /// active client of the REQUEST domain drives the back-channel fan-out.
+    /// An expired hint, a hint naming a sibling-domain client, and a hint
+    /// naming an unknown client each identify no one.
+    #[tokio::test]
+    async fn end_session_hint_fanout_is_gated_by_hint_and_domain() {
+        let (state, _tmp) = http_env().await;
+        let issuer = format!("http://{HTTP_DOMAIN}");
+        {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant
+                .oauth2client_create(
+                    HTTP_DOMAIN,
+                    "rp-client",
+                    "secret",
+                    &["https://rp.example.com/cb"],
+                    "authorization_code",
+                    "code",
+                    "client_secret_basic",
+                    "openid",
+                    true,
+                    uuid::Uuid::now_v7(),
+                )
+                .await
+                .expect("client");
+            tenant
+                .client_meta_save(
+                    "rp-client",
+                    &ClientMeta {
+                        backchannel_logout_uri: Some("https://rp.example.com/backchannel".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("meta");
+        }
+        // `tenant_by_id` hands back a dashmap `RefMut` — the guard must be
+        // DROPPED before `Storage::add_domain`: add_domain takes the tenants
+        // map's exclusive lock (same ordering as `http_env`, which registers
+        // domains before any guard exists). Holding the guard across the call
+        // self-deadlocks the shard.
+        //
+        // A sibling domain of the SAME tenant: its clients pass the §7
+        // tenant guard but must not serve as an end_session identity.
+        state
+            .storage
+            .add_domain("sibling.oidcext.local", "ext-tenant")
+            .await
+            .expect("sibling domain");
+        let (valid_sub, expired_sub, foreign_sub) = {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant
+                .oauth2client_create(
+                    "sibling.oidcext.local",
+                    "sibling-client",
+                    "secret",
+                    &["https://sib.example.com/cb"],
+                    "authorization_code",
+                    "code",
+                    "client_secret_basic",
+                    "openid",
+                    true,
+                    uuid::Uuid::now_v7(),
+                )
+                .await
+                .expect("sibling client");
+            let exp = jiff::Timestamp::now()
+                .checked_add(jiff::Span::new().hours(1))
+                .expect("exp");
+            let u1 = tenant
+                .signup_user_email_nameless("hint-valid@example.com")
+                .await
+                .expect("u1");
+            let u2 = tenant
+                .signup_user_email_nameless("hint-expired@example.com")
+                .await
+                .expect("u2");
+            let u3 = tenant
+                .signup_user_email_nameless("hint-foreign@example.com")
+                .await
+                .expect("u3");
+            for (u, jti) in [
+                (&u1, "jti-hint-valid"),
+                (&u2, "jti-hint-expired"),
+                (&u3, "jti-hint-foreign"),
+            ] {
+                tenant
+                    .auth_grant_create(jti, "rp-client", &u.id.to_string(), "openid", "h", exp)
+                    .await
+                    .expect("grant");
+            }
+            (u1.id.to_string(), u2.id.to_string(), u3.id.to_string())
+        };
+        let (valid, expired, foreign) = {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            let valid = mint_shaped_token(
+                &mut tenant,
+                HTTP_DOMAIN,
+                &issuer,
+                &valid_sub,
+                "rp-client",
+                serde_json::json!({}),
+                true,
+                15,
+            );
+            let expired = mint_shaped_token(
+                &mut tenant,
+                HTTP_DOMAIN,
+                &issuer,
+                &expired_sub,
+                "rp-client",
+                serde_json::json!({}),
+                true,
+                -20,
+            );
+            let foreign = mint_shaped_token(
+                &mut tenant,
+                HTTP_DOMAIN,
+                &issuer,
+                &foreign_sub,
+                "sibling-client",
+                serde_json::json!({}),
+                true,
+                15,
+            );
+            (valid, expired, foreign)
+        };
+        // The observer clone shares the one Storage/DB; the service gets
+        // the original (ServerState is Arc-cheap to clone).
+        let observer = state.clone();
+        let service = salvo::Service::new(ext_service(state));
+
+        // ── The live in-domain hint fans out: a durable task is queued.
+        let res = salvo::test::TestClient::get(format!(
+            "http://oidcext.local/end_session?id_token_hint={}",
+            urlencoding::encode(&valid)
+        ))
+        .add_header("Host", HTTP_DOMAIN, true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        assert_eq!(
+            backchannel_tasks_for_sub(&observer, &valid_sub).await,
+            1,
+            "a live in-domain hint must drive the fan-out"
+        );
+
+        // ── An EXPIRED hint identifies no one.
+        let res = salvo::test::TestClient::get(format!(
+            "http://oidcext.local/end_session?id_token_hint={}",
+            urlencoding::encode(&expired)
+        ))
+        .add_header("Host", HTTP_DOMAIN, true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        assert_eq!(
+            backchannel_tasks_for_sub(&observer, &expired_sub).await,
+            0,
+            "an expired hint must not drive the fan-out"
+        );
+
+        // ── A hint naming a SIBLING-DOMAIN client identifies no one.
+        let res = salvo::test::TestClient::get(format!(
+            "http://oidcext.local/end_session?id_token_hint={}",
+            urlencoding::encode(&foreign)
+        ))
+        .add_header("Host", HTTP_DOMAIN, true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        assert_eq!(
+            backchannel_tasks_for_sub(&observer, &foreign_sub).await,
+            0,
+            "a sibling-domain client's ID token must not identify a user on this domain"
+        );
+    }
+
+    /// M-2: a REVOKED session must not identify the user for the fan-out
+    /// either — `jwt_decode` is signature+exp only, and `revoke_token`'s
+    /// Ok(false) ("already revoked") satisfies `.is_ok()`, so pre-fix a
+    /// dead-but-unexpired session token kept forcing back-channel logouts.
+    #[tokio::test]
+    async fn end_session_revoked_session_does_not_fanout() {
+        let (state, _tmp) = http_env().await;
+        let issuer = format!("http://{HTTP_DOMAIN}");
+        let (sub, session_jwt) = {
+            let mut tenant = state.storage.tenant_by_id("ext-tenant").expect("tenant");
+            tenant
+                .oauth2client_create(
+                    HTTP_DOMAIN,
+                    "rp-client",
+                    "secret",
+                    &["https://rp.example.com/cb"],
+                    "authorization_code",
+                    "code",
+                    "client_secret_basic",
+                    "openid",
+                    true,
+                    uuid::Uuid::now_v7(),
+                )
+                .await
+                .expect("client");
+            tenant
+                .client_meta_save(
+                    "rp-client",
+                    &ClientMeta {
+                        backchannel_logout_uri: Some("https://rp.example.com/backchannel".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("meta");
+            let dave = tenant
+                .signup_user_email_nameless("revoked-session@example.com")
+                .await
+                .expect("user");
+            let exp = jiff::Timestamp::now()
+                .checked_add(jiff::Span::new().hours(1))
+                .expect("exp");
+            tenant
+                .auth_grant_create("jti-revoked", "rp-client", &dave.id.to_string(), "openid", "h", exp)
+                .await
+                .expect("grant");
+            let jwt = tenant
+                .authenticate_jwt_by_id(
+                    &std::collections::HashSet::new(),
+                    &issuer,
+                    HTTP_DOMAIN,
+                    dave.id,
+                    15,
+                )
+                .await
+                .expect("session JWT");
+            // Revoke it — the token still verifies (signature + exp), it is
+            // only the store that knows it is dead.
+            crate::utils::revoke_token(&mut tenant, &jwt, None, "test setup")
+                .await
+                .expect("revoke");
+            (dave.id.to_string(), jwt)
+        };
+        let observer = state.clone();
+        let service = salvo::Service::new(ext_service(state));
+
+        let res = salvo::test::TestClient::get("http://oidcext.local/end_session")
+            .add_header("Host", HTTP_DOMAIN, true)
+            .add_header("Authorization", format!("Bearer {session_jwt}"), true)
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        assert_eq!(
+            backchannel_tasks_for_sub(&observer, &sub).await,
+            0,
+            "a revoked session must not drive the fan-out"
         );
     }
 
