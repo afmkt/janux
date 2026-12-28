@@ -460,7 +460,9 @@ pub fn validate_template(base: &str, pages: Option<&DomainPages>) -> Result<()> 
         return Ok(());
     };
     let mut tera = Tera::new();
-    tera.add_raw_template("email", &html)?;
+    // P2-15: the `.html` name turns Tera's autoescape ON (it keys off the
+    // template name) — the old bare "email" name rendered raw.
+    tera.add_raw_template("email.html", &html)?;
     Ok(())
 }
 
@@ -542,7 +544,12 @@ fn render_email(
     brand: &BrandContext,
 ) -> anyhow::Result<String> {
     let mut tera = Tera::new();
-    tera.add_raw_template("email", template)?;
+    // P2-15: `.html` name → Tera autoescape ON (the bare "email" name
+    // rendered interpolations RAW — a hostile/typo'd recipient address or
+    // brand token could inject markup into the rendered email). Every
+    // interpolation in the shipped template sits in an HTML text/attribute
+    // context, where escaping is the correct encoding.
+    tera.add_raw_template("email.html", template)?;
 
     let mut context = tera::Context::new();
     context.insert("link", link);
@@ -581,7 +588,7 @@ fn render_email(
     }
     context.insert("brand", &JsonValue::Object(brand_obj));
 
-    let html = tera.render("email", &context)?;
+    let html = tera.render("email.html", &context)?;
     // #7: a magic-link email WITHOUT the link is useless — the template
     // dropped the link variable (or renders it inside a branch the ceremony
     // context didn't take). Send anyway (refusing would change behavior on
@@ -3556,6 +3563,35 @@ base_url = "{base_url}"
         assert!(html.contains("Janux"), "name rendered");
         assert!(!html.contains("{{"), "no unresolved placeholders left");
         assert!(!html.contains("#4f46e5"), "hardcoded indigo is gone");
+    }
+
+    /// Low (P2-15): the template registers as `email.html` — Tera's
+    /// autoescape keys off the name and is now ON — so a hostile or typo'd
+    /// recipient address cannot inject markup into the rendered email.
+    #[test]
+    fn rendered_email_escapes_the_recipient_address() {
+        let cfg = MailCommon {
+            from: "noreply@example.com".into(),
+            template: "email-template.html".into(),
+            verify_url: "http://localhost/email/verify".into(),
+        };
+        let html = render_email(
+            &cfg,
+            "a<b>&\"quoted@example.com",
+            "Janux login",
+            "http://localhost/l?token=t",
+            &read_template_lang("email-template.html", "en", None).expect("embedded template"),
+            &BrandContext::seeded(),
+        )
+        .expect("render");
+        assert!(
+            !html.contains("<b>"),
+            "the address must not inject markup into the email"
+        );
+        assert!(
+            html.contains("a&lt;b&gt;&amp;"),
+            "the address is HTML-escaped"
+        );
     }
 
     /// #6: language variants resolve through the chain BEFORE the base

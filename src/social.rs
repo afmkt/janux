@@ -279,8 +279,10 @@ pub struct OAuth2Config {
 }
 
 /// Fail-closed validation for an OAuth2-only provider's config: every endpoint
-/// it will call must be a non-empty, parseable http(s) URL. An operator-typed
-/// typo here would otherwise surface as an opaque runtime error mid-login.
+/// it will call must be a non-empty, parseable http(s) URL, and the network
+/// endpoints must be HTTPS (loopback http excepted — see
+/// [`require_https_or_loopback`]). An operator-typed typo here would
+/// otherwise surface as an opaque runtime error mid-login.
 fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
     for (name, url) in [
         ("auth_uri", &cfg.auth_uri),
@@ -292,13 +294,15 @@ fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
             return Err(anyhow!("oauth2 provider config is missing '{name}'"));
         }
         if name != "subject" {
-            url::Url::parse(url.trim())
+            let parsed = url::Url::parse(url.trim())
                 .map_err(|e| anyhow!("oauth2 provider '{name}' is not a valid URL: {e}"))?;
+            require_https_or_loopback(name, &parsed)?;
         }
     }
     if let Some(email_uri) = cfg.email_uri.as_deref() {
-        url::Url::parse(email_uri.trim())
+        let parsed = url::Url::parse(email_uri.trim())
             .map_err(|e| anyhow!("oauth2 provider 'email_uri' is not a valid URL: {e}"))?;
+        require_https_or_loopback("email_uri", &parsed)?;
     }
     // M-4: a bare `email` field without a declared `email_verified` field
     // attaches NOTHING at runtime (an unverified address is not an
@@ -314,6 +318,35 @@ fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Low (P2-15): these endpoints carry the client secret (`token_uri`) and
+/// bearer credentials (`user_uri` / `email_uri`) — cleartext http leaks both
+/// to the network, and the old parseability-only check let `http://` and
+/// even non-http schemes through until request time. HTTPS is required;
+/// LOOPBACK http stays allowed for local dev and the mock harnesses (the
+/// same posture as `validate_client_uri`'s RFC 8252 native-app exception).
+fn require_https_or_loopback(name: &str, url: &url::Url) -> Result<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = matches!(
+                url.host_str(),
+                Some("localhost") | Some("127.0.0.1") | Some("::1")
+            );
+            if loopback {
+                Ok(())
+            } else {
+                Err(anyhow!(
+                    "oauth2 provider '{name}' must use https — cleartext http would leak \
+                     the client secret / bearer tokens (loopback http is the only exception)"
+                ))
+            }
+        }
+        other => Err(anyhow!(
+            "oauth2 provider '{name}' must be an http(s) URL (got '{other}')"
+        )),
+    }
 }
 
 /// The per-provider client the registry holds, built by
@@ -5209,6 +5242,50 @@ mod tests {
             email_verified: None,
         };
         assert!(validate_oauth2_config(&good).is_ok());
+    }
+
+    /// Low (P2-15): the network endpoints carry the client secret and
+    /// bearer tokens — cleartext http to a real host, and non-http schemes,
+    /// are refused at config time. Loopback http stays allowed (local dev +
+    /// the mock harnesses).
+    #[test]
+    fn oauth2_config_rejects_cleartext_and_non_http_schemes() {
+        // Helper: a valid config with `user_uri` swapped out.
+        let cfg_with_user_uri = |uri: &str| OAuth2Config {
+            auth_uri: "https://a".to_string(),
+            token_uri: "https://t".to_string(),
+            user_uri: uri.to_string(),
+            subject: "id".to_string(),
+            email: None,
+            email_uri: None,
+            email_verified: None,
+        };
+        assert!(
+            validate_oauth2_config(&cfg_with_user_uri("http://api.example.com/user")).is_err(),
+            "cleartext http to a real host must be refused (bearer-token leak)"
+        );
+        assert!(
+            validate_oauth2_config(&cfg_with_user_uri("http://127.0.0.1:8443/user")).is_ok(),
+            "loopback http is the dev/mock exception"
+        );
+        assert!(
+            validate_oauth2_config(&cfg_with_user_uri("http://localhost/user")).is_ok(),
+            "loopback localhost is the exception"
+        );
+        assert!(
+            validate_oauth2_config(&cfg_with_user_uri("ftp://files.example.com/user")).is_err(),
+            "a non-http scheme is refused at config time, not request time"
+        );
+
+        // email_uri follows the same rule.
+        let mut cfg = cfg_with_user_uri("https://u");
+        cfg.email_uri = Some("http://emails.example.com/list".to_string());
+        assert!(
+            validate_oauth2_config(&cfg).is_err(),
+            "email_uri follows the same rule"
+        );
+        cfg.email_uri = Some("http://127.0.0.1:8443/list".to_string());
+        assert!(validate_oauth2_config(&cfg).is_ok());
     }
 
     /// A provider with `oauth2_config` builds its client with NO discovery

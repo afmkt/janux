@@ -156,7 +156,17 @@ function App() {
           setPhase('done')
         })
         .catch((e: Error) => setError(e.message))
-        .finally(() => setBusy(false))
+        .finally(() => {
+          // P2-15: the one-shot token is spent (or failed) — strip it from
+          // the URL so refresh/back never retries a dead link (the
+          // social-code path already does this). Other params (e.g. the
+          // OIDC resume context) stay.
+          const rest = new URLSearchParams(window.location.search)
+          rest.delete('token')
+          const qs = rest.toString()
+          window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname)
+          setBusy(false)
+        })
       return
     }
     if (landingTokenComplete) {
@@ -173,7 +183,17 @@ function App() {
           })
             .then((data) => finish(sessionJwt(data)))
             .catch((e: Error) => setError(e.message))
-            .finally(() => setBusy(false)),
+            // P2-15: the one-shot token is spent (or failed) — strip it
+            // from the URL so refresh/back never retries a dead link (the
+            // social-code path already does this). Other params (e.g. the
+            // OIDC resume context) stay.
+            .finally(() => {
+              const rest = new URLSearchParams(window.location.search)
+              rest.delete('token')
+              const qs = rest.toString()
+              window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname)
+              setBusy(false)
+            }),
         )
       return
     }
