@@ -1861,7 +1861,7 @@ lifetime_seconds = 86400
             assert!(page.items[0].revoked_at.is_none());
             assert!(page.items[0].expires_at > jiff::Timestamp::now());
             let stored = page.items[0].token.clone();
-            crate::crypto::decrypt_secret_or_legacy(&stored)
+            crate::crypto::decrypt_secret_strict(&stored).expect("seeded api key token decrypts")
         };
         {
             let mut tenant = storage.tenant_by_id("ak-seed").expect("tenant");
@@ -1950,7 +1950,8 @@ label = "ci"
             assert_eq!(page.items.len(), 1);
             let row = &page.items[0];
             let stored = row.token.clone();
-            let token = crate::crypto::decrypt_secret_or_legacy(&stored);
+            let token =
+                crate::crypto::decrypt_secret_strict(&stored).expect("seeded api key token decrypts");
             // The operator retires the seeded key through the registry path.
             assert!(
                 tenant
@@ -2033,7 +2034,8 @@ lifetime_seconds = 86400
             assert_eq!(page.items.len(), 1);
             (
                 page.items[0].id,
-                crate::crypto::decrypt_secret_or_legacy(&page.items[0].token),
+                crate::crypto::decrypt_secret_strict(&page.items[0].token)
+                    .expect("seeded api key token decrypts"),
             )
         };
         // Age the row into the past — the state machine keys off the
@@ -2068,7 +2070,8 @@ lifetime_seconds = 86400
             page.items[0].expires_at > jiff::Timestamp::now(),
             "the row is live again after rotation"
         );
-        let fresh = crate::crypto::decrypt_secret_or_legacy(&page.items[0].token);
+        let fresh =
+            crate::crypto::decrypt_secret_strict(&page.items[0].token).expect("token decrypts");
         assert_ne!(fresh, first_token, "rotation mints a fresh token");
         crate::utils::validate_token::<crate::db::JwtData>(
             &mut tenant,

@@ -73,9 +73,11 @@ pub struct Totp {
 impl Totp {
     fn totp(&self) -> Result<TOTP> {
         // The secret is bearer-equivalent (it generates valid codes), so
-        // the row stores ciphertext; rows written before encryption at
-        // rest hold plaintext and load through the legacy fallback.
-        let secret = crate::crypto::decrypt_secret_or_legacy(&self.secret);
+        // the row stores ciphertext. M-8: marked/v0 rows that fail to
+        // decrypt are hard errors; rows written before encryption at rest
+        // hold plaintext and load through the legacy fallback — loudly
+        // (metric + WARN) until `janux rekey` upgrades them.
+        let secret = crate::crypto::decrypt_secret_strict(&self.secret)?;
         TOTP::new(
             Algorithm::SHA1,
             6,
@@ -247,11 +249,13 @@ impl Tenant {
     /// working through the legacy fallback in `Totp::totp`.
     /// Re-encrypt every TOTP secret under an explicit cipher (the
     /// `janux rekey` tool, G-150). Legacy plaintext rows are upgraded to
-    /// ciphertext under the new key. Returns `(rekeyed, legacy_upgraded)`.
+    /// ciphertext under the new key; rows that cannot be decrypted under
+    /// the old key are SKIPPED and counted (M-8 — re-encrypting them would
+    /// double-encrypt). Returns `(rekeyed, legacy_upgraded, skipped)`.
     pub async fn rekey_totp_secrets(
         &mut self,
         new_cipher: &crate::crypto::SecretCipher,
-    ) -> anyhow::Result<(usize, usize)> {
+    ) -> anyhow::Result<(usize, usize, usize)> {
         // Shared-DB scoping: Totp carries no tenant_id column, so THIS
         // tenant's rows are the ones on the tenant's OWN domains (every Totp
         // is created on a domain the tenant owns). Without this filter the
@@ -271,10 +275,25 @@ impl Tenant {
         }
         let mut count = 0;
         let mut legacy = 0;
+        let mut skipped = 0;
         for t in rows {
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&t.secret) {
-                Ok(p) => (p, false),
-                Err(_) => (t.secret.clone(), true),
+            // M-8: classify first — an undecryptable marked/v0 row is
+            // skipped loudly; re-encrypting the ciphertext itself as if it
+            // were plaintext would double-encrypt the row.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&t.secret) {
+                Ok(v) => v,
+                Err(e) => {
+                    skipped += 1;
+                    tracing::warn!(
+                        target: "auth::totp",
+                        error = %e,
+                        user_id = %t.user_id,
+                        name = %t.name,
+                        domain = %t.domain_id,
+                        "TOTP secret not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(new_cipher, &plain)?;
             toasty::update!(Totp::filter(
@@ -291,14 +310,30 @@ impl Tenant {
                 legacy += 1;
             }
         }
-        Ok((count, legacy))
+        Ok((count, legacy, skipped))
     }
 
     async fn ensure_secret_encrypted(&mut self, totp: &mut Totp) {
-        if crate::crypto::decrypt_secret(&totp.secret).is_ok() {
+        // M-8: classify first — only a genuine legacy-plaintext row is
+        // upgraded. A marked/v0 row that fails to decrypt is a wrong-key or
+        // tampered row: re-encrypting the ciphertext string itself would
+        // double-encrypt it, so leave it for `janux rekey` (or re-enrollment)
+        // and let the loud read-path error surface it.
+        let (plain, was_legacy) = match crate::crypto::decrypt_stored(&totp.secret) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    target: "auth::totp",
+                    error = %e,
+                    "TOTP secret not decryptable; skipping at-rest upgrade"
+                );
+                return;
+            }
+        };
+        if !was_legacy {
             return; // already ciphertext
         }
-        let Ok(encrypted) = crate::crypto::encrypt_secret(&totp.secret) else {
+        let Ok(encrypted) = crate::crypto::encrypt_secret(&plain) else {
             return;
         };
         let updated = toasty::update!(Totp::filter(

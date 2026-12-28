@@ -1954,6 +1954,12 @@ pub struct RekeyReport {
     /// Rows that were still LEGACY PLAINTEXT and got upgraded to
     /// ciphertext under the new key on the way through.
     pub legacy_upgraded: usize,
+    /// M-8: rows that could NOT be decrypted under the old key — skipped,
+    /// never re-encrypted as if they were plaintext (that would
+    /// double-encrypt the ciphertext). The usual cause is a wrong old key
+    /// in the config; a row still undecryptable under the CORRECT old key
+    /// is tampered/corrupt and must be re-enrolled by hand.
+    pub skipped_undecryptable: usize,
 }
 
 /// Re-encrypt every at-rest secret in the data dir under a NEW AES-256
@@ -1993,9 +1999,22 @@ pub async fn rekey_data_dir(
         let tenant_name = tenant.name.clone();
         for key in tenant.all_keys().await? {
             let stored = String::from_utf8_lossy(&key.private).to_string();
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&stored) {
-                Ok(p) => (p, false),
-                Err(_) => (stored, true),
+            // M-8: classify first — an undecryptable marked/v0 row is
+            // skipped loudly; re-encrypting the ciphertext as if it were
+            // plaintext would double-encrypt the row.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&stored) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        key = %key.id,
+                        tenant = %tenant_name,
+                        "signing key not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
             toasty::update!(Key::filter(
@@ -2014,9 +2033,21 @@ pub async fn rekey_data_dir(
 
         // Social provider secrets.
         for p in tenant.all_providers().await {
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&p.client_secret) {
-                Ok(s) => (s, false),
-                Err(_) => (p.client_secret.clone(), true),
+            // M-8: skip-and-report undecryptable rows (see the signing-key
+            // pass above) — never double-encrypt.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&p.client_secret) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        provider = %p.id,
+                        tenant = %tenant_name,
+                        "provider secret not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
             crate::social::SocialProvider::update_by_id(p.id)
@@ -2030,9 +2061,10 @@ pub async fn rekey_data_dir(
         }
 
         // TOTP secrets (composite key — the loop lives in totp.rs).
-        let (n, legacy) = tenant.rekey_totp_secrets(&new_cipher).await?;
+        let (n, legacy, skipped) = tenant.rekey_totp_secrets(&new_cipher).await?;
         report.totp_secrets += n;
         report.legacy_upgraded += legacy;
+        report.skipped_undecryptable += skipped;
 
         // API-key tokens (H-6). The revocation path blacklists
         // `SHA256(decrypted token)` — a row left under the OLD key would
@@ -2047,9 +2079,21 @@ pub async fn rekey_data_dir(
                 .exec(&mut tenant.database)
                 .await?;
         for k in api_keys {
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&k.token) {
-                Ok(p) => (p, false),
-                Err(_) => (k.token.clone(), true),
+            // M-8: skip-and-report undecryptable rows (see the signing-key
+            // pass above) — never double-encrypt.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&k.token) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        api_key = %k.id,
+                        tenant = %tenant_name,
+                        "api key token not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
             toasty::update!(crate::apikey::ApiKey::filter(
@@ -2077,9 +2121,21 @@ pub async fn rekey_data_dir(
             .exec(&mut tenant.database)
             .await?;
         for row in email_rows {
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&row.settings) {
-                Ok(p) => (p, false),
-                Err(_) => (row.settings.clone(), true),
+            // M-8: skip-and-report undecryptable rows (see the signing-key
+            // pass above) — never double-encrypt.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&row.settings) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        driver_row = %row.id,
+                        tenant = %tenant_name,
+                        "email driver settings not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
             toasty::update!(crate::driver::EmailDriver::filter(
@@ -2101,9 +2157,21 @@ pub async fn rekey_data_dir(
             .exec(&mut tenant.database)
             .await?;
         for row in sms_rows {
-            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&row.settings) {
-                Ok(p) => (p, false),
-                Err(_) => (row.settings.clone(), true),
+            // M-8: skip-and-report undecryptable rows (see the signing-key
+            // pass above) — never double-encrypt.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&row.settings) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        driver_row = %row.id,
+                        tenant = %tenant_name,
+                        "SMS driver settings not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
             };
             let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
             toasty::update!(crate::driver::SMSDriver::filter(
@@ -4596,6 +4664,84 @@ mod tests {
             crate::crypto::decrypt_secret_with(&cipher, &sms.settings)
                 .expect("new key decrypts sms settings"),
             r#"{"access_key_secret":"sms-token"}"#
+        );
+    }
+
+    /// M-8: rekey must never DOUBLE-ENCRYPT a row it cannot decrypt. A row
+    /// encrypted under a third key (or tampered with) is undecryptable under
+    /// the configured old key — it is skipped and reported
+    /// (`skipped_undecryptable`), not re-encrypted as if it were legacy
+    /// plaintext (which would wrap the ciphertext in a new envelope and make
+    /// the row look rekeyed while staying unusable).
+    #[tokio::test]
+    async fn rekey_skips_undecryptable_rows_without_double_encrypting() {
+        use crate::apikey::ApiKey;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let new_hex = "c9".repeat(32);
+        {
+            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("sk").await.expect("tenant");
+            storage
+                .add_domain("sk.local", "sk")
+                .await
+                .expect("domain");
+            let mut tenant = storage.tenant_by_id("sk").expect("tenant");
+            tenant.key_create("sk.local", "key1").await.expect("key");
+            let user = tenant.user_create("sk-user").await.expect("user");
+            // A row under a THIRD key: undecryptable under the configured
+            // old key. Inserted raw — the mint path encrypts with the
+            // process key.
+            let foreign = crate::crypto::parse_key_hex(&"1".repeat(64)).expect("foreign");
+            let foreign_ct =
+                crate::crypto::encrypt_secret_with(&foreign, "foreign.jwt.token").expect("encrypt");
+            let expires = jiff::Timestamp::now() + jiff::Span::new().hours(24);
+            toasty::create!(ApiKey {
+                id: uuid::Uuid::new_v4(),
+                tenant_id: "sk".to_string(),
+                user_id: user.id,
+                domain_id: "sk.local".to_string(),
+                token: foreign_ct,
+                roles: "[]".to_string(),
+                label: "foreign".to_string(),
+                expires_at: expires,
+                revoked_at: None,
+            })
+            .exec(&mut tenant.database)
+            .await
+            .expect("foreign row");
+        }
+
+        let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
+            .await
+            .expect("rekey completes despite the bad row");
+        assert_eq!(report.signing_keys, 1, "the good row is still rekeyed");
+        assert_eq!(report.api_keys, 0, "the undecryptable row is skipped");
+        assert_eq!(
+            report.skipped_undecryptable, 1,
+            "the skip is reported loudly"
+        );
+
+        // The skipped row is UNCHANGED — not double-encrypted: the new key
+        // does not decrypt it (it was never re-encrypted), and the old
+        // process key still does not (it never could).
+        let cipher = crate::crypto::parse_key_hex(&new_hex).expect("cipher");
+        let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
+        let mut tenant = storage.tenant_by_id("sk").expect("tenant");
+        let keys: Vec<crate::apikey::ApiKey> = crate::apikey::ApiKey::filter(
+            crate::apikey::ApiKey::fields().tenant_id().eq("sk"),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .expect("keys");
+        assert_eq!(keys.len(), 1);
+        assert!(
+            crate::crypto::decrypt_secret_with(&cipher, &keys[0].token).is_err(),
+            "the skipped row was never re-encrypted under the new key"
+        );
+        assert!(
+            crate::crypto::decrypt_secret(&keys[0].token).is_err(),
+            "the skipped row was never decryptable under the old key"
         );
     }
 

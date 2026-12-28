@@ -132,7 +132,10 @@ pub struct SMSDriver {
 /// tenant exists). Any failure is a loud `Err`: the ceremony surfaces it
 /// (D2 — failure moves from boot to tenant, never silent).
 pub fn mail_config_from_row(row: &EmailDriver) -> Result<TenantMailConfig, String> {
-    let decrypted = crate::crypto::decrypt_secret_or_legacy(&row.settings);
+    // M-8: an undecryptable marked/v0 row is a hard error here, not silent
+    // ciphertext-as-JSON garbage.
+    let decrypted = crate::crypto::decrypt_secret_strict(&row.settings)
+        .map_err(|e| format!("driver '{}' settings: {e}", row.driver))?;
     let mut value: serde_json::Value = serde_json::from_str(&decrypted)
         .map_err(|e| format!("driver '{}' settings are not valid JSON: {e}", row.driver))?;
     let Some(obj) = value.as_object_mut() else {
@@ -185,7 +188,9 @@ pub fn mail_config_from_row(row: &EmailDriver) -> Result<TenantMailConfig, Strin
 /// Reconstruct the SMS provider DTO from a stored row. Loud `Err` on any
 /// failure — same D2 rule as [`mail_config_from_row`].
 pub fn otp_config_from_row(row: &SMSDriver) -> Result<OTPDTO, String> {
-    let decrypted = crate::crypto::decrypt_secret_or_legacy(&row.settings);
+    // M-8: loud on undecryptable marked/v0 rows (same D2 rule).
+    let decrypted = crate::crypto::decrypt_secret_strict(&row.settings)
+        .map_err(|e| format!("SMS driver row: {e}"))?;
     serde_json::from_str(&decrypted)
         .map_err(|e| format!("SMS driver row is invalid: {e}"))
 }
@@ -458,14 +463,18 @@ pub struct SmsDriverData {
     pub settings: String,
 }
 
-fn email_driver_data(row: &EmailDriver) -> EmailDriverData {
-    EmailDriverData {
+fn email_driver_data(row: &EmailDriver) -> Result<EmailDriverData, String> {
+    // M-8: loud on undecryptable marked/v0 rows — never render the
+    // ciphertext itself as if it were the stored config.
+    let settings = crate::crypto::decrypt_secret_strict(&row.settings)
+        .map_err(|e| format!("driver '{}' settings: {e}", row.driver))?;
+    Ok(EmailDriverData {
         driver: row.driver.clone(),
         from: row.sender.clone(),
         template: row.template.clone(),
         verify_url: row.verify_url.clone(),
-        settings: crate::crypto::decrypt_secret_or_legacy(&row.settings),
-    }
+        settings,
+    })
 }
 
 #[endpoint(
@@ -524,10 +533,19 @@ pub async fn admin_email_driver_set(req: &mut Request, depot: &mut Depot, res: &
         }
     };
     match tenant.set_email_driver(&parts).await {
-        Ok(row) => {
-            res.status_code(StatusCode::OK);
-            res.render(Json(ApiResponse::ok(email_driver_data(&row))));
-        }
+        Ok(row) => match email_driver_data(&row) {
+            Ok(data) => {
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(data)));
+            }
+            Err(e) => {
+                // Can't happen for a row written under the current key —
+                // M-8 makes it loud rather than guessing if it ever does.
+                tracing::warn!(target: "auth::driver", error = %e, "freshly stored mail driver row unreadable");
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("failed to read mail driver config")));
+            }
+        },
         Err(e) => {
             tracing::warn!(target: "auth::driver", error = %e, "failed to store mail driver");
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -564,10 +582,21 @@ pub async fn admin_email_driver_get(req: &mut Request, depot: &mut Depot, res: &
         }
     };
     match tenant.email_driver_row().await {
-        Ok(Some(row)) => {
-            res.status_code(StatusCode::OK);
-            res.render(Json(ApiResponse::ok(email_driver_data(&row))));
-        }
+        Ok(Some(row)) => match email_driver_data(&row) {
+            Ok(data) => {
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(data)));
+            }
+            Err(e) => {
+                // M-8: a stored row that no longer decrypts (key rotated
+                // without rekey, tampered row) is a loud 500 — the config
+                // is NOT renderable, and the ciphertext must never be
+                // handed out as if it were the secrets.
+                tracing::warn!(target: "auth::driver", error = %e, "stored mail driver row unreadable");
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("failed to read mail driver config")));
+            }
+        },
         Ok(None) => {
             res.status_code(StatusCode::NOT_FOUND);
             res.render(Json(ApiProblem::not_found("no mail driver configured")));
@@ -673,13 +702,22 @@ pub async fn admin_sms_driver_set(req: &mut Request, depot: &mut Depot, res: &mu
         }
     };
     match tenant.set_sms_driver(DRIVER_ALISMS, &settings).await {
-        Ok(row) => {
-            res.status_code(StatusCode::OK);
-            res.render(Json(ApiResponse::ok(SmsDriverData {
-                driver: row.driver.clone(),
-                settings: crate::crypto::decrypt_secret_or_legacy(&row.settings),
-            })));
-        }
+        Ok(row) => match crate::crypto::decrypt_secret_strict(&row.settings) {
+            // Can't happen for a row written under the current key — M-8
+            // makes it loud rather than guessing if it ever does.
+            Ok(plain) => {
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(SmsDriverData {
+                    driver: row.driver.clone(),
+                    settings: plain,
+                })));
+            }
+            Err(e) => {
+                tracing::warn!(target: "auth::driver", error = %e, "freshly stored SMS driver row unreadable");
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("failed to read SMS driver config")));
+            }
+        },
         Err(e) => {
             tracing::warn!(target: "auth::driver", error = %e, "failed to store SMS driver");
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -716,13 +754,23 @@ pub async fn admin_sms_driver_get(req: &mut Request, depot: &mut Depot, res: &mu
         }
     };
     match tenant.sms_driver_row().await {
-        Ok(Some(row)) => {
-            res.status_code(StatusCode::OK);
-            res.render(Json(ApiResponse::ok(SmsDriverData {
-                driver: row.driver.clone(),
-                settings: crate::crypto::decrypt_secret_or_legacy(&row.settings),
-            })));
-        }
+        Ok(Some(row)) => match crate::crypto::decrypt_secret_strict(&row.settings) {
+            // M-8: a stored row that no longer decrypts (key rotated
+            // without rekey, tampered row) is a loud 500 — the ciphertext
+            // must never be handed out as if it were the secrets.
+            Ok(plain) => {
+                res.status_code(StatusCode::OK);
+                res.render(Json(ApiResponse::ok(SmsDriverData {
+                    driver: row.driver.clone(),
+                    settings: plain,
+                })));
+            }
+            Err(e) => {
+                tracing::warn!(target: "auth::driver", error = %e, "stored SMS driver row unreadable");
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(Json(ApiProblem::server_error("failed to read SMS driver config")));
+            }
+        },
         Ok(None) => {
             res.status_code(StatusCode::NOT_FOUND);
             res.render(Json(ApiProblem::not_found("no SMS driver configured")));

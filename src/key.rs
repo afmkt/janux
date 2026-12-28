@@ -54,14 +54,18 @@ impl Key {
         String::from_utf8(self.public.clone()).map_err(Into::into)
     }
     /// The private signing key PEM. Stored ciphertext (AES-256-GCM, H2) is
-    /// decrypted with the process-wide key; rows written before encryption
-    /// at rest load through the legacy-plaintext fallback — the AES-GCM
-    /// auth tag makes the two forms unambiguous. Rotate (delete + recreate)
-    /// to upgrade a legacy row. A DB or backup disclosure therefore no
-    /// longer hands out the material to forge any session/ID/refresh token.
+    /// decrypted with the process-wide key; since M-8 every new write is
+    /// `v1:`-marked, and a marked row that fails to decrypt is a hard error
+    /// (key rotated without `janux rekey`, or a tampered row) — never a
+    /// silent fallback. Rows written before encryption at rest hold
+    /// plaintext PEM and still load through the legacy-plaintext fallback,
+    /// which now fires loudly (metric + WARN) until `janux rekey` upgrades
+    /// the row. Rotate (delete + recreate) to upgrade a legacy row. A DB or
+    /// backup disclosure therefore no longer hands out the material to
+    /// forge any session/ID/refresh token.
     pub fn private_pem(&self) -> Result<String> {
         let stored = String::from_utf8(self.private.clone())?;
-        Ok(crate::crypto::decrypt_secret_or_legacy(&stored))
+        crate::crypto::decrypt_secret_strict(&stored)
     }
 }
 

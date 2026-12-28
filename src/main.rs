@@ -294,6 +294,16 @@ async fn main() {
                     report.driver_settings,
                     report.legacy_upgraded
                 );
+                if report.skipped_undecryptable > 0 {
+                    eprintln!(
+                        "WARNING: {} row(s) were NOT decryptable under the old key and were \
+                         SKIPPED (left untouched, never double-encrypted). Check that \
+                         encryption_key in your config is the OLD key and re-run; a row still \
+                         undecryptable under the correct old key is tampered/corrupt and must be \
+                         re-enrolled by hand.",
+                        report.skipped_undecryptable
+                    );
+                }
                 println!(
                     "IMPORTANT: set encryption_key to the NEW value in your config now — \
                      the data dir no longer decrypts with the old key."

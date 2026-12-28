@@ -241,6 +241,18 @@ static TENANT_GUARD_WAIT: LazyLock<Histogram> = LazyLock::new(|| {
     .expect("valid metric definition")
 });
 
+/// M-8: secret reads that fell back to the stored value as legacy
+/// plaintext (unmarked, not ciphertext-shaped). Every occurrence fires this
+/// counter + a WARN — the legacy corpus stays visible until `janux rekey`
+/// marks every row, after which the fallback can be retired entirely.
+static SECRET_LEGACY_FALLBACK: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::new(
+        "janux_secret_legacy_fallback_total",
+        "Secret reads that fell back to legacy plaintext (unmarked, not ciphertext-shaped) — run `janux rekey` to mark every row",
+    )
+    .expect("valid metric definition")
+});
+
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     let r = Registry::new();
     r.register(Box::new(HTTP_REQUESTS.clone()))
@@ -263,6 +275,8 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         .expect("registration cannot fail");
     r.register(Box::new(TENANT_GUARD_WAIT.clone()))
         .expect("registration cannot fail");
+    r.register(Box::new(SECRET_LEGACY_FALLBACK.clone()))
+        .expect("registration cannot fail");
     r
 });
 
@@ -282,6 +296,19 @@ pub fn record_revocation() {
 
 pub fn record_guard_wait(elapsed: Duration) {
     TENANT_GUARD_WAIT.observe(elapsed.as_secs_f64());
+}
+
+/// M-8: record one legacy-plaintext fallback read (fired from
+/// `crypto::decrypt_stored` together with a WARN log).
+pub fn record_secret_legacy_fallback() {
+    SECRET_LEGACY_FALLBACK.inc();
+}
+
+/// Test-only visibility into the M-8 fallback counter (its only callers are
+/// the `janux_internal_tests`-gated crypto tests).
+#[cfg(all(test, janux_internal_tests))]
+pub fn secret_legacy_fallback_count() -> u64 {
+    SECRET_LEGACY_FALLBACK.get()
 }
 
 /// Collapse a request path into a bounded route label. Dynamic segments

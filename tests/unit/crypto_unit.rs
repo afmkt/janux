@@ -12,7 +12,7 @@
 
 use base64::Engine;
 use crate::crypto::{
-    decrypt_secret, decrypt_secret_or_legacy, encrypt_secret, setup_encryption_key,
+    decrypt_secret, decrypt_secret_strict, encrypt_secret, setup_encryption_key,
 };
 
 const TEST_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -97,27 +97,43 @@ fn tampered_or_malformed_ciphertext_is_rejected() {
     );
 }
 
+/// M-8 contract: the read path classifies the row FIRST (marked `v1:`
+/// prefix / unmarked ciphertext shape / legacy plaintext), marked and
+/// ciphertext-shaped values that fail to decrypt are HARD errors, and the
+/// one tolerated fallback — legacy plaintext — passes the stored value
+/// through (fired loudly: metric + WARN).
+///
+/// This replaces the old `decrypt_secret_or_legacy` test, whose G-150 NOTE
+/// documented the fail-open behavior M-8 removes: ciphertext written under
+/// a DIFFERENT key used to land in the fallback with the ciphertext itself
+/// returned as if it were the secret.
 #[test]
-fn legacy_fallback_returns_the_stored_value_only_when_decryption_fails() {
+fn m8_strict_reads_hard_fail_on_undecryptable_ciphertext_and_keep_legacy_fallback() {
     ensure_key();
+    // Marked ciphertext round-trips through the loud primitive.
     let ct = encrypt_secret("modern").expect("encrypt");
-    assert_eq!(decrypt_secret_or_legacy(&ct), "modern");
+    assert!(ct.starts_with(crate::crypto::CIPHERTEXT_PREFIX));
+    assert_eq!(decrypt_secret_strict(&ct).expect("marked decrypts"), "modern");
+
+    // Legacy plaintext (not ciphertext-shaped) still passes through
+    // unchanged — pre-encryption rows keep working until `janux rekey`
+    // marks them.
     assert_eq!(
-        decrypt_secret_or_legacy("legacy-plaintext"),
+        decrypt_secret_strict("legacy-plaintext").expect("plaintext fallback"),
         "legacy-plaintext",
         "pre-encryption rows pass through unchanged"
     );
-    // NOTE (G-150, tracked separately): ciphertext written under a
-    // DIFFERENT key also lands in this fallback — the returned value is
-    // then the ciphertext itself. That is the documented key-stability
-    // requirement, not a silent success.
+
+    // M-8: tampered/undecryptable ciphertext is a hard error, never a
+    // verbatim fallback — the consumer must never receive the ciphertext
+    // as if it were the secret.
     let mut chars: Vec<char> = ct.chars().collect();
     let last = chars.len() - 1;
     chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
     let tampered: String = chars.into_iter().collect();
-    assert_eq!(
-        decrypt_secret_or_legacy(&tampered),
-        tampered,
-        "undecryptable input falls back verbatim"
+    assert_ne!(tampered, ct);
+    assert!(
+        decrypt_secret_strict(&tampered).is_err(),
+        "undecryptable marked ciphertext must fail loudly, not fall back"
     );
 }

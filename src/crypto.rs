@@ -8,6 +8,20 @@ use std::sync::OnceLock;
 
 const KEY_BYTES: usize = 32;
 
+/// M-8: the version marker on every ciphertext written by
+/// [`encrypt_secret`] / [`encrypt_secret_with`]. "This row is ciphertext"
+/// becomes a FACT of the format instead of a guess from a decrypt failure:
+/// a marked value MUST decrypt, and a decrypt failure on one is a hard
+/// error — never a fallback to the stored value.
+///
+/// The marker cannot collide with either legacy form: `:` is not in the
+/// base64 alphabet, so marked values never decode as base64 and unmarked
+/// ciphertext never starts with the prefix. Legacy plaintext secrets
+/// (JWTs, JSON documents) never start with `v1:` in practice either — a
+/// legacy row that somehow did is refused as corrupt marked ciphertext,
+/// failing loudly instead of silently degrading.
+pub const CIPHERTEXT_PREFIX: &str = "v1:";
+
 static ENCRYPTION_KEY: OnceLock<Key<Aes256Gcm>> = OnceLock::new();
 
 pub fn setup_encryption_key(hex_key: &str) -> Result<()> {
@@ -72,13 +86,21 @@ pub fn encrypt_secret_with(cipher: &SecretCipher, plaintext: &str) -> Result<Str
 
     let mut out = nonce.to_vec();
     out.extend(ciphertext);
-    Ok(BASE64.encode(out))
+    // M-8: every NEW write is version-marked — legacy becomes a format
+    // fact, not a decrypt-failure guess.
+    Ok(format!("{CIPHERTEXT_PREFIX}{}", BASE64.encode(out)))
 }
 
 pub fn decrypt_secret_with(cipher: &SecretCipher, encrypted: &str) -> Result<String> {
+    // M-8: accepts BOTH marked (v1) and unmarked (v0 — rows written
+    // before the marker existed) ciphertext; stripping an absent prefix
+    // is a no-op, so v0 rows keep loading until `janux rekey` marks them.
+    let payload = encrypted
+        .strip_prefix(CIPHERTEXT_PREFIX)
+        .unwrap_or(encrypted);
     let cipher = Aes256Gcm::new(cipher);
     let data = BASE64
-        .decode(encrypted)
+        .decode(payload)
         .map_err(|e| anyhow!("invalid ciphertext: {e}"))?;
 
     if data.len() < 12 {
@@ -94,48 +116,252 @@ pub fn decrypt_secret_with(cipher: &SecretCipher, encrypted: &str) -> Result<Str
     String::from_utf8(plaintext).map_err(|e| anyhow!("UTF-8 decode failed: {e}"))
 }
 
-/// Decrypt a stored secret, falling back to the stored value itself for
-/// rows written before encryption at rest. The fallback is unambiguous:
-/// the AES-GCM auth tag makes it cryptographically impossible for a
-/// legacy plaintext to "decrypt successfully", so a decryption failure
-/// means the value is not ciphertext. (A ciphertext written under a
-/// different key also lands in the fallback — key stability is already
-/// required, since social provider secrets fail hard without it.)
-pub fn decrypt_secret_or_legacy(stored: &str) -> String {
-    decrypt_secret(stored).unwrap_or_else(|_| stored.to_string())
+/// The SMALLEST size this module's ciphertext can have: nonce (12) +
+/// GCM tag (16), empty plaintext. A value that base64-decodes to fewer
+/// bytes than this CANNOT be our ciphertext, so it can never be mistaken
+/// for one — the shape floor for M-8's classification.
+const MIN_CIPHERTEXT_BYTES: usize = 12 + 16;
+
+/// Whether `stored` is shaped like this module's own UNMARKED (v0)
+/// ciphertext: valid base64 of at least [`MIN_CIPHERTEXT_BYTES`] (28)
+/// bytes. `encrypt_secret` always writes base64 of nonce+ciphertext+tag,
+/// so real ciphertext always clears the floor — while every legacy
+/// plaintext secret in the tree stays UNDER it or out of the alphabet
+/// entirely: JWTs carry `.` and JSON `{` (not base64 at all), and TOTP
+/// base32 secrets are ≤ 32 chars = ≤ 24 decoded bytes (totp-rs's 20-byte
+/// default encodes to 32 base32 chars). Marked (v1) values are classified
+/// by their prefix BEFORE this shape check runs, so the `:` in the marker
+/// never reaches here.
+///
+/// Residual ambiguity (documented, M-8): a legacy PLAINTEXT value of ≥ 38
+/// base64-alphabet chars is indistinguishable from v0 ciphertext and is
+/// refused loudly on decrypt failure — no shipped corpus reaches that
+/// size; `janux rekey` marks rows so the ambiguity dies with the v0 rows.
+fn looks_like_ciphertext(stored: &str) -> bool {
+    BASE64.decode(stored).is_ok_and(|b| b.len() >= MIN_CIPHERTEXT_BYTES)
 }
 
-/// Whether `stored` is shaped like this module's own ciphertext: valid
-/// base64 of at least a nonce (12 bytes). `encrypt_secret` always writes
-/// base64 of nonce+ciphertext+tag (≥ 28 bytes, base64 alphabet only),
-/// while every legacy plaintext secret in the tree is a JWT or a JSON
-/// document — both contain characters outside the base64 alphabet
-/// (`.` / `{` / `"`) and lack padding, so they never shape as ciphertext.
-fn looks_like_ciphertext(stored: &str) -> bool {
-    BASE64.decode(stored).is_ok_and(|b| b.len() >= 12)
+/// The form of a stored secret — the M-8 "fact of the format"
+/// classification that replaces the old decrypt-failure guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredForm {
+    /// `v1:`-marked ciphertext: MUST decrypt; no fallback of any kind.
+    Marked,
+    /// Unmarked base64-shaped value: v0 ciphertext written before the
+    /// marker existed. MUST decrypt — a failure here means the wrong key
+    /// or a tampered row, never plaintext.
+    LegacyCipher,
+    /// Unmarked value not shaped like ciphertext: legacy plaintext written
+    /// before encryption at rest. The stored value IS the secret (the
+    /// `janux rekey` tool upgrades these rows to marked ciphertext).
+    LegacyPlain,
+}
+
+fn classify_stored(stored: &str) -> StoredForm {
+    if stored.starts_with(CIPHERTEXT_PREFIX) {
+        StoredForm::Marked
+    } else if looks_like_ciphertext(stored) {
+        StoredForm::LegacyCipher
+    } else {
+        StoredForm::LegacyPlain
+    }
+}
+
+/// Decrypt a stored secret under the process-wide key, classifying the row
+/// FIRST (M-8 — the fail-closed read path):
+///
+/// - [`StoredForm::Marked`] / [`StoredForm::LegacyCipher`]: the value IS
+///   ciphertext, so a decrypt failure is a HARD error — the key was
+///   rotated without `janux rekey`, or the row was tampered with. Never a
+///   fallback to the stored value: that hands the consumer the ciphertext
+///   as if it were the secret, and poisons revocation blacklists with
+///   `SHA256(ciphertext)` while the real token keeps verifying (H-6).
+/// - [`StoredForm::LegacyPlain`]: not ciphertext-shaped at all, so the
+///   stored value IS the secret — the one tolerated fallback, and it fires
+///   LOUDLY (metric counter + WARN) on every occurrence so the legacy
+///   corpus stays visible until `janux rekey` marks every row.
+///
+/// Returns `(plaintext, was_legacy_plaintext)`.
+pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
+    match classify_stored(stored) {
+        StoredForm::Marked => decrypt_secret_with(get_encryption_key()?, stored)
+            .map(|plain| (plain, false))
+            .map_err(|e| {
+                anyhow!(
+                    "marked (v1) secret decrypt failed under the current key \
+                     (encryption key rotated without `janux rekey`? tampered row?): {e}"
+                )
+            }),
+        StoredForm::LegacyCipher => {
+            decrypt_secret_with(get_encryption_key()?, stored)
+                .map(|plain| (plain, false))
+                .map_err(|e| {
+                    anyhow!(
+                        "unmarked ciphertext-shaped secret decrypt failed under the current key \
+                         (pre-marker row under a rotated key? tampered row?): {e} — \
+                         run `janux rekey` with the OLD key to repair it"
+                    )
+                })
+        }
+        StoredForm::LegacyPlain => {
+            // G-150 upgrade path owns these rows; until rekey marks them,
+            // every read is counted and logged (M-8) — never silent.
+            crate::ops::record_secret_legacy_fallback();
+            tracing::warn!(
+                target: "auth::crypto",
+                "secret read fell back to legacy plaintext (stored value used as-is; value NOT logged) — run `janux rekey` to upgrade the row to marked ciphertext"
+            );
+            Ok((stored.to_string(), true))
+        }
+    }
 }
 
 /// Decrypt a stored secret for a path where the plaintext must be EXACT —
-/// the H-6 loud-failure primitive. Unlike [`decrypt_secret_or_legacy`], a
-/// decryption failure on ciphertext-shaped input is a LOUD error, never a
-/// fallback string: the revocation paths blacklist `SHA256(plaintext)`, so
-/// falling back to the stored value would blacklist the CIPHERTEXT while
-/// the real JWT keeps verifying until `exp` (up to a year) with the
-/// registry reporting `revoked: true`.
+/// the H-6 loud-failure primitive, hardened by M-8's format classification
+/// (see [`decrypt_stored`]). A decrypt failure on marked or
+/// ciphertext-shaped input is a LOUD error, never a fallback string: the
+/// revocation paths blacklist `SHA256(plaintext)`, so falling back would
+/// blacklist the CIPHERTEXT while the real JWT keeps verifying until `exp`
+/// (up to a year) with the registry reporting `revoked: true`.
 ///
 /// The one value the fallback still accepts is one that is not
 /// ciphertext-shaped at all — the legacy-plaintext case (rows written
 /// before encryption at rest, where the stored value IS the secret; the
 /// `janux rekey` tool upgrades those to ciphertext on its way through).
+/// That fallback fires the `janux_secret_legacy_fallback_total` metric and
+/// a WARN on every occurrence.
 pub fn decrypt_secret_strict(stored: &str) -> Result<String> {
-    match decrypt_secret(stored) {
-        Ok(plain) => Ok(plain),
-        Err(e) if looks_like_ciphertext(stored) => Err(anyhow!(
-            "secret decrypt failed under the current key \
-             (encryption key rotated without `janux rekey`? tampered row?): {e}"
-        )),
-        // Not ciphertext-shaped: legacy plaintext — the stored value IS
-        // the secret (G-150 upgrade path owns these rows).
-        Err(_) => Ok(stored.to_string()),
+    decrypt_stored(stored).map(|(plain, _)| plain)
+}
+
+#[cfg(all(test, janux_internal_tests))]
+mod tests {
+    use super::*;
+
+    /// The process-wide key is first-call-wins; every fixture in the tree
+    /// sets the all-zero key, and "foreign" tests use all-ones (the same
+    /// convention as the db.rs loud-revocation test).
+    fn global_cipher() -> SecretCipher {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        *ENCRYPTION_KEY.get().expect("encryption key set")
+    }
+
+    fn foreign_cipher() -> SecretCipher {
+        parse_key_hex(&"1".repeat(64)).expect("foreign cipher")
+    }
+
+    /// Build a v0 (unmarked, pre-M-8) ciphertext under `cipher` exactly the
+    /// way `encrypt_secret_with` wrote before the version marker existed:
+    /// bare base64 of nonce || ciphertext || tag.
+    fn v0_ciphertext(cipher: &SecretCipher, plaintext: &str) -> String {
+        let gcm = Aes256Gcm::new(cipher);
+        let nonce: [u8; 12] = rand::random();
+        let ct = gcm
+            .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+            .expect("v0 encrypt");
+        let mut out = nonce.to_vec();
+        out.extend(ct);
+        BASE64.encode(out)
+    }
+
+    #[test]
+    fn encrypt_writes_v1_marked_ciphertext() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let ct = encrypt_secret("some.jwt.token").expect("encrypt");
+        assert!(
+            ct.starts_with(CIPHERTEXT_PREFIX),
+            "new writes are version-marked: {ct}"
+        );
+        assert_eq!(
+            decrypt_secret_strict(&ct).expect("roundtrip"),
+            "some.jwt.token"
+        );
+    }
+
+    #[test]
+    fn marked_row_under_a_foreign_key_is_a_hard_error() {
+        // Negative control for M-8: the old `decrypt_secret_or_legacy`
+        // returned the CIPHERTEXT here as if it were the secret (and the
+        // revocation path would blacklist SHA256(ciphertext)).
+        let foreign = foreign_cipher();
+        let ct = encrypt_secret_with(&foreign, "real.jwt.token").expect("encrypt");
+        assert!(ct.starts_with(CIPHERTEXT_PREFIX));
+        let err = decrypt_secret_strict(&ct).expect_err("wrong-key marked row fails loudly");
+        assert!(err.to_string().contains("decrypt failed"), "{err}");
+    }
+
+    #[test]
+    fn unmarked_v0_ciphertext_still_decrypts() {
+        // Backward compatibility: rows written before the marker existed
+        // keep loading through the strict read path.
+        let cipher = global_cipher();
+        let v0 = v0_ciphertext(&cipher, "legacy.cipher.jwt");
+        assert!(!v0.starts_with(CIPHERTEXT_PREFIX));
+        assert_eq!(
+            decrypt_secret_strict(&v0).expect("v0 row decrypts"),
+            "legacy.cipher.jwt"
+        );
+    }
+
+    #[test]
+    fn unmarked_v0_ciphertext_under_a_foreign_key_is_a_hard_error() {
+        // The M-8 behavior change: undecryptable ciphertext-shaped input is
+        // a hard error, never a silent fallback to the ciphertext string.
+        let v0 = v0_ciphertext(&foreign_cipher(), "real.jwt.token");
+        let err = decrypt_secret_strict(&v0).expect_err("wrong-key v0 row fails loudly");
+        assert!(err.to_string().contains("decrypt failed"), "{err}");
+        assert!(err.to_string().contains("janux rekey"), "{err}");
+    }
+
+    #[test]
+    fn legacy_plaintext_falls_back_loudly_and_counts() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        // JWT/JSON-shaped legacy plaintext: never ciphertext-shaped.
+        let stored = "eyJlegacy.plaintext.jwt";
+        assert_eq!(
+            decrypt_secret_strict(stored).expect("plaintext fallback"),
+            stored
+        );
+        // The suite runs tests in parallel (other legacy-tolerant fixtures
+        // may fire the fallback too), so assert monotonic growth, not an
+        // exact delta.
+        assert!(
+            crate::ops::secret_legacy_fallback_count() >= 1,
+            "every fallback fires the M-8 metric"
+        );
+    }
+
+    #[test]
+    fn cipher_shaped_plaintext_is_refused_not_guessed() {
+        // Documented M-8 residual: an unmarked value that clears the
+        // 28-byte ciphertext floor but is undecryptable is indistinguishable
+        // from v0 ciphertext — refuse it loudly (rekey the row) instead of
+        // guessing plaintext. No shipped legacy corpus reaches this size
+        // (JWT/JSON are not base64; TOTP base32 is ≤ 32 chars = ≤ 24 bytes).
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let shaped_plaintext = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXPJBSWY3DPEHPK"; // 44 chars → 33 bytes
+        assert_eq!(shaped_plaintext.len(), 44);
+        assert!(looks_like_ciphertext(shaped_plaintext));
+        let err = decrypt_secret_strict(shaped_plaintext)
+            .expect_err("cipher-shaped undecryptable input is refused");
+        assert!(err.to_string().contains("janux rekey"), "{err}");
+
+        // And the floor itself: a value below MIN_CIPHERTEXT_BYTES is never
+        // shaped like ciphertext — this is what keeps legacy base32 TOTP
+        // secrets (32 chars = 24 decoded bytes) on the plaintext fallback.
+        assert!(!looks_like_ciphertext("JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn decrypt_stored_reports_the_row_form() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let ct = encrypt_secret("marked.jwt").expect("encrypt");
+        let (plain, legacy) = decrypt_stored(&ct).expect("marked decrypts");
+        assert_eq!(plain, "marked.jwt");
+        assert!(!legacy, "a marked row is never legacy plaintext");
+
+        let (plain, legacy) = decrypt_stored("legacy.plain.json").expect("plaintext fallback");
+        assert_eq!(plain, "legacy.plain.json");
+        assert!(legacy);
     }
 }

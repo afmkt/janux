@@ -741,32 +741,32 @@ async fn load_signing_keys(
     tenant: &mut crate::db::Tenant,
     secrets: bool,
 ) -> Result<Vec<SigningKeyEntry>> {
-    Ok(tenant
-        .all_keys()
-        .await?
-        .into_iter()
-        .map(|k| {
-            let public_pem = String::from_utf8_lossy(&k.public).to_string();
-            let private_pem = if secrets {
-                crate::crypto::decrypt_secret_or_legacy(&String::from_utf8_lossy(&k.private))
-            } else {
-                REDACTED.to_string()
-            };
-            let status = if secrets {
-                Class::Portable
-            } else {
-                Class::Repro
-            };
-            SigningKeyEntry {
-                id: k.id,
-                retired: k.retired,
-                domain_id: k.domain_id,
-                public_pem,
-                private_pem,
-                status,
-            }
-        })
-        .collect())
+    let mut out = Vec::new();
+    for k in tenant.all_keys().await? {
+        let public_pem = String::from_utf8_lossy(&k.public).to_string();
+        // M-8: `--secrets` must never emit ciphertext as if it were the PEM
+        // — an undecryptable row aborts the dump loudly instead.
+        let private_pem = if secrets {
+            crate::crypto::decrypt_secret_strict(&String::from_utf8_lossy(&k.private))
+                .map_err(|e| anyhow::anyhow!("signing key '{}': {e}", k.id))?
+        } else {
+            REDACTED.to_string()
+        };
+        let status = if secrets {
+            Class::Portable
+        } else {
+            Class::Repro
+        };
+        out.push(SigningKeyEntry {
+            id: k.id,
+            retired: k.retired,
+            domain_id: k.domain_id,
+            public_pem,
+            private_pem,
+            status,
+        });
+    }
+    Ok(out)
 }
 
 /// Load the tenant's registered domains (no secrets).
@@ -840,28 +840,29 @@ async fn collect_totp_factors(
     let page = tenant
         .totps_page_for_user(Some(user_id), None, 1024, 0)
         .await?;
-    Ok(page
-        .items
-        .into_iter()
-        .map(|t| {
-            let secret = if secrets {
-                crate::crypto::decrypt_secret_or_legacy(&t.secret)
-            } else {
-                REDACTED.to_string()
-            };
-            TotpFactor {
-                name: t.name,
-                active: t.active,
-                status: Class::Portable,
-                algorithm: "SHA1",
-                digits: 6,
-                period: 30,
-                secret,
-                domain_id: tenant_name.to_string(),
-                created_at: t.created_at,
-            }
-        })
-        .collect())
+    let mut out = Vec::new();
+    for t in page.items {
+        // M-8: `--secrets` must never emit ciphertext as if it were the
+        // shared secret — an undecryptable row aborts the dump loudly.
+        let secret = if secrets {
+            crate::crypto::decrypt_secret_strict(&t.secret)
+                .map_err(|e| anyhow::anyhow!("totp secret '{}': {e}", t.name))?
+        } else {
+            REDACTED.to_string()
+        };
+        out.push(TotpFactor {
+            name: t.name,
+            active: t.active,
+            status: Class::Portable,
+            algorithm: "SHA1",
+            digits: 6,
+            period: 30,
+            secret,
+            domain_id: tenant_name.to_string(),
+            created_at: t.created_at,
+        });
+    }
+    Ok(out)
 }
 
 /// Load every social login binding attached to a user. Bindings
