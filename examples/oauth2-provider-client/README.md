@@ -102,11 +102,30 @@ browser shows a certificate warning on first load. Two options:
 On Linux, `localhost` is a secure context already — just open
 `https://localhost/app`.
 
-> On a **fresh** volume, open `https://localhost` once before B's first social
-> login: Caddy provisions its internal CA lazily on the first handshake, and
-> B's container trusts that CA via `SSL_CERT_FILE` (see `compose.yml`) when it
-> calls `https://auth.local`. If you skip this, B's login fails cert
-> validation once — retry after the CA exists; no restart needed.
+> On a **fresh** volume, two things must happen before B's first social login:
+>
+> 1. Open `https://localhost` once — Caddy provisions its internal CA lazily
+>    on the first handshake, and B's container trusts that CA via
+>    `SSL_CERT_FILE` (see `compose.yml`) when it calls `https://auth.local`.
+> 2. Let janux READ the CA root — Caddy writes its PKI tree `root:root` with
+>    `0600`/`0700`, but the janux image runs as a non-root user (uid 10001),
+>    so `SSL_CERT_FILE` points B at a file it cannot read: B silently falls
+>    back to the system trust store, discovery of `https://auth.local` fails
+>    with `UnknownIssuer`, and the login page answers the 422 "Provider … not
+>    found or misconfigured" (the real reason is logged in
+>    `docker logs auth-b`). Relax just the public root cert — the private
+>    keys stay `0600`:
+>
+>    ```sh
+>    docker compose exec caddy sh -c \
+>      'chmod a+rx /data/caddy/pki /data/caddy/pki/authorities /data/caddy/pki/authorities/local && \
+>       chmod a+r /data/caddy/pki/authorities/local/root.crt'
+>    ```
+>
+> Neither step needs a restart — janux rebuilds its discovery client (and
+> re-reads the CA) on every login attempt. `docker compose down -v` provisions
+> a fresh CA with fresh `0600` permissions, so redo both before the next first
+> login.
 
 ## Experiment 1 — magic-link sign-in + gated `/app`
 
@@ -144,8 +163,9 @@ Try it:
 1. `docker compose up -d` (with the `/etc/hosts` entries from Quickstart).
    Caddy now serves three sites: `localhost` (A + gated `/app`),
    `auth.local` (A's issuer surface), `app.local` (B).
-2. If the volumes are fresh, open `https://localhost` once first (CA
-   provisioning note above).
+2. If the volumes are fresh, finish the Quickstart's CA note first: open
+   `https://localhost` once AND run its `chmod` — without a readable CA root,
+   "Continue with janux-a" 422s with "not found or misconfigured".
 3. On `https://app.local`, type the username you want your **B account** to
    have (say `demo`) — **Continue with janux-a** stays disabled until you do.
    janux's login rule is "sign in or create an account — same flow": the name

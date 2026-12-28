@@ -84,6 +84,10 @@ services:
   #     https://auth.local fail cert validation. Caddy provisions the CA lazily
   #     on first handshake; the localhost site usually warms it, but on a fresh
   #     host open https://localhost once before B's first "Continue with janux-a".
+  #     Caddy ALSO writes that tree root:root 0600/0700 while janux runs as
+  #     uid 10001, so B cannot READ root.crt until you relax it — B then fails
+  #     discovery with UnknownIssuer and the login page 422s "not found or
+  #     misconfigured". README.md (Quickstart) carries the one-off chmod.
   auth-b:
     image: ghcr.io/afmkt/janux:latest
     # pull_policy: always
