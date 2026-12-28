@@ -633,13 +633,49 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let mut gate_key: Option<String> = None;
     let mut ceremony_valid = false;
     if let Some(verify_reqest) = crate::utils::extract::<VerifyRequest>(req, None).await {
+        // M-6: canonicalize the presented mobile EXACTLY like `request`
+        // does (G-105 boundary canonicalization — `+` forms through the
+        // strict E.164 check, bare forms through the lenient pairing). The
+        // ceremony's `sub`/`data.mobile`, the gate key and the row lookup
+        // all speak the canonical form, so a client replaying a differently
+        // spelled variant of the number it typed (`+86 138-0000-0000`
+        // against the canonical `+8613800000000`) still completes ITS OWN
+        // ceremony — pre-fix the sub mismatch made verify unable to
+        // succeed, burning the one-shot code on every attempt and splitting
+        // the lockout accounting per spelling.
+        let trimmed = verify_reqest.mobile.trim();
+        let canonical = if trimmed.starts_with('+') {
+            canonical_mobile_e164(trimmed)
+        } else {
+            canonical_mobile(trimmed)
+        };
         // G-89: attribute the authentication attempt — successes AND
-        // failures — to the claimed identity.
-        crate::audit::record_target_detail(res, "auth", &verify_reqest.mobile, "factor=otp");
+        // failures — to the claimed identity (the canonical form; the raw
+        // presented form when it cannot be canonicalized — that case gets
+        // the uniform 401 below WITHOUT touching the code or the lockout
+        // accounting, matching the junk-body discipline at the tail).
+        crate::audit::record_target_detail(
+            res,
+            "auth",
+            canonical.as_deref().unwrap_or(&verify_reqest.mobile),
+            "factor=otp",
+        );
+        let Some(mobile) = canonical else {
+            // M-6: an uncanonicalizable mobile can never match a ceremony —
+            // uniform failure, no one-shot consumption, no lockout entry.
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(MobileResponse {
+                ok: false,
+                code: StatusCode::UNAUTHORIZED.as_u16(),
+                msg: format!("Unauthorized: {}", err_msg),
+                jwt: None,
+            }));
+            return;
+        };
         // The account gate is checked BEFORE the one-shot code is
         // consumed: a locked-out attacker must not be able to burn the
         // code just issued to the legitimate user.
-        let key = crate::utils::verify_gate_key(&domain, &verify_reqest.mobile);
+        let key = crate::utils::verify_gate_key(&domain, &mobile);
         if !crate::utils::verify_gate_allows(&key).await {
             // M-10: UNIFORM response — a locked account is indistinguishable
             // from a wrong-code failure (same 401 + the same generic body the
@@ -666,11 +702,7 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 let data_wrap = match OTP_FLOW_CACHE.get_one_shot(&flow_key).await {
                     Some(ceremony) => {
                         tenant
-                            .jwt_verify::<OtpData>(
-                                issuer.as_str(),
-                                &verify_reqest.mobile,
-                                &ceremony,
-                            )
+                            .jwt_verify::<OtpData>(issuer.as_str(), &mobile, &ceremony)
                             .await
                     }
                     None => Err(anyhow::anyhow!("unknown OTP flow handle")),
@@ -678,15 +710,15 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 if data_wrap.is_ok() {
                     ceremony_valid = true;
                     let data = data_wrap.unwrap();
-                    if data.mobile == verify_reqest.mobile && stored_code == verify_reqest.code {
+                    if data.mobile == mobile && stored_code == verify_reqest.code {
                         let bound = if data.signup {
                             tenant
-                                .signup_user_mobile_nameless(&verify_reqest.mobile)
+                                .signup_user_mobile_nameless(&mobile)
                                 .await
                                 .map(|u| u.id)
                         } else {
                             tenant
-                                .signin_user_mobile_nameless(&verify_reqest.mobile)
+                                .signin_user_mobile_nameless(&mobile)
                                 .await
                                 .map(|u| u.id)
                         };
@@ -1942,6 +1974,83 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["ok"], true);
         assert!(!body["jwt"].as_str().unwrap_or("").is_empty());
+    }
+
+    /// M-6: `verify` canonicalizes the presented mobile exactly like
+    /// `request` does — a client replaying a differently spelled variant of
+    /// the number it typed (`+86 138-0000-0000` against the canonical
+    /// `+8613800000000`) completes its own ceremony. Pre-fix the ceremony
+    /// `sub` mismatch made verify NEVER succeed for such spellings, and
+    /// every attempt burned the one-shot code.
+    #[tokio::test]
+    async fn verify_accepts_a_differently_spelled_mobile() {
+        let (state, _tmp) = otp_test_env().await;
+        let service = otp_service(state.clone());
+        // The ceremony is issued under the canonical form — what `request`
+        // stores after G-105 boundary canonicalization.
+        let token = issue_ceremony(&state, "123456").await;
+
+        let (status, body) = post_verify(
+            &service,
+            &serde_json::json!({
+                "token": token,
+                "name": "alice",
+                "mobile": "+86 138-0000-0000",
+                "code": "123456",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a formatted variant of the typed number must complete the ceremony"
+        );
+        assert_eq!(body["ok"], true);
+    }
+
+    /// M-6: an uncanonicalizable mobile gets the uniform 401 — and, crucially,
+    /// does NOT consume the one-shot code (a junk verify must not burn the
+    /// legitimate user's code) and records no lockout entry.
+    #[tokio::test]
+    async fn verify_garbage_mobile_is_uniform_401_and_spares_the_code() {
+        let (state, _tmp) = otp_test_env().await;
+        let service = otp_service(state.clone());
+        let token = issue_ceremony(&state, "123456").await;
+
+        let (status, _body) = post_verify(
+            &service,
+            &serde_json::json!({
+                "token": token,
+                "name": "alice",
+                "mobile": "call me",
+                "code": "123456",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a garbage mobile is a uniform failure"
+        );
+
+        // The SAME ceremony still verifies with the correct spelling — the
+        // junk attempt left the one-shot code and flow handle untouched.
+        let (status, body) = post_verify(
+            &service,
+            &serde_json::json!({
+                "token": token,
+                "name": "alice",
+                "mobile": MOBILE,
+                "code": "123456",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the junk attempt must not have consumed the one-shot code"
+        );
+        assert_eq!(body["ok"], true);
     }
 
     /// regression H1: the token `request` hands out is an opaque flow
