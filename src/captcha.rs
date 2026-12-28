@@ -47,6 +47,7 @@ use altcha::{
 use base64::Engine as _;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
 use std::sync::LazyLock;
 
 /// PBKDF2 iterations per derivation. The widget tries counters until the
@@ -71,6 +72,22 @@ static HMAC_SECRET: LazyLock<String> = LazyLock::new(|| {
 fn hmac_secret() -> &'static str {
     &HMAC_SECRET
 }
+
+/// M-9: digests of solved challenges already consumed. ALTCHA verification
+/// is stateless (an HMAC re-derivation), so without this a solved payload
+/// replays on EVERY request for the challenge's TTL — one solve buys
+/// unlimited captcha-free ceremonies. The TTL equals `CHALLENGE_TTL_SECS`:
+/// a record is inserted while its challenge is still live, so it always
+/// outlives the challenge it guards. Capacity is sized well above a
+/// legitimate solve rate so flooding junk digests cannot evict a live one.
+static CAPTCHA_CONSUMED: LazyLock<crate::cache::EphemCache<String, i64>> =
+    LazyLock::new(|| {
+        crate::cache::EphemCache::with_capacity(
+            "captcha_consumed",
+            Some(CHALLENGE_TTL_SECS as u64),
+            100_000,
+        )
+    });
 
 impl Tenant {
     /// Whether the ALTCHA captcha is required for this tenant's sign-in/sign-up
@@ -106,7 +123,12 @@ pub async fn required(tenant: &mut Tenant) -> bool {
 /// reason to surface to the client ("captcha required" when the field is
 /// absent, verification detail otherwise). Call this with NO tenant guard
 /// held.
-pub fn verify(payload: Option<&str>) -> Result<(), String> {
+///
+/// M-9: single-use. A payload that verifies is consumed (its digest recorded
+/// in [`CAPTCHA_CONSUMED`]); replaying the SAME solved payload is refused.
+/// Because verification is stateless, this is the only thing stopping one
+/// solve from covering unlimited requests during the challenge TTL.
+pub async fn verify(payload: Option<&str>) -> Result<(), String> {
     let Some(payload) = payload.map(str::trim).filter(|p| !p.is_empty()) else {
         return Err("captcha required".to_string());
     };
@@ -123,10 +145,20 @@ pub fn verify(payload: Option<&str>) -> Result<(), String> {
         hmac_secret().to_string(),
     ))
     .map_err(|e| format!("captcha verification failed: {e}"))?;
-    if result.verified {
-        Ok(())
-    } else {
-        Err("captcha verification failed".to_string())
+    if !result.verified {
+        return Err("captcha verification failed".to_string());
+    }
+    // Consume: the first verify records the digest, a replay finds it already
+    // recorded and is refused. `insert` is Err on a duplicate key — exactly
+    // the replay case. The digest is over the decoded `{challenge, solution}`;
+    // a replay posts the identical payload, so the digest matches.
+    let key = format!("captcha:{}", hex::encode(sha2::Sha256::digest(&bytes)));
+    match CAPTCHA_CONSUMED
+        .insert(key, jiff::Timestamp::now().as_second())
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(_) => Err("captcha challenge already used".to_string()),
     }
 }
 
@@ -260,40 +292,56 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(&payload).unwrap())
     }
 
-    #[test]
-    fn a_solved_payload_verifies() {
+    #[tokio::test]
+    async fn a_solved_payload_verifies() {
         // cost 1 keeps the PoW search (≈256 derivations at the default
         // "00" key prefix) trivially fast while exercising the real path.
         let payload = solved_payload(1, None);
-        assert!(verify(Some(&payload)).is_ok());
+        assert!(verify(Some(&payload)).await.is_ok());
     }
 
-    #[test]
-    fn a_missing_or_empty_payload_is_rejected() {
-        assert_eq!(verify(None).unwrap_err(), "captcha required");
-        assert_eq!(verify(Some("")).unwrap_err(), "captcha required");
-        assert_eq!(verify(Some("   ")).unwrap_err(), "captcha required");
+    /// M-9: a solved payload is SINGLE-USE — the first verify consumes it, a
+    /// replay of the identical payload is refused (the stateless ALTCHA check
+    /// alone would let one solve cover unlimited requests for the TTL).
+    #[tokio::test]
+    async fn a_solved_payload_is_single_use() {
+        let payload = solved_payload(1, None);
+        assert!(verify(Some(&payload)).await.is_ok(), "first use verifies");
+        assert_eq!(
+            verify(Some(&payload)).await.unwrap_err(),
+            "captcha challenge already used",
+            "a replay of the same solved payload must be refused"
+        );
     }
 
-    #[test]
-    fn garbage_is_rejected() {
-        assert!(verify(Some("not-base64!!")).is_err());
+    #[tokio::test]
+    async fn a_missing_or_empty_payload_is_rejected() {
+        assert_eq!(verify(None).await.unwrap_err(), "captcha required");
+        assert_eq!(verify(Some("")).await.unwrap_err(), "captcha required");
+        assert_eq!(verify(Some("   ")).await.unwrap_err(), "captcha required");
+    }
+
+    #[tokio::test]
+    async fn garbage_is_rejected() {
+        assert!(verify(Some("not-base64!!")).await.is_err());
         assert!(
             verify(Some(
                 &base64::engine::general_purpose::STANDARD.encode(b"{}")
             ))
+            .await
             .is_err()
         );
         assert!(
             verify(Some(
                 &base64::engine::general_purpose::STANDARD.encode(b"null")
             ))
+            .await
             .is_err()
         );
     }
 
-    #[test]
-    fn a_tampered_solution_is_rejected() {
+    #[tokio::test]
+    async fn a_tampered_solution_is_rejected() {
         let payload = solved_payload(1, None);
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&payload)
@@ -306,11 +354,11 @@ mod tests {
             serde_json::json!(parsed["solution"]["counter"].as_u64().unwrap() + 1);
         let tampered = base64::engine::general_purpose::STANDARD
             .encode(serde_json::to_string(&parsed).unwrap());
-        assert!(verify(Some(&tampered)).is_err());
+        assert!(verify(Some(&tampered)).await.is_err());
     }
 
-    #[test]
-    fn a_tampered_challenge_is_rejected() {
+    #[tokio::test]
+    async fn a_tampered_challenge_is_rejected() {
         let payload = solved_payload(1, None);
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&payload)
@@ -321,14 +369,14 @@ mod tests {
         parsed["challenge"]["parameters"]["cost"] = serde_json::json!(1_000_000);
         let tampered = base64::engine::general_purpose::STANDARD
             .encode(serde_json::to_string(&parsed).unwrap());
-        assert!(verify(Some(&tampered)).is_err());
+        assert!(verify(Some(&tampered)).await.is_err());
     }
 
-    #[test]
-    fn an_expired_challenge_is_rejected() {
+    #[tokio::test]
+    async fn an_expired_challenge_is_rejected() {
         let past = jiff::Timestamp::now().as_second() - 60;
         let payload = solved_payload(1, Some(past));
-        assert!(verify(Some(&payload)).is_err());
+        assert!(verify(Some(&payload)).await.is_err());
     }
 
     /// The tenant opt-in defaults CLOSED and round-trips through its setter

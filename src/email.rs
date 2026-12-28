@@ -802,7 +802,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             Some(mut tenant) => crate::captcha::required(&mut tenant).await,
             None => false,
         };
-        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()) {
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()).await {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(EmailResponse {
                 ok: false,
@@ -826,6 +826,48 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                 jwt: None,
             }));
             return;
+        }
+        // H-7(a): the magic link's return context must reference a LIVE
+        // parked /authorize entry whose client matches — a link can never
+        // carry a fabricated, stale, or mismatched client_id/state into the
+        // post-login resume. Without this, an attacker parks their own
+        // /authorize (their client + redirect_uri), reads the server-random
+        // `state`, and embeds it in a magic link requested for a victim; the
+        // victim's fresh session would then resume the ATTACKER's parked flow.
+        // (The resume-time bind cookie — H-7(b) — is the hard stop; this keeps
+        // the context honest at request time too.) Only enforced when a
+        // context is present; a plain login (no client_id/state) is unaffected.
+        if req_request.client_id.is_some() || req_request.state.is_some() {
+            let context_problem = match (
+                req_request.client_id.as_deref(),
+                req_request.state.as_deref(),
+            ) {
+                (Some(cid), Some(st)) => {
+                    let entry = crate::oidc::OIDC_AUTH_PENDING_CACHE
+                        .get(&format!("auth_pending:{st}"))
+                        .await;
+                    match entry {
+                        None => Some("unknown or expired authorization state".to_string()),
+                        Some(e) if e["client_id"].as_str() != Some(cid) => Some(
+                            "client_id does not match the parked authorization state".to_string(),
+                        ),
+                        Some(_) => None,
+                    }
+                }
+                // Partial context (client_id without state, or vice versa) is
+                // useless for a resume and suspicious — fail closed.
+                _ => Some("incomplete authorization context".to_string()),
+            };
+            if let Some(msg) = context_problem {
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(EmailResponse {
+                    ok: false,
+                    code: StatusCode::BAD_REQUEST.as_u16(),
+                    msg,
+                    jwt: None,
+                }));
+                return;
+            }
         }
         // DB-backed mail config (D2: domain → tenant → driver row, with
         // the instance default as fallback), resolved before the tenant
@@ -2062,6 +2104,127 @@ mod tests {
                 .hoop(salvo::affix_state::inject(state))
                 .push(Router::with_path("verify").post(verify)),
         )
+    }
+
+    /// H-7(a): the magic link's return context must reference a LIVE parked
+    /// `/authorize` entry whose client matches. A fabricated, stale, or
+    /// mismatched `client_id`/`state` — the attacker-embedded context that
+    /// feeds the resume ATO chain — is refused at request time with a 400 and
+    /// no mail is dispatched. A plain login (no context) is unaffected.
+    #[tokio::test]
+    async fn email_request_refuses_unverified_authorize_context() {
+        use salvo::test::ResponseExt;
+        let (state, _tmp) = email_test_env().await;
+        let service = Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(Router::with_path("email/request").post(request)),
+        );
+        // Park a live entry for client "client-a" to test the mismatch case.
+        crate::oidc::OIDC_AUTH_PENDING_CACHE
+            .insert(
+                "auth_pending:h7-email-state".to_string(),
+                serde_json::json!({
+                    "client_id": "client-a",
+                    "callback_uri": "https://rp.example/cb",
+                    "scope": "openid",
+                    "stage": "login",
+                }),
+            )
+            .await
+            .expect("park entry");
+
+        async fn post_request(service: &Service, body: serde_json::Value) -> Response {
+            salvo::test::TestClient::post("http://localhost/email/request")
+                .add_header("Host", DOMAIN, true)
+                .json(&body)
+                .send(service)
+                .await
+        }
+
+        // (1) Unknown / fabricated state → 400, no mail.
+        let mut res = post_request(
+            &service,
+            serde_json::json!({
+                "email": "h7-unknown@example.com",
+                "client_id": "client-a",
+                "state": "no-such-state",
+            }),
+        )
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap();
+        assert_eq!(body["ok"], false);
+        assert!(
+            body["msg"].as_str().unwrap_or_default().contains("authorization state"),
+            "{body}"
+        );
+
+        // (2) Live state but MISMATCHED client_id → 400.
+        let mut res = post_request(
+            &service,
+            serde_json::json!({
+                "email": "h7-mismatch@example.com",
+                "client_id": "client-b",
+                "state": "h7-email-state",
+            }),
+        )
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap();
+        assert!(
+            body["msg"].as_str().unwrap_or_default().contains("does not match"),
+            "{body}"
+        );
+
+        // (3) PARTIAL context (state without client_id) → 400, fail closed.
+        let mut res = post_request(
+            &service,
+            serde_json::json!({
+                "email": "h7-partial@example.com",
+                "state": "h7-email-state",
+            }),
+        )
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap();
+        assert!(
+            body["msg"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("incomplete authorization context"),
+            "{body}"
+        );
+
+        // (4) A VALID matching context passes the gate — it proceeds to mail
+        // processing (which may fail downstream in this mail-less env), but it
+        // is NOT refused as an unverifiable context.
+        let mut res = post_request(
+            &service,
+            serde_json::json!({
+                "email": "h7-valid@example.com",
+                "client_id": "client-a",
+                "state": "h7-email-state",
+            }),
+        )
+        .await;
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap();
+        let msg = body["msg"].as_str().unwrap_or_default();
+        assert!(
+            !msg.contains("authorization state")
+                && !msg.contains("does not match")
+                && !msg.contains("incomplete authorization context"),
+            "a valid context must clear the gate: {msg}"
+        );
+
+        // Consume the parked entry so it cannot leak into other tests.
+        crate::oidc::OIDC_AUTH_PENDING_CACHE
+            .get_one_shot(&"auth_pending:h7-email-state".to_string())
+            .await;
     }
 
     /// Mints the ceremony token exactly like `request` does (minus the email

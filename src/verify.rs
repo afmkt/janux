@@ -467,7 +467,18 @@ pub const SUDO_WINDOW_SEC: usize = 15 * 60;
 /// Whether the injected session was authenticated within the sudo window.
 /// A missing `auth_time` fails closed: without it the authentication's
 /// freshness cannot be proven.
+///
+/// M-12: a machine identity NEVER satisfies this gate. An API-key JWT is
+/// stamped `auth_time = now` at mint (the `jwt_authenticate` default — the
+/// issue path's `None` means "inert" only aspirationally), and API keys are
+/// accepted as sessions for ordinary API calls; without this `typ` refusal a
+/// leaked key would pass every sudo gate on the credential-mutating surfaces
+/// for 15 minutes after mint. The freshness proof must be something only a
+/// human ceremony produces — a key can never be one.
 pub fn session_is_fresh(data: &JwtVerify) -> bool {
+    if data.jwt_data.typ.as_deref() == Some(crate::db::API_KEY_TYP) {
+        return false;
+    }
     match data.auth_time {
         Some(auth_time) => {
             let now = jiff::Timestamp::now().as_second().max(0) as usize;
@@ -486,6 +497,40 @@ pub fn session_is_fresh(data: &JwtVerify) -> bool {
 pub fn mark_reauth_required(res: &mut Response) {
     res.status_code(StatusCode::FORBIDDEN);
     let _ = res.add_header(REAUTH_HEADER, "true", true);
+}
+
+/// M-13: the per-route "require fresh auth" hoop — the declarative step-up
+/// gate for destructive / lateral-movement BUILT-IN admin operations. Mount
+/// it AFTER the route's `protect_*` hoop (which injects the session) and
+/// after `audit`, so a gated REFUSAL still lands in the audit trail: a stale
+/// session attempting `user/delete` is exactly the theft signal the trail
+/// exists for.
+///
+/// The semantics are the G-132 credential-surface gate's, applied at the
+/// router instead of inside handlers: a fresh session proceeds; a stale one
+/// gets 403 + `X-Reauth-Required`; a machine identity (API-key `typ`) never
+/// proceeds (M-12 — [`session_is_fresh`] refuses that typ); no session at
+/// all fails closed (the route is misconfigured without its `protect_*`).
+#[handler]
+pub async fn require_fresh_auth(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+    ctrl: &mut FlowCtrl,
+) {
+    match depot.get_typed_mut::<JwtVerify>() {
+        Ok(v) if session_is_fresh(v) => {
+            ctrl.call_next(req, depot, res).await;
+        }
+        Ok(_) => {
+            mark_reauth_required(res);
+            res.render(Json(ApiProblem::forbidden()));
+        }
+        Err(_) => {
+            res.status_code(StatusCode::UNAUTHORIZED);
+            res.render(Json(ApiProblem::unauthorized()));
+        }
+    }
 }
 
 #[cfg(all(test, janux_internal_tests))]
@@ -607,6 +652,117 @@ mod tests {
             session_is_fresh(&verify_with_auth_time(Some(now_sec() + 120))),
             "clock skew into the future is tolerated like jwt verification does"
         );
+    }
+
+    /// M-12: a machine identity never satisfies the human freshness gate —
+    /// an API-key JWT is stamped `auth_time = now` at mint, and must be
+    /// refused even inside the window (it is accepted as a session for
+    /// ordinary API calls; the sudo gate is where the two worlds part).
+    #[test]
+    fn sudo_gate_rejects_api_key_typ() {
+        let mut v = verify_with_auth_time(Some(now_sec()));
+        v.jwt_data.typ = Some(crate::db::API_KEY_TYP.to_string());
+        assert!(
+            !session_is_fresh(&v),
+            "a freshly-stamped API key must not pass the sudo gate"
+        );
+    }
+
+    // ── M-13: the per-route "require fresh auth" hoop ─────────────────
+
+    #[handler]
+    async fn inject_fresh_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        depot.insert_typed(verify_with_auth_time(Some(now_sec())));
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    #[handler]
+    async fn inject_stale_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        depot.insert_typed(verify_with_auth_time(Some(
+            now_sec() - SUDO_WINDOW_SEC - 60,
+        )));
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    #[handler]
+    async fn inject_apikey_session(
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        let mut v = verify_with_auth_time(Some(now_sec()));
+        v.jwt_data.typ = Some(crate::db::API_KEY_TYP.to_string());
+        depot.insert_typed(v);
+        ctrl.call_next(req, depot, res).await;
+    }
+
+    #[handler]
+    async fn ok_probe(_req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        res.status_code(StatusCode::OK);
+    }
+
+    fn hoop_service<H: salvo::Handler + 'static>(injector: H) -> Service {
+        Service::new(
+            Router::new().push(
+                Router::with_path("x")
+                    .hoop(injector)
+                    .hoop(require_fresh_auth)
+                    .get(ok_probe),
+            ),
+        )
+    }
+
+    /// The hoop's four answers: a fresh session proceeds; a stale one gets
+    /// 403 + `X-Reauth-Required`; a machine identity never proceeds (M-12);
+    /// no session at all fails closed.
+    #[tokio::test]
+    async fn require_fresh_auth_hoop_gates_stale_and_machine_sessions() {
+        // Fresh → proceeds.
+        let res = salvo::test::TestClient::get("http://localhost/x")
+            .send(&hoop_service(inject_fresh_session))
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+
+        // Stale → 403 + the machine-readable re-auth signal.
+        let res = salvo::test::TestClient::get("http://localhost/x")
+            .send(&hoop_service(inject_stale_session))
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::FORBIDDEN);
+        assert_eq!(
+            res.headers()
+                .get(crate::verify::REAUTH_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("true"),
+            "the 403 must carry the re-auth signal"
+        );
+
+        // API key, fresh timestamp → still refused (M-12: machine identities
+        // never satisfy the human gate).
+        let res = salvo::test::TestClient::get("http://localhost/x")
+            .send(&hoop_service(inject_apikey_session))
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::FORBIDDEN);
+
+        // No session → fail closed.
+        let service = Service::new(
+            Router::new()
+                .push(Router::with_path("x").hoop(require_fresh_auth).get(ok_probe)),
+        );
+        let res = salvo::test::TestClient::get("http://localhost/x")
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::UNAUTHORIZED);
     }
 
     /// G-139: the canonical session cookie carries the H5/G-111 attribute

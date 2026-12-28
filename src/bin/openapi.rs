@@ -23,14 +23,14 @@ pub mod scim;
 #[path = "../email.rs"]
 pub mod email;
 
+#[path = "../admin.rs"]
+pub mod admin;
 #[path = "../mailer.rs"]
 pub mod mailer;
 #[path = "../server.rs"]
 pub mod server;
 #[path = "../verify.rs"]
 pub mod verify;
-#[path = "../admin.rs"]
-pub mod admin;
 
 #[path = "../user.rs"]
 pub mod user;
@@ -106,6 +106,9 @@ mod seed;
 
 #[path = "../domain.rs"]
 mod domain;
+
+#[path = "../dns.rs"]
+mod dns;
 
 #[path = "../driver.rs"]
 mod driver;

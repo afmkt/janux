@@ -62,6 +62,12 @@ hex = "*"
 # hard resolver error ("depends on crate reqwest v0.12.28 multiple times
 # with different names"). janux's code compiles against the 0.13 API.
 reqwest = "0.13"
+# DNS TXT lookups for the domain-ownership challenge (src/dns.rs): a domain
+# added through the admin API is only routed once the tenant proves control
+# of the name by publishing `_janux-challenge.<domain> TXT janux-verify=<token>`.
+# Pinned to the 0.26 family already in the tree (transitive via hyper-util) so
+# no second resolver instance compiles; default features = system-config + tokio.
+hickory-resolver = "0.26"
 urlencoding = "*"
 rand = "0.10.1"
 tera = "2.0.0"

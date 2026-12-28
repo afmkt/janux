@@ -457,7 +457,7 @@ pub async fn request(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             Some(mut tenant) => crate::captcha::required(&mut tenant).await,
             None => false,
         };
-        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()) {
+        if captcha_required && let Err(e) = crate::captcha::verify(req_request.captcha.as_deref()).await {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(MobileResponse {
                 ok: false,
@@ -641,11 +641,17 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         // code just issued to the legitimate user.
         let key = crate::utils::verify_gate_key(&domain, &verify_reqest.mobile);
         if !crate::utils::verify_gate_allows(&key).await {
-            res.status_code(StatusCode::TOO_MANY_REQUESTS);
+            // M-10: UNIFORM response — a locked account is indistinguishable
+            // from a wrong-code failure (same 401 + the same generic body the
+            // failure tail renders), so the 429/401 split cannot be used as an
+            // MFA-presence oracle. `err_msg` is still empty here, matching the
+            // failure tail's `format!("Unauthorized: {}", err_msg)` exactly.
+            // The gate still runs BEFORE the one-shot code is consumed.
+            res.status_code(StatusCode::UNAUTHORIZED);
             res.render(Json(MobileResponse {
                 ok: false,
-                code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                msg: "Too many failed attempts; try again later".to_string(),
+                code: StatusCode::UNAUTHORIZED.as_u16(),
+                msg: format!("Unauthorized: {}", err_msg),
                 jwt: None,
             }));
             return;
@@ -2085,8 +2091,8 @@ mod tests {
         .await;
         assert_eq!(
             status,
-            StatusCode::TOO_MANY_REQUESTS,
-            "a locked-out account must be refused before the code is checked"
+            StatusCode::UNAUTHORIZED,
+            "a locked-out account must be refused (uniform 401, M-10) before the code is checked"
         );
 
         // The gated attempt must not have consumed the one-shot code:

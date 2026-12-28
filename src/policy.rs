@@ -646,10 +646,15 @@ impl Tenant {
         // toasty cannot filter on the list-typed `resource` column, so
         // select the (domain, role) candidates and match in Rust, deleting
         // by primary key.
+        // M-16: scope the candidate query by tenant_id too — a row with a
+        // FOREIGN tenant_id but the caller's domain (seed misassignment,
+        // migration artifact, future bug) must not be deletable by this
+        // domain's owner. `role_delete` and `policy_seed` already scope.
         let candidates = Policy::filter(
             Policy::fields()
-                .domain_id()
-                .eq(domain)
+                .tenant_id()
+                .eq(&self.name)
+                .and(Policy::fields().domain_id().eq(domain))
                 .and(Policy::fields().role_id().eq(&role.id)),
         )
         .exec(&mut self.database)

@@ -173,6 +173,41 @@ working in-process TLS route is static `cert`/`key` paths (or terminate TLS at
 a reverse proxy, the usual deployment shape — bind janux to plain HTTP behind
 it).
 
+### Domain ownership verification (runtime-added domains)
+
+Domains listed in `janux.toml` are trusted: the config file IS the ownership
+proof and they seed as `verified`. Domains added at runtime through
+`admin/domain/create` go through a **DNS TXT challenge** instead — domain ids
+are global routing keys, and an unproven claim would serve that hostname's
+login page and OIDC issuer to everyone who reaches it:
+
+- A candidate that is a **label-aligned subdomain of one of the tenant's
+  VERIFIED domains** (`app.example.com` under a verified `example.com`) joins
+  immediately — state `verified`, routed, no challenge. Substring traps
+  (`notexample.com`, `example.com.evil.com`) never qualify, and a *pending*
+  domain never parents anything: only proven ownership does.
+- **Everything else** is created `pending`: the row exists but is never routed
+  and serves nothing, and the response (plus `admin/domain/challenge`, and the
+  console's Domains tab) hands over the record to publish:
+
+  ```text
+  _janux-challenge.example-new.com.  TXT  "janux-verify=<token>"
+  ```
+
+- `admin/domain/verify` (or the console's **Verify** button) resolves that
+  name; a matching value flips the domain to `verified` and seats the router.
+  The token is spent at verification; `domain/challenge` with `rotate: true`
+  re-issues one.
+
+Guards: shape validation before any row exists (valid DNS labels only —
+underscores are impossible, so no domain can shadow a challenge name);
+case/trailing-dot normalization (the router matches exactly, so `Example.COM`
+would be a second, squattable name otherwise); a pending cap of 10 per
+tenant; `domain/verify` rides a tighter per-IP limiter than the rest of the
+admin subtree (every call is a real DNS lookup); and a seed entry whose domain
+id is already registered to ANOTHER tenant now fails the boot loudly instead
+of drifting over the foreign row (`Domain.id` is a global primary key).
+
 ### `roles` — the tenant's role catalog
 
 ```toml
@@ -602,6 +637,9 @@ in the [customization guide](customization-guide.md#troubleshooting)).
     boot.
 15. **`debug` and `disable_rate_limits` are never production knobs** — the
     first leaks gate internals, the second removes every abuse brake.
+16. **Runtime-added domains are `pending` until their DNS TXT challenge
+    verifies** — pending means never routed, not "slower". Subdomains of a
+    verified domain skip the challenge entirely.
 
 ## Troubleshooting
 
@@ -620,6 +658,8 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 | `/app` forward-auth never gates | `trust_forwarded_headers = false`, or no policy rows | enable behind a header-overwriting proxy; seed `{ resource = "/app", role = … }` grants |
 | Second "Continue with X" button appeared | provider re-seeded with changed `client_id`/`issuer_url` | new row = new button; remove the old provider via the admin UI |
 | Deactivated client came back after restart | `on_conflict = "update"` resurrects from the file | remove the `[[seed.oauth2_clients]]` entry to keep it dead |
+| Runtime-added domain never serves traffic | it is `pending` — the DNS TXT challenge was not published/verified | console Domains tab → Record → publish → Verify (or `admin/domain/verify`); `pending` domains are intentionally unrouted |
+| Boot dies on `domain '…' is already registered to tenant '…'` | two seed entries claim one domain id (global PK) | make the tenants' domain lists disjoint, or remove the owning tenant's domain first |
 
 ## Reference
 
@@ -634,4 +674,5 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 | Seed tables | `src/seed.rs`, `src/domain.rs`, `src/user.rs`, `src/policy.rs`, `src/config.rs` |
 | Mail backend selection | `src/mailer.rs` (`build_mailer`) |
 | Boot sequence | `src/main.rs` |
+| Domain ownership challenge (pending → verified) | `src/dns.rs`, `src/domain.rs`, `src/admin.rs` |
 | RBAC field docs + policy notes | `src/policy.rs` (`PolicyDTO`), example template `janux.example.toml` |

@@ -3,6 +3,7 @@ use anyhow::Result;
 use std::sync::LazyLock;
 
 use salvo::http::StatusCode;
+use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,18 @@ pub static OIDC_AUTH_PENDING_CACHE: LazyLock<EphemCache<String, serde_json::Valu
 
 pub static OIDC_TOKEN_CACHE: LazyLock<EphemCache<String, serde_json::Value>> =
     LazyLock::new(|| EphemCache::new("oidc_tokens", Some(3600)));
+
+/// H-7: the browser-binding cookie for a parked `/authorize` flow — the
+/// `/authorize` twin of the social link dance's `LINK_BIND_COOKIE`. A
+/// login-stage pending entry parks a fresh secret AND this HttpOnly cookie
+/// (set on the 302 to `/login`) carries it to the browser that STARTED the
+/// flow; `authorize_resume` requires the cookie back before letting ANY
+/// session consume the entry. A stranger who completes someone else's
+/// parked authorize (the magic-link URL carries only the CSRF `state`) has
+/// no matching cookie and is refused — the resume twin of the login CSRF
+/// the link flow's bind cookie blocks. Path-scoped to `/authorize` so it
+/// rides the 302 and comes back on `/authorize/resume` and nowhere foreign.
+pub const AUTH_BIND_COOKIE: &str = "janux_auth_bind";
 
 /// OAuth 2.0 Device Authorization Grant type (RFC 8628).
 pub const GRANT_TYPE_DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -189,6 +202,10 @@ async fn store_auth_pending(
     // follows, so whoever completes it owns the flow (the protection there
     // is the unguessable server-random key).
     park_user: Option<&str>,
+    // H-7: the browser-binding secret for a login-stage entry (the
+    // `AUTH_BIND_COOKIE` value parked alongside it). `None` for consent
+    // entries — they are bound to the session user via `park_user` instead.
+    bind: Option<&str>,
 ) -> Result<(), String> {
     let entry = serde_json::json!({
         "client_id": client_id,
@@ -200,6 +217,7 @@ async fn store_auth_pending(
         "code_challenge_method": pkce.map(|(m, _)| m),
         "stage": stage,
         "park_user": park_user,
+        "bind": bind,
         "created_at": Timestamp::now().as_second(),
     });
     let key = format!("auth_pending:{csrf_state}");
@@ -1263,7 +1281,12 @@ async fn authorize_flow(
             // (URLs, Referer, history) and may be observable or guessable
             // outside it. The RP state rides inside the entry and is
             // echoed back on the callback.
+            // H-7: the bind secret rides the entry AND the AUTH_BIND_COOKIE
+            // on the 302 to /login — the browser that STARTS the flow is the
+            // only browser `authorize_resume` will let finish it (the resume
+            // twin of the social link dance's bind cookie).
             let csrf_state = random_urlsafe_string();
+            let bind = random_urlsafe_string();
             if store_auth_pending(
                 &csrf_state,
                 client_id,
@@ -1274,6 +1297,7 @@ async fn authorize_flow(
                 pkce.as_ref(),
                 "login",
                 None,
+                Some(&bind),
             )
             .await
             .is_err()
@@ -1296,6 +1320,25 @@ async fn authorize_flow(
             if crate::utils::get_jwt(req).is_some() {
                 loc.push_str("&error=session_expired");
             }
+            // The bind cookie rides the initiation 302 (same-origin
+            // response, so it is stored), then travels on the magic-link
+            // round-trip back to `/authorize/resume` — `Lax` sends it on
+            // same-origin requests and nowhere foreign.
+            //
+            // `Secure` is scheme-aware: set under https (production), unset
+            // under http (local dev / the conformance harness, where a Secure
+            // cookie is never sent back over plaintext and the resume could
+            // not complete). The binding secret's strength is its
+            // unguessability + HttpOnly + short entry TTL, not the flag; the
+            // flag only governs plaintext transit, which http does not have.
+            let secure = crate::utils::get_scheme(req, state_h) == "https";
+            let cookie = Cookie::build((AUTH_BIND_COOKIE, bind))
+                .path("/authorize")
+                .http_only(true)
+                .secure(secure)
+                .same_site(SameSite::Lax)
+                .build();
+            res.add_cookie(cookie);
             redirect_to(res, &loc);
             return;
         }
@@ -1342,6 +1385,9 @@ async fn authorize_flow(
                         pkce.as_ref(),
                         "consent",
                         Some(&user_id),
+                        // H-7: consent entries bind to the session user
+                        // (`park_user`), not to a browser cookie.
+                        None,
                     )
                     .await
                     .is_err()
@@ -1472,6 +1518,31 @@ pub async fn authorize_resume(req: &mut Request, depot: &mut Depot, res: &mut Re
         return;
     }
 
+    // H-7(b): a login-stage entry is bound to the browser that STARTED
+    // /authorize — the AUTH_BIND_COOKIE set on the 302 to /login must come
+    // back on this resume. A resume from a DIFFERENT browser (a stranger
+    // completing someone else's parked flow, armed only with the CSRF `state`
+    // from a magic-link URL) has no matching cookie and is refused; fail
+    // closed. Consent-stage entries carry no bind — `park_user` above IS their
+    // binding. This is the resume twin of the social link dance's bind cookie.
+    if pending["stage"].as_str() == Some("login") {
+        let bind_ok = match (pending["bind"].as_str(), req.cookie(AUTH_BIND_COOKIE)) {
+            (Some(expected), Some(c)) => {
+                constant_time_eq(expected.as_bytes(), c.value().as_bytes())
+            }
+            _ => false,
+        };
+        if !bind_ok {
+            tracing::warn!("authorize resume refused: missing or mismatched bind cookie");
+            render_redirect_json(
+                res,
+                StatusCode::BAD_REQUEST,
+                "/login?error=invalid_state".to_string(),
+            );
+            return;
+        }
+    }
+
     let client_id = pending["client_id"]
         .as_str()
         .unwrap_or_default()
@@ -1527,89 +1598,52 @@ pub async fn authorize_resume(req: &mut Request, depot: &mut Depot, res: &mut Re
     }
 
     let user_id = verify.jwt_data.user.clone();
-    let mfa = verify.jwt_data.mfa.clone();
-    let auth_time = verify
-        .auth_time
-        .unwrap_or_else(|| Timestamp::now().as_second() as usize);
 
-    match tenant.auth_grant_find(&user_id, &client_id).await {
-        Ok(Some(grant)) if scopes_cover(&grant.scope, &requested_scope) => {
-            match issue_authorization_code(
-                &mut tenant,
-                &client_id,
-                &callback_uri,
-                &user_id,
-                &requested_scope,
-                nonce.as_deref(),
-                pkce,
-                &mfa,
-                auth_time,
-            )
-            .await
-            {
-                Ok(code) => render_redirect_json(
-                    res,
-                    StatusCode::OK,
-                    callback_url_with_code(
-                        &callback_uri,
-                        &code,
-                        rp_state.as_deref(),
-                        Some(&requested_scope),
-                    ),
-                ),
-                Err(msg) => render_redirect_json(
-                    res,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    oauth2_error_url("/error", "server_error", &msg, rp_state.as_deref()),
-                ),
-            }
-        }
-        Ok(_) => {
-            // server-random key, bound to the resuming session's user.
-            let csrf = random_urlsafe_string();
-            if store_auth_pending(
-                &csrf,
-                &client_id,
-                &callback_uri,
-                &requested_scope,
-                rp_state.as_deref(),
-                nonce.as_deref(),
-                pkce.as_ref(),
-                "consent",
-                Some(&user_id),
-            )
-            .await
-            .is_err()
-            {
-                render_redirect_json(
-                    res,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    oauth2_error_url(
-                        "/error",
-                        "server_error",
-                        "Failed to store pending consent request",
-                        rp_state.as_deref(),
-                    ),
-                );
-                return;
-            }
-            render_redirect_json(
-                res,
-                StatusCode::OK,
-                format!("/consent?state={}", urlencoding::encode(&csrf)),
-            );
-        }
-        Err(e) => render_redirect_json(
+    // H-7(c)/(d): resume NEVER issues a code silently — not even when an
+    // existing grant covers the requested scope. Every resume re-parks for a
+    // consent round-trip, so the resuming user gives a FRESH confirmation
+    // rather than a parked flow (which a stranger may have initiated) completing
+    // without them. This severs the persistent-takeover pipeline: a grant wonked
+    // by one engineered approval no longer enables silent re-issue on the next
+    // resume. The normal /authorize-with-session SSO path (silent skip when a
+    // grant exists) is untouched — this is specific to the post-login resume
+    // endpoint. `mfa`/`auth_time` are not needed here: `consent_submit`
+    // re-validates the session at issue time.
+    let csrf = random_urlsafe_string();
+    if store_auth_pending(
+        &csrf,
+        &client_id,
+        &callback_uri,
+        &requested_scope,
+        rp_state.as_deref(),
+        nonce.as_deref(),
+        pkce.as_ref(),
+        "consent",
+        Some(&user_id),
+        // H-7: consent entries bind to the session user (`park_user`), not a
+        // browser cookie.
+        None,
+    )
+    .await
+    .is_err()
+    {
+        render_redirect_json(
             res,
             StatusCode::INTERNAL_SERVER_ERROR,
             oauth2_error_url(
                 "/error",
                 "server_error",
-                &format!("Failed to query consent grants: {e}"),
+                "Failed to store pending consent request",
                 rp_state.as_deref(),
             ),
-        ),
+        );
+        return;
     }
+    render_redirect_json(
+        res,
+        StatusCode::OK,
+        format!("/consent?state={}", urlencoding::encode(&csrf)),
+    );
 }
 
 #[endpoint(
@@ -7310,6 +7344,143 @@ mod tests {
             res.status_code,
             Some(StatusCode::UNAUTHORIZED),
             "a sibling-domain token must not drive this domain's flow"
+        );
+    }
+
+    // ── H-7: parked-/authorize browser binding + no silent resume codes ───
+
+    /// Park a login-stage `/authorize` entry directly (no HTTP hop) and
+    /// return `(csrf_state, bind)`. `bind` is the secret the
+    /// `AUTH_BIND_COOKIE` must carry back for a resume to be accepted.
+    async fn park_login_authorize() -> (String, String) {
+        let csrf = random_urlsafe_string();
+        let bind = random_urlsafe_string();
+        store_auth_pending(
+            &csrf,
+            "rp-g93",
+            "https://rp.example/cb",
+            "openid",
+            Some("st1"),
+            None,
+            None,
+            "login",
+            None,
+            Some(&bind),
+        )
+        .await
+        .expect("park login entry");
+        (csrf, bind)
+    }
+
+    fn resume_service(state: crate::server::ServerState) -> Service {
+        Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state))
+                .push(Router::with_path("authorize/resume").post(authorize_resume)),
+        )
+    }
+
+    async fn resume_json(mut res: Response) -> serde_json::Value {
+        serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap()
+    }
+
+    /// H-7(b): a login-stage resume requires the bind cookie of the browser
+    /// that STARTED `/authorize`. A stranger's session completing someone
+    /// else's parked flow — armed only with the CSRF `state` lifted from a
+    /// magic-link URL — has no matching cookie and is refused. This is the
+    /// resume twin of the social link dance's bind cookie, and it is what
+    /// severs the H-7 ATO chain at its root.
+    #[tokio::test]
+    async fn authorize_resume_without_bind_cookie_is_refused() {
+        let (state, _tmp, _svc) = authorize_env().await;
+        let (csrf, _bind) = park_login_authorize().await;
+        let session = alice_session(&state, None).await;
+        let service = resume_service(state.clone());
+
+        let res = salvo::test::TestClient::post(format!(
+            "http://localhost/authorize/resume?state={csrf}"
+        ))
+        .add_header("Host", "localhost", true)
+        .add_header("Authorization", format!("Bearer {session}"), true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::BAD_REQUEST));
+        let body = resume_json(res).await;
+        assert_eq!(body["redirect"], "/login?error=invalid_state");
+    }
+
+    /// H-7(b) legitimate path: the initiating browser's resume carries the
+    /// bind cookie and proceeds — to the consent screen (H-7(c)), never to a
+    /// silent code.
+    #[tokio::test]
+    async fn authorize_resume_with_bind_cookie_reaches_consent() {
+        let (state, _tmp, _svc) = authorize_env().await;
+        let (csrf, bind) = park_login_authorize().await;
+        let session = alice_session(&state, None).await;
+        let service = resume_service(state.clone());
+
+        let res = salvo::test::TestClient::post(format!(
+            "http://localhost/authorize/resume?state={csrf}"
+        ))
+        .add_header("Host", "localhost", true)
+        .add_header("Authorization", format!("Bearer {session}"), true)
+        .add_header("Cookie", format!("{AUTH_BIND_COOKIE}={bind}"), true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        let body = resume_json(res).await;
+        let redirect = body["redirect"].as_str().unwrap_or_default();
+        assert!(
+            redirect.starts_with("/consent?state="),
+            "a bound resume re-parks at consent: {redirect}"
+        );
+    }
+
+    /// H-7(c)/(d): an EXISTING grant must not let a resume silently issue a
+    /// code. Before the fix this returned a code redirect to the RP callback
+    /// (the persistent-takeover pipeline: one engineered approval → silent
+    /// re-issue forever). Now every resume routes through consent.
+    #[tokio::test]
+    async fn authorize_resume_with_existing_grant_still_requires_consent() {
+        let (state, _tmp, _svc) = authorize_env().await;
+        // Alice already consented to rp-g93 for `openid`.
+        {
+            let mut tenant = state.storage.tenant_by_id("test-tenant").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            tenant
+                .auth_grant_create(
+                    &uuid::Uuid::new_v4().to_string(),
+                    "rp-g93",
+                    &alice.id.to_string(),
+                    "openid",
+                    "h7-preexisting-code-hash",
+                    Timestamp::now(),
+                )
+                .await
+                .expect("grant");
+        }
+        let (csrf, bind) = park_login_authorize().await;
+        let session = alice_session(&state, None).await;
+        let service = resume_service(state.clone());
+
+        let res = salvo::test::TestClient::post(format!(
+            "http://localhost/authorize/resume?state={csrf}"
+        ))
+        .add_header("Host", "localhost", true)
+        .add_header("Authorization", format!("Bearer {session}"), true)
+        .add_header("Cookie", format!("{AUTH_BIND_COOKIE}={bind}"), true)
+        .send(&service)
+        .await;
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        let body = resume_json(res).await;
+        let redirect = body["redirect"].as_str().unwrap_or_default();
+        assert!(
+            redirect.starts_with("/consent?state="),
+            "resume with an existing grant must NOT silently issue a code: {redirect}"
+        );
+        assert!(
+            !redirect.contains("rp.example"),
+            "no code is redirected to the RP callback: {redirect}"
         );
     }
 

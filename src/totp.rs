@@ -719,7 +719,7 @@ pub async fn onboard(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             Some(mut tenant) => crate::captcha::required(&mut tenant).await,
             None => false,
         };
-        if captcha_required && let Err(e) = crate::captcha::verify(body.captcha.as_deref()) {
+        if captcha_required && let Err(e) = crate::captcha::verify(body.captcha.as_deref()).await {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(ApiProblem::bad_request(&e)));
             return;
@@ -930,10 +930,14 @@ async fn verify_totp(
                 // the token just issued to the legitimate user.
                 let key = crate::utils::verify_gate_key(domain, &uid);
                 if !crate::utils::verify_gate_allows(&key).await {
-                    res.status_code(StatusCode::TOO_MANY_REQUESTS);
-                    res.render(Json(ApiProblem::too_many_requests(
-                        "Too many failed attempts; try again later",
-                    )));
+                    // M-10: UNIFORM response — a locked account must be
+                    // indistinguishable from a wrong-code or no-TOTP failure
+                    // (same 401 + same body as the failure tail below), so the
+                    // 429/401 split can no longer be used as an MFA-presence
+                    // oracle. The gate still runs BEFORE the code is checked,
+                    // so a locked-out attacker cannot burn a one-shot code.
+                    res.status_code(StatusCode::UNAUTHORIZED);
+                    res.render(Json(ApiProblem::unauthorized()));
                     return;
                 }
                 gate_key = Some(key);
@@ -2055,7 +2059,11 @@ mod tests {
             &serde_json::json!({ "user": subject.clone(), "code": "000000" }),
         )
         .await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "gate runs first");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "M-10: the locked gate answers uniformly (401), and still runs first"
+        );
 
         let (_status, body) =
             post_enroll(&service, &serde_json::json!({ "name": "device1" })).await;
@@ -2069,8 +2077,8 @@ mod tests {
         .await;
         assert_eq!(
             status,
-            StatusCode::TOO_MANY_REQUESTS,
-            "a locked-out account must be refused before the token is consumed"
+            StatusCode::UNAUTHORIZED,
+            "a locked-out account must be refused (uniform 401) before the token is consumed"
         );
 
         // The gated attempt must not have consumed the enrollment token:

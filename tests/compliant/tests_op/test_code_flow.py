@@ -41,13 +41,19 @@ def test_full_code_flow_with_pkce_s256(janux_env, registered_client, flow, jwks)
     assert claims.get("auth_time"), "auth_time is advertised in claims_supported"
 
 
-def test_consent_not_repeated_for_existing_grant(janux_env, flow):
+def test_resume_requires_consent_even_with_existing_grant(janux_env, flow):
+    # H-7(c)/(d): the post-login RESUME path never issues a code silently.
+    # Even for an unrevoked covering grant it re-presents the consent screen,
+    # so a grant wonked by one engineered approval cannot become a silent
+    # re-issue pipeline. (Silent SSO for granted clients remains on the
+    # /authorize-with-session path, which this magic-link harness does not
+    # exercise.)
     user = unique_user(janux_env.domain)
     first = flow(user=user, exchange=False)
     assert first.consent_shown
     second = flow(user=user, exchange=False)
-    assert not second.consent_shown, (
-        "an unrevoked covering grant must skip the consent screen"
+    assert second.consent_shown, (
+        "resume must require fresh confirmation even with an existing grant (H-7c)"
     )
 
 

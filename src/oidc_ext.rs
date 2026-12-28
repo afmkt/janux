@@ -1037,6 +1037,14 @@ async fn deliver_backchannel_task(
     };
     let delivered = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        // M-3: never follow redirects. The delivery target is a
+        // REGISTERED backchannel_logout_uri, but a registered (or compromised)
+        // endpoint can 302 the logout token to an internal/plaintext host
+        // (e.g. `http://169.254.169.254/…`) — the https-only check is
+        // registration-time only, and reqwest's default Limited(10) policy
+        // would POST the token along. `Policy::none()` makes a redirect a
+        // non-success delivery instead of an SSRF relay.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(client) => client

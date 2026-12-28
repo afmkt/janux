@@ -9,6 +9,41 @@ export type OpenapiAdminAddDomain = {
     tenant: string;
 };
 
+/**
+ * Outcome of `domain/create`: a domain that is a label-aligned subdomain of
+ * one of the tenant's VERIFIED domains is `verified` immediately (no
+ * challenge); anything else is `pending` and carries the record to publish.
+ */
+export type OpenapiAdminAddDomainResponse = {
+    challenge?: (null | OpenapiAdminChallengeRecord) & unknown;
+    domain: string;
+    /**
+     * `"verified"` = routed and live; `"pending"` = not routed until the
+     * DNS TXT challenge matches.
+     */
+    state: string;
+};
+
+/**
+ * The DNS record a pending domain must publish to be verified
+ * (`crate::dns`): add it at the registrar/DNS provider for the domain, then
+ * call `admin/domain/verify`.
+ */
+export type OpenapiAdminChallengeRecord = {
+    /**
+     * Record type (always `TXT`).
+     */
+    kind: string;
+    /**
+     * Record name: `_janux-challenge.<domain>`.
+     */
+    name: string;
+    /**
+     * Record value: `janux-verify=<token>`.
+     */
+    value: string;
+};
+
 export type OpenapiAdminDeleteDomain = {
     domain: string;
     tenant: string;
@@ -16,6 +51,39 @@ export type OpenapiAdminDeleteDomain = {
 
 export type OpenapiAdminDeleteTenant = {
     name: string;
+};
+
+export type OpenapiAdminDomainChallengeRequest = {
+    domain: string;
+    /**
+     * Replace the active token instead of re-displaying it (useful after a
+     * record was published with a stale value, or to invalidate one).
+     */
+    rotate?: boolean;
+};
+
+/**
+ * One listed domain: the id plus its verification state, so the console can
+ * show pending challenges instead of a flat name list.
+ */
+export type OpenapiAdminDomainEntry = {
+    id: string;
+    /**
+     * `false` = pending DNS challenge: the domain is NOT routed yet.
+     */
+    verified: boolean;
+};
+
+export type OpenapiAdminDomainStateResponse = {
+    domain: string;
+    /**
+     * `"verified"` — the domain is routed and live.
+     */
+    state: string;
+};
+
+export type OpenapiAdminDomainVerifyRequest = {
+    domain: string;
 };
 
 export type OpenapiAdminNewTenant = {
@@ -1091,6 +1159,21 @@ export type OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__ = {
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_openapiAdminAddDomainResponse_ = {
+    data: OpenapiAdminAddDomainResponse;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiAdminChallengeRecord_ = {
+    data: OpenapiAdminChallengeRecord;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiAdminDomainStateResponse_ = {
+    data: OpenapiAdminDomainStateResponse;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_openapiApikeyApiKeyData_ = {
     data: OpenapiApikeyApiKeyData;
     ok: boolean;
@@ -1128,6 +1211,11 @@ export type OpenapiUtilsApiResponse_openapiProvisionScimTargetEntry_ = {
 
 export type OpenapiUtilsApiResponse_openapiUtilsPage_String__ = {
     data: OpenapiUtilsPage_String_;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiAdminDomainEntry__ = {
+    data: OpenapiUtilsPage_openapiAdminDomainEntry_;
     ok: boolean;
 };
 
@@ -1187,6 +1275,17 @@ export type OpenapiUtilsApiResponse_openapiVerifySessionInfo_ = {
  */
 export type OpenapiUtilsPage_String_ = {
     items: Array<string>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
+export type OpenapiUtilsPage_openapiAdminDomainEntry_ = {
+    items: Array<OpenapiAdminDomainEntry>;
     limit: number;
     next_offset?: number | null;
     offset: number;
@@ -1645,6 +1744,31 @@ export type OpenapiCaptchaSetConfigResponses = {
 
 export type OpenapiCaptchaSetConfigResponse = OpenapiCaptchaSetConfigResponses[keyof OpenapiCaptchaSetConfigResponses];
 
+export type OpenapiAdminDomainChallengeData = {
+    body: OpenapiAdminDomainChallengeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/domain/challenge';
+};
+
+export type OpenapiAdminDomainChallengeErrors = {
+    /**
+     * Unknown, foreign, or already-verified domain
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiAdminDomainChallengeError = OpenapiAdminDomainChallengeErrors[keyof OpenapiAdminDomainChallengeErrors];
+
+export type OpenapiAdminDomainChallengeResponses = {
+    /**
+     * The challenge record
+     */
+    200: OpenapiUtilsApiResponse_openapiAdminChallengeRecord_;
+};
+
+export type OpenapiAdminDomainChallengeResponse = OpenapiAdminDomainChallengeResponses[keyof OpenapiAdminDomainChallengeResponses];
+
 export type OpenapiAdminAddDomainData = {
     body: OpenapiAdminAddDomain;
     path?: never;
@@ -1654,7 +1778,7 @@ export type OpenapiAdminAddDomainData = {
 
 export type OpenapiAdminAddDomainErrors = {
     /**
-     * Bad request
+     * Refused: empty/malformed domain, foreign tenant, already registered, or pending cap
      */
     400: OpenapiUtilsApiProblem;
 };
@@ -1663,12 +1787,12 @@ export type OpenapiAdminAddDomainError = OpenapiAdminAddDomainErrors[keyof Opena
 
 export type OpenapiAdminAddDomainResponses = {
     /**
-     * Domain created successfully
+     * Domain created (verified or pending)
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse_openapiAdminAddDomainResponse_;
 };
 
-export type OpenapiAdminAddDomainResponse = OpenapiAdminAddDomainResponses[keyof OpenapiAdminAddDomainResponses];
+export type OpenapiAdminAddDomainResponse2 = OpenapiAdminAddDomainResponses[keyof OpenapiAdminAddDomainResponses];
 
 export type OpenapiAdminDeleteDomainData = {
     body: OpenapiAdminDeleteDomain;
@@ -1722,12 +1846,37 @@ export type OpenapiAdminAllDomainsError = OpenapiAdminAllDomainsErrors[keyof Ope
 
 export type OpenapiAdminAllDomainsResponses = {
     /**
-     * All domain names of the tenant
+     * All domains of the tenant with their verification state
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_String__;
+    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiAdminDomainEntry__;
 };
 
 export type OpenapiAdminAllDomainsResponse = OpenapiAdminAllDomainsResponses[keyof OpenapiAdminAllDomainsResponses];
+
+export type OpenapiAdminDomainVerifyData = {
+    body: OpenapiAdminDomainVerifyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/domain/verify';
+};
+
+export type OpenapiAdminDomainVerifyErrors = {
+    /**
+     * Challenge missing, unmatched, or lookup failed
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiAdminDomainVerifyError = OpenapiAdminDomainVerifyErrors[keyof OpenapiAdminDomainVerifyErrors];
+
+export type OpenapiAdminDomainVerifyResponses = {
+    /**
+     * Domain verified and routed
+     */
+    200: OpenapiUtilsApiResponse_openapiAdminDomainStateResponse_;
+};
+
+export type OpenapiAdminDomainVerifyResponse = OpenapiAdminDomainVerifyResponses[keyof OpenapiAdminDomainVerifyResponses];
 
 export type OpenapiDriverAdminEmailDriverDeleteData = {
     body?: never;

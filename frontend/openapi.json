@@ -16,6 +16,63 @@
         ],
         "type": "object"
       },
+      "openapi.admin.AddDomainResponse": {
+        "description": "Outcome of `domain/create`: a domain that is a label-aligned subdomain of\none of the tenant's VERIFIED domains is `verified` immediately (no\nchallenge); anything else is `pending` and carries the record to publish.",
+        "properties": {
+          "challenge": {
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/openapi.admin.ChallengeRecord"
+                  }
+                ]
+              },
+              {
+                "description": "The challenge record — `Some` exactly while `state == \"pending\"`."
+              }
+            ]
+          },
+          "domain": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`\"verified\"` = routed and live; `\"pending\"` = not routed until the\nDNS TXT challenge matches.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "state"
+        ],
+        "type": "object"
+      },
+      "openapi.admin.ChallengeRecord": {
+        "description": "The DNS record a pending domain must publish to be verified\n(`crate::dns`): add it at the registrar/DNS provider for the domain, then\ncall `admin/domain/verify`.",
+        "properties": {
+          "kind": {
+            "description": "Record type (always `TXT`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Record name: `_janux-challenge.<domain>`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Record value: `janux-verify=<token>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
       "openapi.admin.DeleteDomain": {
         "properties": {
           "domain": {
@@ -39,6 +96,65 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "openapi.admin.DomainChallengeRequest": {
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "rotate": {
+            "description": "Replace the active token instead of re-displaying it (useful after a\nrecord was published with a stale value, or to invalidate one).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "type": "object"
+      },
+      "openapi.admin.DomainEntry": {
+        "description": "One listed domain: the id plus its verification state, so the console can\nshow pending challenges instead of a flat name list.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "verified": {
+            "description": "`false` = pending DNS challenge: the domain is NOT routed yet.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "openapi.admin.DomainStateResponse": {
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`\"verified\"` — the domain is routed and live.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "state"
+        ],
+        "type": "object"
+      },
+      "openapi.admin.DomainVerifyRequest": {
+        "properties": {
+          "domain": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain"
         ],
         "type": "object"
       },
@@ -2199,6 +2315,51 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse<openapi.admin.AddDomainResponse>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.admin.AddDomainResponse"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.admin.ChallengeRecord>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.admin.ChallengeRecord"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.admin.DomainStateResponse>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.admin.DomainStateResponse"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse<openapi.apikey.ApiKeyData>": {
         "properties": {
           "data": {
@@ -2308,6 +2469,21 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.utils.Page<String>"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.admin.DomainEntry>>": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.utils.Page<openapi.admin.DomainEntry>"
           },
           "ok": {
             "type": "boolean"
@@ -2475,6 +2651,38 @@
           "items": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_offset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.Page<openapi.admin.DomainEntry>": {
+        "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.admin.DomainEntry"
             },
             "type": "array"
           },
@@ -3414,8 +3622,48 @@
         "summary": "Update tenant captcha configuration"
       }
     },
+    "/api/v1/admin/domain/challenge": {
+      "post": {
+        "description": "Returns the TXT record the domain must publish to be verified. Re-displaying is the default (a published record keeps working); `rotate: true` replaces the token, invalidating any previously published value. Only pending domains have a challenge — verified domains refuse.",
+        "operationId": "openapi.admin.domain_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.admin.DomainChallengeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.ChallengeRecord>"
+                }
+              }
+            },
+            "description": "The challenge record"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Unknown, foreign, or already-verified domain"
+          }
+        },
+        "summary": "Show (or rotate) a pending domain's DNS challenge record"
+      }
+    },
     "/api/v1/admin/domain/create": {
       "post": {
+        "description": "Adds a domain to the CALLER's tenant. Domains that are a label-aligned subdomain of one of the tenant's VERIFIED domains join immediately (state `verified`). Anything else is created PENDING: the response carries the DNS TXT record to publish at `_janux-challenge.<domain>`, and the domain is not routed until `admin/domain/verify` matches it. Pending domains serve nothing.",
         "operationId": "openapi.admin.add_domain",
         "requestBody": {
           "content": {
@@ -3432,11 +3680,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.AddDomainResponse>"
                 }
               }
             },
-            "description": "Domain created successfully"
+            "description": "Domain created (verified or pending)"
           },
           "400": {
             "content": {
@@ -3446,7 +3694,7 @@
                 }
               }
             },
-            "description": "Bad request"
+            "description": "Refused: empty/malformed domain, foreign tenant, already registered, or pending cap"
           }
         },
         "summary": "Add domain to tenant"
@@ -3520,11 +3768,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<String>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.admin.DomainEntry>>"
                 }
               }
             },
-            "description": "All domain names of the tenant"
+            "description": "All domains of the tenant with their verification state"
           },
           "400": {
             "content": {
@@ -3538,6 +3786,45 @@
           }
         },
         "summary": "Return all domains in a tenant"
+      }
+    },
+    "/api/v1/admin/domain/verify": {
+      "post": {
+        "description": "Resolves `_janux-challenge.<domain>` and compares the TXT value against the issued token. On a match the domain flips to verified and is routed to the tenant; until then it serves nothing. Lookup failures are reported generically (the detail stays server-side).",
+        "operationId": "openapi.admin.domain_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.admin.DomainVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.DomainStateResponse>"
+                }
+              }
+            },
+            "description": "Domain verified and routed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Challenge missing, unmatched, or lookup failed"
+          }
+        },
+        "summary": "Verify a pending domain via its DNS TXT challenge"
       }
     },
     "/api/v1/admin/email-driver/delete": {

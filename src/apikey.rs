@@ -262,7 +262,12 @@ impl Tenant {
         // Blacklist the exact token string in the process-wide store so every
         // validation path rejects it from now on — the same record the RFC 7009
         // / logout path writes.
-        let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        // H-6: LOUD failure — the blacklist must carry SHA256 of the REAL
+        // token. Falling back to the stored value (the old
+        // `decrypt_secret_or_legacy`) would blacklist SHA256(ciphertext)
+        // after a key rotation while the real JWT keeps verifying until
+        // `exp`, with the registry reporting `revoked: true`.
+        let token = crate::crypto::decrypt_secret_strict(&row.token)?;
         crate::utils::revoke_token(self, &token, Some(row.expires_at), "api-key revoke").await?;
         toasty::update!(ApiKey::filter(ApiKey::fields().id().eq(key_id)) {
             revoked_at: Some(jiff::Timestamp::now()),
@@ -293,7 +298,10 @@ impl Tenant {
             .map_err::<anyhow::Error, _>(Into::into)?;
         for row in rows {
             if row.revoked_at.is_none() {
-                let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+                // H-6: loud failure — a poison that blacklists the
+                // ciphertext instead of the real token would delete the
+                // owner while the key still verifies.
+                let token = crate::crypto::decrypt_secret_strict(&row.token)?;
                 crate::utils::revoke_token(self, &token, Some(row.expires_at), "user deleted")
                     .await?;
             }
@@ -325,7 +333,8 @@ impl Tenant {
             if row.revoked_at.is_some() {
                 continue;
             }
-            let token = crate::crypto::decrypt_secret_or_legacy(&row.token);
+            // H-6: loud failure — see `revoke_api_key`.
+            let token = crate::crypto::decrypt_secret_strict(&row.token)?;
             crate::utils::revoke_token(self, &token, Some(row.expires_at), "user deactivated")
                 .await?;
             toasty::update!(ApiKey::filter(ApiKey::fields().id().eq(row.id)) {
@@ -434,13 +443,19 @@ impl Tenant {
         }
         let now = jiff::Timestamp::now();
         if row.expires_at > now {
-            return Ok(crate::crypto::decrypt_secret_or_legacy(&row.token));
+            // H-6: the mailer must never receive the ciphertext — a failed
+            // decrypt is a loud Err (silent mail degradation was the old
+            // `decrypt_secret_or_legacy` behaviour).
+            return crate::crypto::decrypt_secret_strict(&row.token).map_err(|e| {
+                format!("API key label '{label}': stored token unreadable — {e}")
+            });
         }
         // Expired → rotate with parameters recovered from the stored token's
         // own claims (issuer, frozen username/mfa, original lifetime) and the
         // row's canonical roles/domain. `rotate_labelled_row` re-checks state
         // under the rotation lock.
-        let stored = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        let stored = crate::crypto::decrypt_secret_strict(&row.token)
+            .map_err(|e| format!("API key label '{label}': stored token unreadable — {e}"))?;
         let (issuer, claims, lifetime) = recover_rotation_params(&stored).ok_or_else(|| {
             format!(
                 "stored token for label '{label}' is unreadable — cannot rotate; \
@@ -564,7 +579,14 @@ impl Tenant {
         }
         // Expired, same owner → rotate in place from the stored token's own
         // claims; the row's canonical roles/domain ride along.
-        let stored = crate::crypto::decrypt_secret_or_legacy(&row.token);
+        // H-6: loud failure on an unreadable stored token — rotating from
+        // the ciphertext's bytes would mint from garbage claims.
+        let stored = crate::crypto::decrypt_secret_strict(&row.token).map_err(|e| {
+            MintError::Other(anyhow::anyhow!(
+                "stored token for label '{label}' is unreadable — cannot rotate; \
+                 revoke it and mint under a new label ({e})"
+            ))
+        })?;
         let (rot_issuer, claims, lifetime) =
             recover_rotation_params(&stored).ok_or_else(|| {
                 MintError::Other(anyhow::anyhow!(
@@ -1117,8 +1139,12 @@ pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 // The self-service `list`/`mint`/`revoke` above are session-scoped: a caller
 // reaches only its own keys. These admin routes let an `admin`-role caller act
 // on a *named* target user, mirroring the `email/list`/`totp/list` precedent —
-// each is `protect_admin`-gated on the route and re-checks the target through
-// `require_self_or_admin` (self at any level, or any user an admin may reach).
+// each is `protect_admin`-gated on the route, re-checks the target through
+// [`gate_target_user`]'s operation-shaped gate (reads: `require_self_or_admin`;
+// mutations — mint/revoke: `require_above_user`, H-5), and rides the
+// `require_fresh_auth` step-up hoop (M-13: minting or retiring a long-lived
+// bearer credential needs a freshly authenticated session — a stale or stolen
+// one gets 403 + `X-Reauth-Required`).
 // `reject_if_apikey` rides the subtree so a leaked key can never drive this
 // surface (a key could not otherwise mint or retire a sibling).
 //
@@ -1126,17 +1152,35 @@ pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 // the same way. The minted key carries a role subset of the *target* user's
 // roles (never the caller's), so it acts no wider than the target itself.
 
+/// Which level gate applies to a resolved target (H-5) — the operation's
+/// symmetry with the credential surfaces.
+#[derive(Debug, Clone, Copy)]
+enum TargetGate {
+    /// Read-only enumeration (`admin_list`): self at any level, or ANY
+    /// target at admin tier — [`require_self_or_admin`](crate::role::Tenant::require_self_or_admin).
+    List,
+    /// Credential mutation (`admin_mint`, `admin_revoke`): self at any
+    /// level (identity IS the authorization), otherwise strictly outrank
+    /// the target — [`require_above_user`](crate::role::Tenant::require_above_user),
+    /// mirroring passkey removal and user deletion. An admin can neither
+    /// mint NOR retire a key FOR a root account, exactly as it cannot strip
+    /// a root account's factors.
+    Mutate,
+}
+
 /// Resolve and gate the target user for an admin API-key operation.
 ///
 /// `body_identifier` omitted → the caller's own user (the self-scoped default, like
 /// `list_emails`); a present name names the target. Renders the failure and
 /// returns `None` on a missing session (401), an unresolvable name (404), or a
-/// gate refusal (403 via `require_self_or_admin`); `Some(user)` to proceed.
+/// gate refusal (403 — via the operation's [`TargetGate`]); `Some(user)` to
+/// proceed.
 async fn gate_target_user(
     tenant: &mut Tenant,
     depot: &Depot,
     res: &mut Response,
     body_identifier: Option<String>,
+    gate: TargetGate,
 ) -> Option<crate::user::User> {
     let caller = match caller_from_depot(depot) {
         Some(c) => c,
@@ -1165,7 +1209,31 @@ async fn gate_target_user(
         res.render(Json(ApiProblem::not_found("unknown user")));
         return None;
     };
-    if let Err(e) = tenant.require_self_or_admin(&caller, &target).await {
+    // C-1: ownership — an admin key operation must never reach across
+    // tenants. The resolver is tenant-scoped, so this is defense in depth;
+    // a foreign target is indistinguishable from an unknown user (404).
+    if target.tenant_id != tenant.name {
+        res.status_code(StatusCode::NOT_FOUND);
+        res.render(Json(ApiProblem::not_found("unknown user")));
+        return None;
+    }
+    // H-5: the gate is operation-shaped. Self-targeting is identity-checked
+    // (the session's own UUID IS the authorization — a level gate would
+    // always refuse the self-comparison); a NAMED target is gated by the
+    // operation: reads at admin tier, mutations by strict level.
+    let is_self = matches!(
+        &caller,
+        crate::role::Caller::Jwt(d) if d.user == target.id.to_string()
+    );
+    let outcome = if is_self {
+        Ok(())
+    } else {
+        match gate {
+            TargetGate::List => tenant.require_self_or_admin(&caller, &target).await,
+            TargetGate::Mutate => tenant.require_above_user(&caller, target.id).await,
+        }
+    };
+    if let Err(e) = outcome {
         crate::utils::render_admin_error(res, e);
         return None;
     }
@@ -1222,7 +1290,15 @@ pub async fn admin_list(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.identifier).await {
+    let target = match gate_target_user(
+        &mut tenant,
+        depot,
+        res,
+        body.identifier,
+        TargetGate::List,
+    )
+    .await
+    {
         Some(t) => t,
         None => return,
     };
@@ -1309,13 +1385,26 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.identifier.clone()).await {
+    let target = match gate_target_user(
+        &mut tenant,
+        depot,
+        res,
+        body.identifier.clone(),
+        TargetGate::Mutate,
+    )
+    .await
+    {
         Some(t) => t,
         None => return,
     };
     // The key acts AS the target user, so it may carry only a subset of the
     // TARGET's roles — never the caller's. This is what keeps an admin from
     // widening a lower user's privilege through a minted key.
+    // H-5 note: the `TargetGate::Mutate` level gate above (caller must
+    // strictly outrank the target) SUBSUMES the "intersect minted roles with
+    // the caller's levels" hardening — every role here has level ≤ the
+    // target's, which is < the caller's, so a minted key can never carry a
+    // role at or above the minter's.
     let target_roles = match tenant.user_roles(target.id).await {
         Ok(rows) => rows.into_iter().map(|r| r.id).collect(),
         Err(e) => {
@@ -1460,7 +1549,15 @@ pub async fn admin_revoke(req: &mut Request, depot: &mut Depot, res: &mut Respon
             return;
         }
     };
-    let target = match gate_target_user(&mut tenant, depot, res, body.identifier).await {
+    let target = match gate_target_user(
+        &mut tenant,
+        depot,
+        res,
+        body.identifier,
+        TargetGate::Mutate,
+    )
+    .await
+    {
         Some(t) => t,
         None => return,
     };
@@ -2376,6 +2473,155 @@ mod tests {
                 .await,
             Err(MintError::Conflict(LabelConflict::Revoked))
         ));
+    }
+
+    // ── H-5: the operation-shaped target gate ─────────────────────────
+
+    /// H-5 fixture: a tenant with the builtin catalog and three ranked users
+    /// — `root_u` (root, 100), `admin_u` (admin, 80), `plain_u` (user, 40).
+    async fn gate_env() -> (
+        crate::db::Storage,
+        tempfile::TempDir,
+        uuid::Uuid,
+        uuid::Uuid,
+        uuid::Uuid,
+    ) {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("gate-tenant").await.expect("tenant");
+        storage
+            .add_domain("localhost", "gate-tenant")
+            .await
+            .expect("domain");
+        let (root_u, admin_u, plain_u) = {
+            let mut tenant = storage.tenant_by_id("gate-tenant").expect("tenant");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            for (name, _) in crate::role::BUILTIN_ROLES {
+                tenant
+                    .role_create(&bootstrap, name, 0)
+                    .await
+                    .expect("builtin role");
+            }
+            let root_u = tenant.user_create("root-u").await.expect("root user");
+            let admin_u = tenant.user_create("admin-u").await.expect("admin user");
+            let plain_u = tenant.user_create("plain-u").await.expect("plain user");
+            tenant
+                .user_add_role_by_id(&bootstrap, root_u.id, "root")
+                .await
+                .expect("grant root");
+            tenant
+                .user_add_role_by_id(&bootstrap, admin_u.id, "admin")
+                .await
+                .expect("grant admin");
+            tenant
+                .user_add_role_by_id(&bootstrap, plain_u.id, "user")
+                .await
+                .expect("grant user");
+            (root_u.id, admin_u.id, plain_u.id)
+        };
+        (storage, tmp, root_u, admin_u, plain_u)
+    }
+
+    /// An `admin`-level session caller, injected like `protect_admin` would.
+    fn admin_depot(admin_u: uuid::Uuid) -> Depot {
+        let mut depot = Depot::new();
+        depot.insert_typed(JwtVerify {
+            can_access: true,
+            jwt_data: JwtData {
+                user: admin_u.to_string(),
+                username: "admin-u".to_string(),
+                domain: "localhost".to_string(),
+                mfa: HashSet::new(),
+                roles: roles("admin", &[]),
+                typ: None,
+            },
+            expect_mfa: false,
+            domain: "localhost".to_string(),
+            auth_time: None,
+        });
+        depot
+    }
+
+    /// H-5: the target gate is operation-shaped. `List` (admin_list) reads
+    /// ANY target at admin tier — unchanged. `Mutate` (admin_mint /
+    /// admin_revoke) must strictly OUTRANK the target: an admin can neither
+    /// mint nor retire a key FOR a root account — the same refusal the
+    /// symmetric credential surfaces (passkey removal, user deletion) give.
+    /// Self-targeting passes both gates (identity IS the authorization).
+    #[tokio::test]
+    async fn gate_target_user_is_operation_shaped() {
+        let (storage, _tmp, root_u, admin_u, plain_u) = gate_env().await;
+        let mut tenant = storage.tenant_by_id("gate-tenant").expect("tenant");
+        let depot = admin_depot(admin_u);
+
+        // LIST: an admin reads any target — the read gate is unchanged.
+        let mut res = Response::new();
+        assert!(
+            gate_target_user(
+                &mut tenant,
+                &depot,
+                &mut res,
+                Some(root_u.to_string()),
+                TargetGate::List
+            )
+            .await
+            .is_some(),
+            "admin tier reads any target"
+        );
+
+        // MUTATE on a lower-ranked target: allowed.
+        let mut res = Response::new();
+        assert!(
+            gate_target_user(
+                &mut tenant,
+                &depot,
+                &mut res,
+                Some(plain_u.to_string()),
+                TargetGate::Mutate
+            )
+            .await
+            .is_some(),
+            "an admin mints for a lower user"
+        );
+
+        // MUTATE on a SUPERIOR (root: 100 > admin 80): refused 403 — the
+        // pre-fix `require_self_or_admin` let any admin mint a root-role key.
+        let mut res = Response::new();
+        assert!(
+            gate_target_user(
+                &mut tenant,
+                &depot,
+                &mut res,
+                Some(root_u.to_string()),
+                TargetGate::Mutate
+            )
+            .await
+            .is_none(),
+            "an admin cannot mint for a root account"
+        );
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
+
+        // MUTATE on SELF: identity is the authorization — the level gate
+        // would always refuse the self-comparison, so the self branch must
+        // carry it (the admin console's self-default mints the admin's OWN
+        // keys this way).
+        let mut res = Response::new();
+        assert!(
+            gate_target_user(
+                &mut tenant,
+                &depot,
+                &mut res,
+                Some(admin_u.to_string()),
+                TargetGate::Mutate
+            )
+            .await
+            .is_some(),
+            "self-targeting passes the mutate gate"
+        );
     }
 
     /// D3 send-time resolver: missing → loud Err; live → the stored token;

@@ -24,6 +24,8 @@ mod crypto;
 mod db;
 #[path = "../../src/domain.rs"]
 mod domain;
+#[path = "../../src/dns.rs"]
+mod dns;
 #[path = "../../src/driver.rs"]
 mod driver;
 #[path = "../../src/dump.rs"]

@@ -321,7 +321,10 @@ impl Tenant {
         if active.is_none() && external_id.is_none() {
             return Ok(()); // no-op: no write, no event
         }
-        let user = self.user_by_id(user_id).await?;
+        // C-1: the funnel is the sole writer of User field changes — assert
+        // ownership here too (defense in depth): a foreign-tenant target is
+        // refused before any write or event, whatever path got here.
+        let user = self.user_by_id_in_tenant(user_id).await?;
         let new_external = match &external_id {
             Some(v) => v.clone(),
             None => user.external_id.clone(),
@@ -356,7 +359,9 @@ impl Tenant {
     /// alternative is handled in the worker — a pending create+delete pair
     /// for a user with no binding cancels out with no HTTP at all.
     pub async fn funnel_delete_user(&mut self, user_id: Uuid) -> Result<()> {
-        let user = self.user_by_id(user_id).await?;
+        // C-1: ownership assertion (defense in depth, as in
+        // `funnel_update_user`) — a foreign-tenant row is never deleted.
+        let user = self.user_by_id_in_tenant(user_id).await?;
         let snapshot = ProvisionSnapshot {
             user_name: None,
             active: user.active,

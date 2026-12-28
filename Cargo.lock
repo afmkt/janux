@@ -3049,6 +3049,7 @@ dependencies = [
  "config",
  "dashmap",
  "hex",
+ "hickory-resolver",
  "hmac 0.12.1",
  "jiff",
  "jsonwebtoken",

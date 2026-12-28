@@ -989,6 +989,50 @@ async fn migrate_default_roles(path: &Path) {
     }
 }
 
+/// Domain-verification micro-migration: a database created before
+/// `Domain.verified` / `Domain.verification_token` lacks the columns, and
+/// toasty's `push_schema` only issues `CREATE TABLE` (never `ALTER`), so an
+/// old DB would fail every domain query with "no such column". Same shape
+/// and tolerance rules as [`migrate_key_retired`] — each ALTER runs under
+/// its OWN tolerance check so a partially-applied pair (first column added,
+/// process died before the second) converges on re-run instead of masking
+/// behind "duplicate column".
+///
+/// The grandfathering default is `TRUE`: every domain that exists before
+/// this feature was routed and serving, so retroactively marking it pending
+/// would brick live tenants. Only NEW admin-API additions start pending
+/// (`Storage::add_domain_pending`).
+///
+/// Like every column migration here, this applies to the DEFAULT local
+/// turso file only; a `database_url` database is provisioned from the models
+/// (fresh) or repaired by the DBA (upgraded), per the runbook.
+async fn migrate_domain_verification(path: &Path) {
+    async fn run(path: &Path, sql: &str) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(sql, ()).await?;
+        Ok(())
+    }
+    for sql in [
+        "ALTER TABLE domains ADD COLUMN verified BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE domains ADD COLUMN verification_token TEXT",
+    ] {
+        if let Err(e) = run(path, sql).await {
+            let msg = e.to_string();
+            let tolerated = msg.contains("duplicate column")
+                || msg.contains("already exists")
+                || msg.contains("no such table");
+            if !tolerated {
+                tracing::warn!(
+                    db = %path.display(),
+                    "domain-verification column migration skipped: {msg}"
+                );
+            }
+        }
+    }
+}
+
 /// Outbound-SCIM-provisioning micro-migration (provision.rs): creates the
 /// `scim_targets` / `scim_bindings` / `scim_outbox_events` tables on
 /// databases that predate the feature. toasty's `push_schema` emits every
@@ -1070,6 +1114,46 @@ async fn migrate_api_key_label_unique(path: &Path) {
                 db = %path.display(),
                 "api-key label uniqueness migration skipped (duplicate labels? \\
                  resolve them by hand): {msg}"
+            );
+        }
+    }
+}
+
+/// C-1/H-1 micro-migration: adds the `(tenant_id, external_id)` unique
+/// index on `users` — the external join key is unique WITHIN a tenant, never
+/// across the shared database. Before this, the creation-path duplicate check
+/// was GLOBAL (a cross-tenant identifier-squatting DoS) and the SCIM replace
+/// path checked nothing at all (any id could be squatted onto any account).
+///
+/// Same slot and tolerance rules as [`migrate_api_key_label_unique`]:
+/// `push_schema` creates the index from the model's struct-level `#[unique]`
+/// on a FRESH db (this is then a no-op, `IF NOT EXISTS`), while an UPGRADED
+/// db needs this to add it (the push rolls back wholesale on restart). Rows
+/// that ALREADY share a `(tenant_id, external_id)` — possible before the
+/// index existed, via the unchecked SCIM replace path — are NOT deleted:
+/// index creation then fails and is tolerated with a WARN, the operator
+/// resolves the duplicates by hand. NULL external ids stay distinct per
+/// SQLite unique-index semantics (unprovisioned accounts are unaffected).
+async fn migrate_user_external_id_unique(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        conn.execute(
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS "uniq_users_tenant_external_id" ON "users" ("tenant_id", "external_id")"#,
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("already exists") || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "user external_id uniqueness migration skipped (duplicate \\
+                 external ids within a tenant? resolve them by hand): {msg}"
             );
         }
     }
@@ -1249,6 +1333,7 @@ async fn open_shared_db(
         migrate_self_service_clients(default_path).await;
         migrate_captcha(default_path).await;
         migrate_default_roles(default_path).await;
+        migrate_domain_verification(default_path).await;
         drop_config_store(default_path).await;
     }
     match database_url {
@@ -1271,6 +1356,7 @@ async fn open_shared_db(
     if database_url.is_none() {
         migrate_provision_tables(default_path).await;
         migrate_api_key_label_unique(default_path).await;
+        migrate_user_external_id_unique(default_path).await;
         migrate_driver_tables(default_path).await;
     }
     Ok(db)
@@ -1339,6 +1425,15 @@ impl Storage {
                 domain
             ));
         }
+        // The router only carries VERIFIED domains; a name held PENDING by
+        // any tenant is invisible here but owns the global PK — check the
+        // row too so the refusal is actionable instead of a raw PK violation.
+        if self.domain_row_exists(domain).await? {
+            return Err(anyhow::anyhow!(
+                "Domain '{}' is already registered (pending or verified) to a tenant",
+                domain
+            ));
+        }
         let mut tenant_handle = self
             .tenants
             .get_mut(tenant)
@@ -1346,6 +1441,112 @@ impl Storage {
         tenant_handle
             .domain_create(domain, vec![], None, None, None)
             .await?;
+        self.router.insert(domain.to_string(), tenant.to_string());
+        Ok(())
+    }
+
+    /// Does ANY tenant hold a `Domain` row with this id? The router map only
+    /// sees verified domains, so pending rows are checked here (global PK =
+    /// the real uniqueness authority).
+    async fn domain_row_exists(&self, domain: &str) -> Result<bool> {
+        let mut db = self.shared_handle();
+        Ok(Domain::get_by_id(&mut db, domain).await.is_ok())
+    }
+
+    /// Max PENDING (unverified) domains one tenant may hold at once: bounds
+    /// the DNS-lookup spend an admin session can demand and keeps the pending
+    /// queue meaningful. Verified domains are uncapped.
+    pub const MAX_PENDING_DOMAINS_PER_TENANT: usize = 10;
+
+    /// Create a domain in PENDING state (the admin-API path): the row exists
+    /// but is NEVER inserted into the router — the domain serves nothing
+    /// until [`Self::complete_verification`] matches its DNS TXT challenge
+    /// (`crate::dns`). Returns the fresh challenge token. Refuses names
+    /// already registered (router OR any tenant's row) and tenants at the
+    /// pending cap.
+    pub async fn add_domain_pending(&self, domain: &str, tenant: &str) -> Result<String> {
+        let _guard = self.topology.lock().await;
+        if self.router.contains_key(domain) {
+            return Err(anyhow::anyhow!(
+                "Domain '{}' is already registered to a tenant",
+                domain
+            ));
+        }
+        if self.domain_row_exists(domain).await? {
+            return Err(anyhow::anyhow!(
+                "Domain '{}' is already registered (pending or verified) to a tenant",
+                domain
+            ));
+        }
+        let mut tenant_handle = self
+            .tenants
+            .get_mut(tenant)
+            .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant))?;
+        let pending = tenant_handle
+            .all_domains()
+            .await
+            .into_iter()
+            .filter(|d| !d.verified)
+            .count();
+        if pending >= Self::MAX_PENDING_DOMAINS_PER_TENANT {
+            return Err(anyhow::anyhow!(
+                "tenant '{tenant}' already has {pending} pending (unverified) domains — \
+                 the cap is {}; verify or delete one first",
+                Self::MAX_PENDING_DOMAINS_PER_TENANT
+            ));
+        }
+        let token = crate::dns::new_challenge_token();
+        tenant_handle.domain_create_pending(domain, &token).await?;
+        Ok(token)
+    }
+
+    /// Re-display (or, with `rotate`, replace) the challenge token of a
+    /// PENDING domain. Err when the name is not this tenant's domain or is
+    /// already verified — a verified domain has no live challenge.
+    pub async fn challenge_record(
+        &self,
+        domain: &str,
+        tenant: &str,
+        rotate: bool,
+    ) -> Result<String> {
+        let _guard = self.topology.lock().await;
+        let mut tenant_handle = self
+            .tenants
+            .get_mut(tenant)
+            .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant))?;
+        let row = tenant_handle.domain_of_tenant(domain).await?;
+        if row.verified {
+            return Err(anyhow::anyhow!(
+                "Domain '{domain}' is already verified — no challenge active"
+            ));
+        }
+        if rotate || row.verification_token.is_none() {
+            let token = crate::dns::new_challenge_token();
+            tenant_handle.rotate_challenge_token(domain, &token).await?;
+            return Ok(token);
+        }
+        Ok(row.verification_token.unwrap_or_default())
+    }
+
+    /// Complete a pending domain's verification: re-checks the row is still
+    /// pending WITH a token (the caller proved the TXT match), flips it to
+    /// verified, clears the spent token, and seats the router.
+    pub async fn complete_verification(&self, domain: &str, tenant: &str) -> Result<()> {
+        let _guard = self.topology.lock().await;
+        let mut tenant_handle = self
+            .tenants
+            .get_mut(tenant)
+            .ok_or_else(|| anyhow::anyhow!("Tenant '{}' not found", tenant))?;
+        let row = tenant_handle.domain_of_tenant(domain).await?;
+        if row.verified {
+            return Err(anyhow::anyhow!("Domain '{domain}' is already verified"));
+        }
+        if row.verification_token.is_none() {
+            return Err(anyhow::anyhow!(
+                "Domain '{domain}' has no active challenge — issue one via admin/domain/challenge"
+            ));
+        }
+        tenant_handle.mark_verified(domain).await?;
         self.router.insert(domain.to_string(), tenant.to_string());
         Ok(())
     }
@@ -1498,6 +1699,14 @@ impl Storage {
                 let domains = tenant.all_domains().await;
                 v.insert(tenant);
                 for d in domains {
+                    // PENDING (unverified) domains are NEVER routed: the DNS
+                    // TXT challenge is what seats them
+                    // (`Storage::complete_verification`). A pending row still
+                    // occupies the global PK, so the Occupied arm below only
+                    // ever sees verified rows.
+                    if !d.verified {
+                        continue;
+                    }
                     match self.router.entry(d.id.clone()) {
                         Entry::Vacant(v) => {
                             v.insert(name.into());
@@ -1684,6 +1893,14 @@ pub struct RekeyReport {
     pub signing_keys: usize,
     pub provider_secrets: usize,
     pub totp_secrets: usize,
+    /// H-6: API-key tokens (`ApiKey.token`) — the revocation path
+    /// blacklists `SHA256(decrypted token)`, so a row left under the OLD
+    /// key would make revocation poison the ciphertext while the real JWT
+    /// keeps verifying.
+    pub api_keys: usize,
+    /// H-6: driver `settings` blobs (mail + SMS) — the whole JSON blob is
+    /// the encrypted unit and carries the backend credentials.
+    pub driver_settings: usize,
     /// Rows that were still LEGACY PLAINTEXT and got upgraded to
     /// ciphertext under the new key on the way through.
     pub legacy_upgraded: usize,
@@ -1691,9 +1908,11 @@ pub struct RekeyReport {
 
 /// Re-encrypt every at-rest secret in the data dir under a NEW AES-256
 /// key (G-150): signing-key privates, social provider secrets, TOTP
-/// secrets, and the config-stored mail/SMS credentials. COLD operation —
-/// the server must be stopped (`Storage::init` takes the same exclusive
-/// locks the backup probe checks for).
+/// secrets, API-key tokens, and the driver `settings` blobs (mail + SMS
+/// credentials — H-6 completed this coverage; the doc previously claimed
+/// config-stored mail/SMS credentials that no pass ever visited). COLD
+/// operation — the server must be stopped (`Storage::init` takes the same
+/// exclusive locks the backup probe checks for).
 ///
 /// The OLD key is the process-wide encryption key (the caller sets it up
 /// from config before calling); the NEW key is explicit because the
@@ -1764,6 +1983,89 @@ pub async fn rekey_data_dir(
         let (n, legacy) = tenant.rekey_totp_secrets(&new_cipher).await?;
         report.totp_secrets += n;
         report.legacy_upgraded += legacy;
+
+        // API-key tokens (H-6). The revocation path blacklists
+        // `SHA256(decrypted token)` — a row left under the OLD key would
+        // make `revoke_api_key` poison the CIPHERTEXT while the real JWT
+        // keeps verifying until `exp` (up to a year), with the registry
+        // reporting `revoked: true`. Tenant-scoped by `tenant_id` (the
+        // column exists on the row — no domain indirection needed).
+        let api_keys: Vec<crate::apikey::ApiKey> =
+            crate::apikey::ApiKey::filter(crate::apikey::ApiKey::fields()
+                .tenant_id()
+                .eq(&tenant_name))
+                .exec(&mut tenant.database)
+                .await?;
+        for k in api_keys {
+            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&k.token) {
+                Ok(p) => (p, false),
+                Err(_) => (k.token.clone(), true),
+            };
+            let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
+            toasty::update!(crate::apikey::ApiKey::filter(
+                crate::apikey::ApiKey::fields().id().eq(k.id)
+            ) { token: ct })
+            .exec(&mut tenant.database)
+            .await?;
+            report.api_keys += 1;
+            if was_legacy {
+                report.legacy_upgraded += 1;
+            }
+        }
+
+        // Driver settings (H-6): the WHOLE `settings` JSON blob is the
+        // encrypted unit and carries the backend credentials (resend key,
+        // SMTP password, Aliyun token…). Same legacy-plaintext tolerance
+        // as every other pass. One row per tenant per kind (unique index),
+        // PK-addressed updates like the signing-key pass above.
+        let email_rows: Vec<crate::driver::EmailDriver> =
+            crate::driver::EmailDriver::filter(
+                crate::driver::EmailDriver::fields()
+                    .tenant_id()
+                    .eq(&tenant_name),
+            )
+            .exec(&mut tenant.database)
+            .await?;
+        for row in email_rows {
+            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&row.settings) {
+                Ok(p) => (p, false),
+                Err(_) => (row.settings.clone(), true),
+            };
+            let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
+            toasty::update!(crate::driver::EmailDriver::filter(
+                crate::driver::EmailDriver::fields().id().eq(row.id)
+            ) { settings: ct })
+            .exec(&mut tenant.database)
+            .await?;
+            report.driver_settings += 1;
+            if was_legacy {
+                report.legacy_upgraded += 1;
+            }
+        }
+        let sms_rows: Vec<crate::driver::SMSDriver> =
+            crate::driver::SMSDriver::filter(
+                crate::driver::SMSDriver::fields()
+                    .tenant_id()
+                    .eq(&tenant_name),
+            )
+            .exec(&mut tenant.database)
+            .await?;
+        for row in sms_rows {
+            let (plain, was_legacy) = match crate::crypto::decrypt_secret(&row.settings) {
+                Ok(p) => (p, false),
+                Err(_) => (row.settings.clone(), true),
+            };
+            let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
+            toasty::update!(crate::driver::SMSDriver::filter(
+                crate::driver::SMSDriver::fields().id().eq(row.id)
+            ) { settings: ct })
+            .exec(&mut tenant.database)
+            .await?;
+            report.driver_settings += 1;
+            if was_legacy {
+                report.legacy_upgraded += 1;
+            }
+        }
     }
     Ok(report)
 }
@@ -3984,9 +4286,141 @@ mod tests {
         );
     }
 
-    /// G-150: `janux rekey` re-encrypts every at-rest secret under the
+    /// C-1/H-1 micro-migration: a shared DB created before the
+    /// `(tenant_id, external_id)` unique index gains it on reload (clean
+    /// upgrade), and an UPGRADED db carrying legacy duplicates (possible
+    /// via the unchecked SCIM replace path) still BOOTS — the index
+    /// creation fails and is tolerated with a WARN, the rows survive for
+    /// the operator to resolve by hand.
+    #[tokio::test]
+    async fn user_external_id_unique_index_migration() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("janux.db").display().to_string();
+
+        // First boot on the current schema; create a tenant with two users.
+        {
+            let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("legacy").await.expect("tenant");
+            storage
+                .add_domain("localhost", "legacy")
+                .await
+                .expect("domain");
+            let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
+            tenant
+                .user_create_external(Some("emp-1"), true)
+                .await
+                .expect("user 1");
+            tenant
+                .user_create_external(Some("emp-2"), true)
+                .await
+                .expect("user 2");
+        }
+
+        // Simulate a pre-C-1 database: drop the index behind toasty's back.
+        {
+            let db = turso::Builder::new_local(&db_path)
+                .build()
+                .await
+                .expect("open legacy db");
+            let conn = db.connect().expect("connect");
+            conn.execute(
+                "DROP INDEX IF EXISTS uniq_users_tenant_external_id",
+                (),
+            )
+            .await
+            .expect("drop index");
+        }
+
+        // Reload WITHOUT duplicates: the migration recreates the index.
+        {
+            let storage = crate::db::Storage::init(tmp.path())
+                .await
+                .expect("reload storage");
+            let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
+            // Both legacy users still resolve, and the id is claimable no
+            // more within the tenant.
+            assert!(tenant.user_by_external_id("emp-1").await.is_ok());
+            assert!(tenant.user_by_external_id("emp-2").await.is_ok());
+            let u1 = tenant.user_by_external_id("emp-1").await.expect("u1");
+            assert!(
+                tenant
+                    .funnel_update_user(u1.id, None, Some(Some("emp-2".to_string())))
+                    .await
+                    .is_err(),
+                "the recreated index refuses a duplicate within the tenant"
+            );
+        }
+        {
+            let db = turso::Builder::new_local(&db_path)
+                .build()
+                .await
+                .expect("open db");
+            let conn = db.connect().expect("connect");
+            let mut rows = conn
+                .query(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' \
+                     AND name = 'uniq_users_tenant_external_id'",
+                    (),
+                )
+                .await
+                .expect("query catalog");
+            let mut found = false;
+            while let Some(row) = rows.next().await.expect("next row") {
+                let _name: String = row.get(0).expect("index name");
+                found = true;
+            }
+            assert!(
+                found,
+                "the migration must recreate the unique index"
+            );
+        }
+
+        // Upgraded db WITH legacy duplicates: boot succeeds (tolerated
+        // WARN), rows survive. The duplicate is planted with raw SQL while
+        // the index is absent (the migration would otherwise recreate it on
+        // the next boot) — exactly what the unchecked SCIM replace path
+        // could produce pre-fix. The UUID `id` is a 16-byte BLOB in the
+        // turso dialect; the timestamp/tenant columns are copied from a
+        // valid row so the encodings match byte-for-byte.
+        {
+            let db = turso::Builder::new_local(&db_path)
+                .build()
+                .await
+                .expect("open db");
+            let conn = db.connect().expect("connect");
+            conn.execute(
+                "DROP INDEX IF EXISTS uniq_users_tenant_external_id",
+                (),
+            )
+            .await
+            .expect("drop index");
+            conn.execute(
+                "INSERT INTO users (id, tenant_id, external_id, active, created_at, updated_at) \
+                 SELECT x'a0eebc999c0b4ef8bb6d6bb9bd380a11', tenant_id, external_id, \
+                        active, created_at, updated_at \
+                 FROM users WHERE tenant_id = 'legacy' AND external_id = 'emp-1' LIMIT 1",
+                (),
+            )
+            .await
+            .expect("plant duplicate");
+        }
+        {
+            // Boot with the duplicate present: the migration's index creation
+            // fails and is TOLERATED — the server still boots and the rows
+            // survive for the operator to resolve by hand.
+            let storage = crate::db::Storage::init(tmp.path())
+                .await
+                .expect("boot with duplicates tolerated");
+            let mut tenant = storage.tenant_by_id("legacy").expect("tenant");
+            assert!(tenant.user_by_external_id("emp-1").await.is_ok());
+            assert!(tenant.user_by_external_id("emp-2").await.is_ok());
+        }
+    }
+
+    /// G-150/H-6: `janux rekey` re-encrypts every at-rest secret under the
     /// new key — the old process key no longer decrypts, the new cipher
-    /// decrypts everything, and the signing-key PEM survives intact.
+    /// decrypts everything, and the signing-key PEM / API-key token /
+    /// driver settings survive intact.
     #[tokio::test]
     async fn rekey_reencrypts_every_secret_under_the_new_key() {
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
@@ -3995,7 +4429,10 @@ mod tests {
         {
             let storage = crate::db::Storage::init(tmp.path()).await.expect("init");
             storage.new_tenant("rk").await.expect("tenant");
-            storage.add_domain("rk.local", "rk").await.expect("domain");
+            storage
+                .add_domain("rk.local", "rk")
+                .await
+                .expect("domain");
             let mut tenant = storage.tenant_by_id("rk").expect("tenant");
             tenant.key_create("rk.local", "key1").await.expect("key");
             tenant
@@ -4010,6 +4447,37 @@ mod tests {
                 )
                 .await
                 .expect("provider");
+            // H-6 rows: an API-key token and both driver settings blobs.
+            let user = tenant.user_create("rk-user").await.expect("user");
+            let expires = jiff::Timestamp::now() + jiff::Span::new().hours(24);
+            tenant
+                .record_api_key(
+                    user.id,
+                    "rk.local",
+                    "rk.jwt.token",
+                    &HashSet::from(["user".to_string()]),
+                    "rk-label",
+                    expires,
+                )
+                .await
+                .expect("api key");
+            tenant
+                .set_email_driver(&crate::driver::EmailDriverParts {
+                    driver: crate::driver::DRIVER_RESEND.to_string(),
+                    from: "noreply@rk.local".to_string(),
+                    template: "default".to_string(),
+                    verify_url: "https://rk.local/login".to_string(),
+                    settings: r#"{"resend_key":"mail-token"}"#.to_string(),
+                })
+                .await
+                .expect("mail driver");
+            tenant
+                .set_sms_driver(
+                    crate::driver::DRIVER_ALISMS,
+                    r#"{"access_key_secret":"sms-token"}"#,
+                )
+                .await
+                .expect("sms driver");
         }
 
         let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
@@ -4018,6 +4486,8 @@ mod tests {
         assert_eq!(report.tenants, 1);
         assert_eq!(report.signing_keys, 1);
         assert_eq!(report.provider_secrets, 1);
+        assert_eq!(report.api_keys, 1, "H-6: the API-key pass ran");
+        assert_eq!(report.driver_settings, 2, "H-6: mail + SMS driver rows");
 
         let cipher = crate::crypto::parse_key_hex(&new_hex).expect("cipher");
         let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
@@ -4039,6 +4509,43 @@ mod tests {
             crate::crypto::decrypt_secret_with(&cipher, &providers[0].client_secret)
                 .expect("provider secret"),
             "provider-secret"
+        );
+
+        // H-6: the API-key token re-encrypts under the new key — revocation
+        // after a rotation blacklists the REAL token, not the ciphertext.
+        let keys: Vec<crate::apikey::ApiKey> =
+            crate::apikey::ApiKey::filter(crate::apikey::ApiKey::fields()
+                .tenant_id()
+                .eq("rk"))
+                .exec(&mut tenant.database)
+                .await
+                .expect("keys");
+        assert_eq!(keys.len(), 1);
+        assert!(
+            crate::crypto::decrypt_secret(&keys[0].token).is_err(),
+            "the old key must not decrypt the rekeyed token"
+        );
+        assert_eq!(
+            crate::crypto::decrypt_secret_with(&cipher, &keys[0].token)
+                .expect("new key decrypts the token"),
+            "rk.jwt.token",
+            "the token survives the rekey byte-for-byte"
+        );
+
+        // H-6: the driver settings blobs ride along — the mail/SMS
+        // credentials decrypt under the new key.
+        let mail = tenant.email_driver_row().await.expect("row").expect("mail row");
+        assert!(crate::crypto::decrypt_secret(&mail.settings).is_err());
+        assert_eq!(
+            crate::crypto::decrypt_secret_with(&cipher, &mail.settings)
+                .expect("new key decrypts mail settings"),
+            r#"{"resend_key":"mail-token"}"#
+        );
+        let sms = tenant.sms_driver_row().await.expect("row").expect("sms row");
+        assert_eq!(
+            crate::crypto::decrypt_secret_with(&cipher, &sms.settings)
+                .expect("new key decrypts sms settings"),
+            r#"{"access_key_secret":"sms-token"}"#
         );
     }
 
@@ -4525,6 +5032,89 @@ mod tests {
         );
     }
 
+    /// H-6: revocation must be LOUD, not silent. A token stored as ciphertext
+    /// under a DIFFERENT encryption key (the state after rotating
+    /// `encryption_key` without `janux rekey`) cannot be blacklisted
+    /// correctly — the old `decrypt_secret_or_legacy` fallback poisoned the
+    /// revocation store with `SHA256(ciphertext)` while the real JWT kept
+    /// verifying until `exp`, with the registry reporting `revoked: true`.
+    /// `decrypt_secret_strict` turns that into a hard error and the row stays
+    /// UNREVOKED. A legacy plaintext row (not ciphertext-shaped — the stored
+    /// value IS the token) still revokes as before.
+    #[tokio::test]
+    async fn api_key_revocation_is_loud_on_wrong_key_and_tolerates_legacy() {
+        use crate::apikey::ApiKey;
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let alice = tenant.user("alice").await.expect("alice");
+        let expires = jiff::Timestamp::now() + jiff::Span::new().hours(24);
+
+        // A row encrypted under a FOREIGN key: the post-rotation state.
+        let foreign = crate::crypto::parse_key_hex(&"1".repeat(64)).expect("foreign cipher");
+        let foreign_ct =
+            crate::crypto::encrypt_secret_with(&foreign, "real.jwt.token").expect("encrypt");
+        let wrong_row = toasty::create!(ApiKey {
+            id: uuid::Uuid::new_v4(),
+            tenant_id: "test-tenant".to_string(),
+            user_id: alice.id,
+            domain_id: DOMAIN.to_string(),
+            token: foreign_ct.clone(),
+            roles: "[]".to_string(),
+            label: "wrong-key".to_string(),
+            expires_at: expires,
+            revoked_at: None,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("row");
+
+        let err = tenant
+            .revoke_api_key(alice.id, wrong_row.id)
+            .await
+            .expect_err("wrong-key ciphertext must fail loudly");
+        assert!(err.to_string().contains("decrypt failed"), "{err}");
+        // Nothing poisoned: neither the ciphertext NOR the (now unreachable)
+        // plaintext landed in the store, and no false `revoked: true`.
+        let store = crate::jwt::InvalidJwt::global();
+        assert!(
+            !store.is_valid(&foreign_ct).await,
+            "no ciphertext poisoning"
+        );
+        assert!(!store.is_valid("real.jwt.token").await);
+        let row = ApiKey::get_by_id(&mut tenant.database, wrong_row.id)
+            .await
+            .expect("row");
+        assert!(row.revoked_at.is_none(), "no false revoked state");
+
+        // Legacy plaintext row: the stored value IS the token — it revokes,
+        // and the REAL value is the one blacklisted.
+        let legacy_row = toasty::create!(ApiKey {
+            id: uuid::Uuid::new_v4(),
+            tenant_id: "test-tenant".to_string(),
+            user_id: alice.id,
+            domain_id: DOMAIN.to_string(),
+            token: "legacy.plaintext.jwt".to_string(),
+            roles: "[]".to_string(),
+            label: "legacy".to_string(),
+            expires_at: expires,
+            revoked_at: None,
+        })
+        .exec(&mut tenant.database)
+        .await
+        .expect("row");
+        assert!(
+            tenant
+                .revoke_api_key(alice.id, legacy_row.id)
+                .await
+                .expect("legacy revoke"),
+            "legacy plaintext rows revoke as before"
+        );
+        assert!(
+            store.is_valid("legacy.plaintext.jwt").await,
+            "the real value is blacklisted"
+        );
+    }
+
     // The old `legacy_tenant_db_gains_api_keys_table_on_reload` test is gone
     // with the shared-database migration. It exercised `ensure_api_keys_table`
     // (the bespoke legacy-repair driver for a pre-`api_keys` tenant DB), which
@@ -4532,4 +5122,141 @@ mod tests {
     // atomic `push_schema` batch, and there are no deployed per-tenant
     // databases to repair (runbook D3). API-key listing/revocation are covered
     // by the `api_key_*` tests above.
+
+    // ── Domain ownership verification (DNS TXT challenge) ──────────────────
+
+    /// A pending domain is a DB row only: not in the router, `tenant_by_domain`
+    /// misses it, and `complete_verification` is what seats it.
+    #[tokio::test]
+    async fn pending_domain_is_unrouted_until_verification() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("pv").await.expect("tenant");
+
+        let token = storage
+            .add_domain_pending("wait.test", "pv")
+            .await
+            .expect("pending create");
+        assert_eq!(token.len(), 64, "token is 256-bit hex");
+        assert!(
+            !storage.router.contains_key("wait.test"),
+            "a pending domain is never routed"
+        );
+        assert!(storage.tenant_by_domain("wait.test").is_none());
+
+        // Re-display returns the same token; rotation replaces it.
+        let again = storage
+            .challenge_record("wait.test", "pv", false)
+            .await
+            .expect("re-display");
+        assert_eq!(again, token);
+        let rotated = storage
+            .challenge_record("wait.test", "pv", true)
+            .await
+            .expect("rotate");
+        assert_ne!(rotated, token, "rotation replaces the token");
+
+        // Verification completes the flow: the row is seated in the router.
+        storage
+            .complete_verification("wait.test", "pv")
+            .await
+            .expect("complete");
+        assert!(storage.router.contains_key("wait.test"));
+        assert!(storage.tenant_by_domain("wait.test").is_some());
+
+        // A verified domain has no live challenge and refuses re-verification.
+        assert!(
+            storage
+                .complete_verification("wait.test", "pv")
+                .await
+                .is_err()
+        );
+        assert!(
+            storage
+                .challenge_record("wait.test", "pv", false)
+                .await
+                .is_err()
+        );
+    }
+
+    /// Duplicate and cap guards: a name held pending by ANY tenant is refused
+    /// on both creation paths, the per-tenant pending budget caps, and
+    /// completion is tenant-scoped.
+    #[tokio::test]
+    async fn pending_guards_duplicates_and_cap() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("cap").await.expect("tenant");
+        storage.new_tenant("cap2").await.expect("tenant2");
+
+        // A pending-held name is globally taken: neither path recreates it.
+        storage
+            .add_domain_pending("held.test", "cap")
+            .await
+            .expect("pending create");
+        assert!(
+            storage
+                .add_domain_pending("held.test", "cap2")
+                .await
+                .is_err(),
+            "a pending-held name is globally taken"
+        );
+        assert!(
+            storage.add_domain("held.test", "cap2").await.is_err(),
+            "the verified path refuses a pending-held name too"
+        );
+
+        // The pending cap: held.test (1) + 9 more = the cap, the next refuses.
+        for i in 1..Storage::MAX_PENDING_DOMAINS_PER_TENANT {
+            storage
+                .add_domain_pending(&format!("p{i}.test"), "cap")
+                .await
+                .expect("under cap");
+        }
+        let err = storage
+            .add_domain_pending("overflow.test", "cap")
+            .await
+            .expect_err("the cap refuses");
+        assert!(err.to_string().contains("pending"), "{err}");
+
+        // A foreign tenant cannot complete another tenant's pending domain.
+        assert!(
+            storage
+                .complete_verification("held.test", "cap2")
+                .await
+                .is_err(),
+            "complete_verification is tenant-scoped"
+        );
+    }
+
+    /// The boot-time router rebuild never seats a pending domain.
+    #[tokio::test]
+    async fn router_rebuild_skips_pending_domains() {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::init(tmp.path()).await.expect("storage init");
+        storage.new_tenant("rb").await.expect("tenant");
+        {
+            let mut t = storage.tenant_by_id("rb").expect("tenant");
+            t.domain_create("live.test", vec![], None, None, None)
+                .await
+                .expect("verified domain");
+        }
+        storage
+            .add_domain_pending("held.test", "rb")
+            .await
+            .expect("pending");
+
+        let db = storage.shared_handle();
+        let rebuilt = Storage::from_open_db(db, tmp.path().to_path_buf())
+            .await
+            .expect("rebuild");
+        assert!(rebuilt.router.contains_key("live.test"));
+        assert!(
+            !rebuilt.router.contains_key("held.test"),
+            "pending domains are never rebuilt into the router"
+        );
+    }
 }

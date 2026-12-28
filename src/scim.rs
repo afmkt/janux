@@ -214,9 +214,13 @@ async fn to_scim_user(tenant: &mut Tenant, user: &User) -> ScimUser {
 /// credential chain as a fallback — IdPs send the id they received; a
 /// human (or an IdP whose `userName` is an address) may send any
 /// credential the account holds.
+///
+/// H-3: the UUID branch is TENANT-SCOPED — a foreign-tenant UUID is a 404
+/// here, never authority over another tenant's account. The global `User.id`
+/// PK is not a cross-tenant address (UUIDs are unguessable but not secret).
 async fn resolve_path_user(tenant: &mut Tenant, id: &str) -> Option<User> {
     if let Ok(uuid) = uuid::Uuid::try_parse(id)
-        && let Ok(user) = tenant.user_by_id(uuid).await
+        && let Ok(user) = tenant.user_by_id_in_tenant(uuid).await
     {
         return Some(user);
     }
@@ -475,6 +479,20 @@ async fn apply_attrs(
             Some(external_id.clone())
         };
         if user.external_id != value {
+            // H-1: externalId is server-unique within the tenant (the schema
+            // advertises `"uniqueness": "server"`). A replace squatting an id
+            // another account of THIS tenant already holds is refused —
+            // `render_tenant_error` maps it to 409 `uniqueness` — instead of
+            // writing through the funnel unchecked. The resolver is tenant-
+            // scoped (C-1), so a foreign tenant's id is never visible here;
+            // the `(tenant_id, external_id)` unique index enforces the same
+            // rule at the storage level against check-then-write races.
+            if let Some(v) = &value
+                && let Ok(other) = tenant.user_by_external_id(v).await
+                && other.id != user.id
+            {
+                anyhow::bail!("external id '{v}' already exists");
+            }
             // Funnel (provision.rs): the only writer of User field changes —
             // an externalId replace is a provisioned change (UPDATE event).
             tenant.funnel_update_user(user.id, None, Some(value)).await?;
@@ -1058,6 +1076,75 @@ mod tests {
         )
     }
 
+    /// Two tenants on ONE shared database, each with a signing key and a
+    /// client_credentials machine client — the H-3 probe surface (tenant
+    /// resolution is by Host, so one service serves both domains).
+    async fn two_tenant_scim_env() -> (crate::server::ServerState, tempfile::TempDir) {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        for (tenant, domain, client_id) in [
+            ("tenant-a", "a.localhost", "scim-client-a"),
+            ("tenant-b", "b.localhost", "scim-client-b"),
+        ] {
+            storage.new_tenant(tenant).await.expect("tenant");
+            storage.add_domain(domain, tenant).await.expect("domain");
+            let mut t = storage.tenant_by_id(tenant).expect("tenant handle");
+            t.key_create(domain, "key1").await.expect("signing key");
+            t.oauth2client_create(
+                domain,
+                client_id,
+                "scim-secret",
+                &[],
+                "client_credentials",
+                "",
+                "client_secret_post",
+                "scim",
+                true,
+                uuid::Uuid::now_v7(),
+            )
+            .await
+            .expect("machine client");
+            t.role_create(&crate::role::Caller::Bootstrap, "scim", 0)
+                .await
+                .expect("scim role");
+        }
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
+        (state, tmp)
+    }
+
+    /// Mint the machine principal on a SPECIFIC domain's tenant.
+    async fn machine_token_for(service: &Service, host: &str, client_id: &str) -> String {
+        let mut res = TestClient::post("http://localhost/token")
+            .add_header("Host", host, true)
+            .raw_form(format!(
+                "grant_type=client_credentials&client_id={client_id}&client_secret=scim-secret"
+            ))
+            .send(service)
+            .await;
+        assert_eq!(
+            res.status_code,
+            Some(StatusCode::OK),
+            "the machine principal must mint on {host}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(&res.take_string().await.unwrap_or_default()).unwrap();
+        body["access_token"]
+            .as_str()
+            .expect("access_token")
+            .to_string()
+    }
+
     /// Mint the machine principal end-to-end through the grant itself.
     async fn machine_token(service: &Service) -> String {
         let mut res = TestClient::post("http://localhost/token")
@@ -1089,11 +1176,23 @@ mod tests {
         bearer: Option<&str>,
         body: Option<serde_json::Value>,
     ) -> Request {
+        build_with_host(DOMAIN, method, uri, bearer, body)
+    }
+
+    /// `build` with a configurable `Host` — the two-tenant probe addresses
+    /// different domains through one service (tenant resolution is by Host).
+    fn build_with_host(
+        host: &str,
+        method: salvo::http::Method,
+        uri: &str,
+        bearer: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> Request {
         let mut req = Request::new();
         *req.method_mut() = method;
         req.set_uri(uri.parse().unwrap());
         req.headers_mut()
-            .insert(salvo::http::header::HOST, DOMAIN.parse().unwrap());
+            .insert(salvo::http::header::HOST, host.parse().unwrap());
         if let Some(token) = bearer {
             req.headers_mut().insert(
                 salvo::http::header::AUTHORIZATION,
@@ -1721,5 +1820,182 @@ mod tests {
             Some(StatusCode::FORBIDDEN),
             "default-deny: a VALID `user`-role session is authenticated-but-forbidden (403, G-28) — 401 stays reserved for missing/invalid credentials"
         );
+    }
+
+    /// H-3: the SCIM `{id}` UUID path is tenant-scoped — tenant A's machine
+    /// token addressing tenant B's user UUID 404s on GET/PUT/PATCH/DELETE.
+    /// Before the fix `user_by_id` was the GLOBAL PK, so any leaked UUID
+    /// became full cross-tenant authority: read the profile, deactivate,
+    /// squat `externalId`, attach emails (→ magic-link session as the victim
+    /// on the attacker's tenant). UUIDs are unguessable but never secret.
+    #[tokio::test]
+    async fn scim_uuid_path_is_tenant_scoped() {
+        let (state, _tmp) = two_tenant_scim_env().await;
+        let service = scim_service(state.clone());
+        let token_a = machine_token_for(&service, "a.localhost", "scim-client-a").await;
+        let bearer = Some(token_a.as_str());
+
+        // Tenant B owns a user; capture its UUID directly.
+        let victim_b = {
+            let mut b = state.storage.tenant_by_id("tenant-b").expect("b");
+            b.user_create_external(Some("emp-b"), true)
+                .await
+                .expect("victim")
+        };
+
+        // Every verb against the foreign UUID: 404, and nothing applied.
+        for (method, body) in [
+            (
+                salvo::http::Method::GET,
+                None::<serde_json::Value>,
+            ),
+            (
+                salvo::http::Method::PUT,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "squat@evil.local",
+                    "externalId": "squat",
+                    "active": false,
+                    "emails": [{"value": "attacker@evil.local"}]
+                })),
+            ),
+            (
+                salvo::http::Method::PATCH,
+                Some(serde_json::json!({
+                    "schemas": [PATCH_OP_SCHEMA],
+                    "Operations": [{"op": "replace", "path": "active", "value": false}]
+                })),
+            ),
+            (salvo::http::Method::DELETE, None),
+        ] {
+            let res = service
+                .handle(build_with_host(
+                    "a.localhost",
+                    method.clone(),
+                    &format!("http://a.localhost/scim/v2/Users/{}", victim_b.id),
+                    bearer,
+                    body,
+                ))
+                .await;
+            assert_eq!(
+                res.status_code,
+                Some(StatusCode::NOT_FOUND),
+                "{method} on a foreign-tenant UUID must be a 404"
+            );
+        }
+
+        // Tenant B's user survives untouched: active, same join key, no
+        // squatted id, no attacker email.
+        {
+            let mut b = state.storage.tenant_by_id("tenant-b").expect("b");
+            let v = b.user_by_id(victim_b.id).await.expect("victim survives");
+            assert!(v.active, "victim must stay active");
+            assert_eq!(v.external_id.as_deref(), Some("emp-b"));
+            assert!(b.user_by_external_id("squat").await.is_err());
+            assert!(b.user_by_email("attacker@evil.local").await.is_err());
+        }
+
+        // Sanity: the same token still addresses its OWN tenant's users.
+        let res = service
+            .handle(build_with_host(
+                "a.localhost",
+                salvo::http::Method::POST,
+                "http://a.localhost/scim/v2/Users",
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "own-a",
+                    "active": true
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::CREATED));
+    }
+
+    /// H-1: `externalId` is server-unique within the tenant — a PUT squatting
+    /// an id another account already holds 409s with `uniqueness` (before the
+    /// fix the replace path wrote through the funnel with NO check at all,
+    /// making identifier squatting deterministic and breaking seed
+    /// idempotency). The original claimant keeps the id.
+    #[tokio::test]
+    async fn scim_external_id_squat_refused() {
+        let (state, _tmp) = scim_test_env().await;
+        let service = scim_service(state.clone());
+        let token = machine_token(&service).await;
+        let bearer = Some(token.as_str());
+
+        // User X holds "ext-taken".
+        let mut res = service
+            .handle(build(
+                salvo::http::Method::POST,
+                "http://localhost/scim/v2/Users",
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "holder@x.local",
+                    "externalId": "ext-taken"
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::CREATED));
+        let x_id = scim_json(&mut res).await["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // User Y (no external id) tries to squat it via PUT.
+        let mut res = service
+            .handle(build(
+                salvo::http::Method::POST,
+                "http://localhost/scim/v2/Users",
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "squat@y.local"
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::CREATED));
+        let y_id = scim_json(&mut res).await["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        let mut res = service
+            .handle(build(
+                salvo::http::Method::PUT,
+                &format!("http://localhost/scim/v2/Users/{y_id}"),
+                bearer,
+                Some(serde_json::json!({
+                    "schemas": [USER_SCHEMA],
+                    "userName": "squat@y.local",
+                    "externalId": "ext-taken"
+                })),
+            ))
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::CONFLICT));
+        assert_eq!(scim_json(&mut res).await["scimType"], "uniqueness");
+
+        // X still holds the id; Y never got it.
+        {
+            let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
+            let x = tenant
+                .user_by_id(uuid::Uuid::parse_str(&x_id).expect("uuid"))
+                .await
+                .expect("x");
+            assert_eq!(x.external_id.as_deref(), Some("ext-taken"));
+            let y = tenant
+                .user_by_id(uuid::Uuid::parse_str(&y_id).expect("uuid"))
+                .await
+                .expect("y");
+            assert_eq!(y.external_id, None, "the squat never landed");
+            assert_eq!(
+                tenant.user_by_external_id("ext-taken")
+                    .await
+                    .expect("x resolves")
+                    .id,
+                x.id
+            );
+        }
     }
 }

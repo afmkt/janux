@@ -8,6 +8,7 @@ mod config;
 mod cors;
 mod crypto;
 mod db;
+mod dns;
 mod domain;
 mod driver;
 mod dump;
@@ -36,6 +37,14 @@ mod totp;
 mod user;
 mod utils;
 mod verify;
+
+// Two-tenant isolation regression suite (roadmap P0-2): the audit's live
+// probe — two tenants, ONE shared database, same-named roles, colliding
+// external_ids — as a permanent test file. Test-only; compiled into the
+// in-module suite (`JANUX_INTERNAL_TESTS=1 cargo test --bin janux`) and
+// into nothing else (the #[path] harnesses do not declare it).
+#[cfg(all(test, janux_internal_tests))]
+mod tenancy_isolation;
 use std::path::Path;
 
 use crate::server::JanuxConfig;
@@ -69,13 +78,13 @@ enum Commands {
         dir: std::path::PathBuf,
     },
     /// Re-encrypt every at-rest secret (signing-key privates, social
-    /// provider secrets, TOTP secrets, stored mail/SMS credentials) under
-    /// a NEW encryption key, then exit (the server does NOT start). COLD
-    /// operation: stop the server first. The current `encryption_key`
-    /// from the config is the OLD key; after a successful run you MUST
-    /// replace it with the new one or nothing decrypts at the next boot.
-    /// Legacy plaintext rows are upgraded to ciphertext on the way
-    /// through (G-150).
+    /// provider secrets, TOTP secrets, API-key tokens, driver `settings`
+    /// blobs — mail/SMS credentials) under a NEW encryption key, then exit
+    /// (the server does NOT start). COLD operation: stop the server first.
+    /// The current `encryption_key` from the config is the OLD key; after a
+    /// successful run you MUST replace it with the new one or nothing
+    /// decrypts at the next boot. Legacy plaintext rows are upgraded to
+    /// ciphertext on the way through (G-150/H-6).
     Rekey {
         /// New encryption key: 64 hex chars (32 bytes), e.g. `openssl rand -hex 32`
         new_key: String,
@@ -265,11 +274,13 @@ async fn main() {
         {
             Ok(report) => {
                 println!(
-                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s); {} legacy plaintext row(s) upgraded.",
+                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s), {} API key(s), {} driver setting(s); {} legacy plaintext row(s) upgraded.",
                     report.tenants,
                     report.signing_keys,
                     report.provider_secrets,
                     report.totp_secrets,
+                    report.api_keys,
+                    report.driver_settings,
                     report.legacy_upgraded
                 );
                 println!(

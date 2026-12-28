@@ -17,7 +17,7 @@ Stack: Rust · Salvo · Toasty (shared DB, tenant-scoped) · webauthn-rs · RSA-
 
 ### Advanced
 
-- **Multi-tenancy** — tenants are resolved from the request `Host`; each has its own signing keys, policies, and provider config, isolated by a `tenant_id` discriminator in a single shared database.
+- **Multi-tenancy** — tenants are resolved from the request `Host`; each has its own signing keys, policies, and provider config, isolated by a `tenant_id` discriminator in a single shared database. Runtime-added domains are gated behind a DNS TXT ownership challenge (subdomains of a verified domain join freely); pending domains are never routed.
 - **RBAC** — bounded role hierarchy with a level gate that closes privilege escalation by construction; default-deny on every endpoint.
 - **SCIM 2.0** — `/scim/v2/*` provisioning driven by a `client_credentials` machine principal.
 - **Forward-auth demo** — `examples/` is a self-contained `docker compose` stack (janux + Caddy + a gated `/app` page + a second janux instance signing in through the first via OIDC, with a local Mailpit inbox) that puts Janux behind Caddy to gate a protected path.

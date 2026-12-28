@@ -146,6 +146,16 @@ pub fn api(disable_rate_limits: bool) -> Router {
         crate::utils::JanuxIssuer,
         BasicQuota::per_minute(quota(disable_rate_limits, 30)),
     );
+    // Domain verification performs a REAL DNS TXT lookup per call: a tighter
+    // per-IP brake than the admin subtree's generous 120/min — room for an
+    // admin retrying after DNS propagation, not enough for a leaked session
+    // to turn the endpoint into a resolver tax on the host.
+    let dns_verify_limiter = RateLimiter::new(
+        FixedGuard::new(),
+        MokaStore::new(),
+        crate::utils::JanuxIssuer,
+        BasicQuota::per_minute(quota(disable_rate_limits, 6)),
+    );
 
     Router::with_path("api/v1")
         // metrics_hoop is outermost so it also observes 429s produced by
@@ -199,12 +209,24 @@ pub fn api(disable_rate_limits: bool) -> Router {
                             // refuses it on the whole `api-key` subtree, so a
                             // leaked key cannot grow a delegation chain or
                             // retire its siblings.
+                            //
+                            // M-13/H-4 step-up: LIST is a read (no gate); MINT
+                            // and REVOKE destroy or extend long-lived bearer
+                            // credentials — they ride the `require_fresh_auth`
+                            // hoop, so a stale (or machine) session gets 403 +
+                            // `X-Reauth-Required` instead of a key. The hoop
+                            // sits inside `audit`, so a gated refusal is still
+                            // recorded in the trail.
                             Router::with_path("api-key")
                                 .hoop(crate::apikey::reject_if_apikey)
                                 .hoop(crate::audit::audit)
                                 .get(crate::apikey::list)
-                                .post(crate::apikey::mint)
-                                .push(Router::with_path("revoke").post(crate::apikey::revoke)),
+                                .push(
+                                    Router::new()
+                                        .hoop(crate::verify::require_fresh_auth)
+                                        .post(crate::apikey::mint)
+                                        .push(Router::with_path("revoke").post(crate::apikey::revoke)),
+                                ),
                         ),
                 )
                 // ── captcha challenge dispenser ──────────────────────────────
@@ -437,6 +459,22 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::admin::add_domain),
                 )
                 .push(
+                    Router::with_path("domain/challenge")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::admin::domain_challenge),
+                )
+                .push(
+                    // Nested inside the admin subtree's limiter: the DNS-lookup
+                    // brake (see `dns_verify_limiter`) rides outermost so a
+                    // flood is rejected before any auth work.
+                    Router::with_path("domain/verify")
+                        .hoop(dns_verify_limiter)
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::admin::domain_verify),
+                )
+                .push(
                     Router::with_path("domain/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
@@ -456,9 +494,14 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::user::add_user),
                 )
                 .push(
+                    // M-13 step-up: deactivation is destructive account
+                    // mutation — `require_fresh_auth` after `audit`, so a
+                    // stale session gets 403 + `X-Reauth-Required` and the
+                    // attempt is recorded.
                     Router::with_path("user/activate")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::user::activate_user),
                 )
                 .push(
@@ -468,9 +511,11 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::user::activate_self),
                 )
                 .push(
+                    // M-13 step-up: user deletion — see `user/activate`.
                     Router::with_path("user/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::user::delete_user),
                 )
                 .push(
@@ -480,15 +525,20 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::user::delete_self),
                 )
                 .push(
+                    // M-13 step-up: role grant — lateral movement on the
+                    // tenant's privilege ladder; see `user/activate`.
                     Router::with_path("user/add_role")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::user::add_role),
                 )
                 .push(
+                    // M-13 step-up: role revoke — see `user/activate`.
                     Router::with_path("user/remove_role")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::user::remove_role),
                 )
                 .push(
@@ -727,15 +777,22 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::key::add_key),
                 )
                 .push(
+                    // M-13 step-up: deleting a signing key invalidates every
+                    // token it signed — the most destructive act on the
+                    // surface; see `user/activate`.
                     Router::with_path("key/delete")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::key::delete_key),
                 )
                 .push(
+                    // M-13 step-up: retiring a signing key stops it signing —
+                    // the rotation pair with `key/delete`; see above.
                     Router::with_path("key/retire")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::key::retire_key),
                 )
                 // totp
@@ -764,17 +821,22 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::apikey::admin_list),
                 )
                 .push(
+                    // M-13/H-4 step-up: minting a long-lived bearer credential
+                    // — `require_fresh_auth` after `audit` (see `user/activate`).
                     Router::with_path("api-key/mint")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::apikey::reject_if_apikey)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::apikey::admin_mint),
                 )
                 .push(
+                    // M-13 step-up: retiring a user's keys — see `api-key/mint`.
                     Router::with_path("api-key/revoke")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::apikey::reject_if_apikey)
                         .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
                         .post(crate::apikey::admin_revoke),
                 )
                 // mail/SMS driver (D2) — database-backed driver config,

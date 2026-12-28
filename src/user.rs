@@ -62,6 +62,20 @@ impl UserDTO {
         // login name. Idempotency across restarts keys on it — the same role
         // the SCIM `externalId` plays for provisioning systems.
         let existing = tenant.user_by_external_id(&self.external_id).await.ok();
+        // M-15: the seed must NEVER converge another tenant's user — the C-1
+        // scoped resolver makes this structurally impossible, but assert it
+        // so a future resolver regression fails the boot loudly instead of
+        // silently handing a foreign account to Bootstrap convergence (the
+        // probe-verified seed-collision path).
+        if let Some(u) = &existing {
+            anyhow::ensure!(
+                u.tenant_id == tenant.name,
+                "seed external_id '{}' resolves to a user of foreign tenant \
+                 '{}' — refusing to converge",
+                self.external_id,
+                u.tenant_id
+            );
+        }
         let existed = existing.is_some();
         let user = match existing {
             Some(u) => Ok(u),
@@ -223,6 +237,13 @@ fn warn_user_seed_drift(user: &User, drift: &[String]) {
 }
 
 #[derive(Debug, toasty::Model, Clone)]
+// C-1/H-1: the external join key is unique WITHIN a tenant, never across the
+// shared database — the old creation-path duplicate check was GLOBAL, which
+// doubled as a cross-tenant identifier-squatting DoS, and the SCIM replace
+// path checked nothing at all. The index is the storage-level guard; NULL
+// external ids (unprovisioned accounts) stay distinct per SQLite/Postgres
+// unique-index semantics.
+#[unique(name = "uniq_users_tenant_external_id", tenant_id, external_id)]
 pub struct User {
     /// Opaque surrogate key (UUIDv7, auto-assigned). SCIM `id`, JWT `sub`,
     /// and every FK reference this — the account has no login name any
@@ -396,13 +417,39 @@ impl Tenant {
 
     /// Join-key lookup (seed idempotency, SCIM `externalId`, admin target
     /// resolution via [`resolve_admin`](Self::resolve_admin)).
+    ///
+    /// C-1: the join key is only unique WITHIN a tenant — an unscoped filter
+    /// resolved another tenant's account (last inserted row wins), and every
+    /// lifecycle mutation that followed it never checked the target's tenant:
+    /// a tenant-A admin could grant roles to / deactivate / delete a tenant-B
+    /// user (probe-verified full takeover chain). The `(tenant_id,
+    /// external_id)` unique index mirrors this scoping at the storage level.
     pub async fn user_by_external_id(&mut self, external_id: &str) -> Result<User> {
-        let mut rows: Vec<User> = User::filter(User::fields().external_id().eq(external_id))
-            .exec(&mut self.database)
-            .await
-            .map_err(anyhow::Error::from)?;
+        let mut rows: Vec<User> = User::filter(
+            User::fields()
+                .tenant_id()
+                .eq(&self.name)
+                .and(User::fields().external_id().eq(external_id)),
+        )
+        .exec(&mut self.database)
+        .await
+        .map_err(anyhow::Error::from)?;
         rows.pop()
             .ok_or_else(|| anyhow::anyhow!("user with external id '{external_id}' not found"))
+    }
+
+    /// Tenant-scoped surrogate-key lookup (C-1/H-3 defense in depth): fetch
+    /// by the GLOBAL `User.id` PK, then assert ownership — a foreign-tenant
+    /// user is a not-found here, never a cross-tenant read or mutation.
+    /// UUIDs are unguessable but never SECRET (logs, SCIM listings, an IdP
+    /// can leak one), so a leaked id must not become authority over another
+    /// tenant's account.
+    pub async fn user_by_id_in_tenant(&mut self, id: uuid::Uuid) -> Result<User> {
+        let user = self.user_by_id(id).await?;
+        if user.tenant_id != self.name {
+            return Err(anyhow::anyhow!("user with id '{id}' not found"));
+        }
+        Ok(user)
     }
 
     /// Test fixture: provision an account carrying `name` as its external
@@ -453,6 +500,11 @@ impl Tenant {
         caller: &crate::role::Caller,
         user_id: uuid::Uuid,
     ) -> Result<()> {
+        // C-1: ownership BEFORE the level gate — the gate compares caller vs.
+        // ROLE level only and has no concept of the target's tenant, so a
+        // foreign-tenant target must be refused here (as a not-found, never
+        // confirmed as existing).
+        self.user_by_id_in_tenant(user_id).await?;
         self.require_above_user(caller, user_id).await?;
         // Funnel (provision.rs): the only writer of User field changes.
         self.funnel_update_user(user_id, Some(true), None).await
@@ -465,6 +517,8 @@ impl Tenant {
         caller: &crate::role::Caller,
         user_id: uuid::Uuid,
     ) -> Result<()> {
+        // C-1: ownership before the level gate (see `user_activate_by_id`).
+        self.user_by_id_in_tenant(user_id).await?;
         self.require_above_user(caller, user_id).await?;
         self.retire_user_api_keys(user_id).await?;
         // Funnel (provision.rs): the only writer of User field changes.
@@ -479,6 +533,8 @@ impl Tenant {
         caller: &crate::role::Caller,
         user_id: uuid::Uuid,
     ) -> Result<()> {
+        // C-1: ownership before the level gate (see `user_activate_by_id`).
+        self.user_by_id_in_tenant(user_id).await?;
         self.require_above_user(caller, user_id).await?;
         // Owner-everywhere cascade: `owner_user_id` is a required reference,
         // so the user's owned clients are hard-deleted with the row — row +
@@ -578,13 +634,36 @@ impl Tenant {
             .map_err::<anyhow::Error, _>(Into::into)?;
         Ok(Page::from_rows(rows, limit, offset))
     }
+    /// The user's roles, resolved WITHOUT the relation chain (H-2): the
+    /// generated `userroles().role()` join matches `roles.id =
+    /// user_roles.role_id` WITHOUT `tenant_id`, and role ids are NAMES —
+    /// every tenant seeds the same builtin names, so the join is ambiguous by
+    /// construction and matched foreign tenants' same-named roles (probe-
+    /// verified: `user_effective_level` inflated by another tenant's custom
+    /// role, contaminating every `require_above_user` decision). Query the
+    /// membership rows by `(tenant_id, user_id)`, then each `Role` by its
+    /// full `(tenant_id, id)` PK. A membership whose role row no longer
+    /// exists contributes nothing — the same posture as
+    /// [`effective_level`](Self::effective_level)'s unresolvable-name rule.
     pub async fn user_roles(&mut self, id: uuid::Uuid) -> Result<Vec<Role>> {
-        User::filter_by_id(id)
-            .userroles()
-            .role()
-            .exec(&mut self.database)
-            .await
-            .map_err(Into::into)
+        let memberships: Vec<UserRole> = UserRole::filter(
+            UserRole::fields()
+                .tenant_id()
+                .eq(&self.name)
+                .and(UserRole::fields().user_id().eq(id)),
+        )
+        .exec(&mut self.database)
+        .await
+        .map_err(anyhow::Error::from)?;
+        let mut roles = Vec::with_capacity(memberships.len());
+        for m in memberships {
+            if let Ok(role) =
+                Role::get_by_tenant_id_and_id(&mut self.database, &self.name, &m.role_id).await
+            {
+                roles.push(role);
+            }
+        }
+        Ok(roles)
     }
     #[allow(dead_code)] // symmetric API surface; consumed by future admin endpoints
     pub async fn user_passkey(&mut self, id: uuid::Uuid) -> Result<Vec<Passkey>> {
@@ -661,7 +740,9 @@ impl Tenant {
     pub async fn resolve(&mut self, identifier: &str) -> Result<User> {
         let id = identifier.trim();
         if let Ok(uuid) = uuid::Uuid::parse_str(id) {
-            return self.user_by_id(uuid).await;
+            // C-1/H-3: tenant-scoped — a foreign-tenant UUID is a not-found
+            // here (the email/mobile branches are tenant-scoped by PK).
+            return self.user_by_id_in_tenant(uuid).await;
         }
         if id.contains('@') {
             return self.user_by_email(id).await;
@@ -748,6 +829,11 @@ impl Tenant {
         user_id: uuid::Uuid,
         role_name: &str,
     ) -> Result<()> {
+        // C-1: the target must be this tenant's user. The R1 gate below
+        // compares caller vs. ROLE level only — without this assertion a
+        // tenant-A admin could grant a role to a tenant-B account (the
+        // probe-verified takeover chain started exactly here).
+        self.user_by_id_in_tenant(user_id).await?;
         let role = self.role(role_name).await?;
         self.require_below(caller, &role).await?;
         toasty::create!(UserRole {
@@ -770,6 +856,8 @@ impl Tenant {
         user_id: uuid::Uuid,
         role_name: &str,
     ) -> Result<()> {
+        // C-1: the target must be this tenant's user (see `user_add_role_by_id`).
+        self.user_by_id_in_tenant(user_id).await?;
         let role = self.role(role_name).await?;
         self.require_below(caller, &role).await?;
         UserRole::delete_by_tenant_id_and_user_id_and_role_id(

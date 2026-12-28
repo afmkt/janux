@@ -1470,9 +1470,15 @@ fn landing_url(session: &SocialAuthSession, code: &str) -> String {
 /// A post-link / redirect target must be a same-origin relative path — never an
 /// absolute/foreign URL or a `//host` scheme-relative one — so a crafted
 /// `redirect_uri` cannot bounce the just-authenticated user off site.
+///
+/// M-5: backslashes are rejected too. WHATWG URL parsing resolves `/\evil.com`
+/// and `/\/evil.com` to the FOREIGN origin `//evil.com` (browsers treat `\` as
+/// `/` in the path-authority position), so a target passing the `/`+`//`+`://`
+/// checks above can still open-redirect off site. A legitimate same-origin path
+/// never contains `\`, so refusing it is safe.
 fn same_origin_path(target: &str) -> bool {
     let t = target.trim();
-    t.starts_with('/') && !t.starts_with("//") && !t.contains("://")
+    t.starts_with('/') && !t.starts_with("//") && !t.contains("://") && !t.contains('\\')
 }
 
 /// The post-link landing: the admin "Connect" screen returns to its own
@@ -3052,6 +3058,28 @@ mod tests {
     use std::sync::LazyLock;
 
     const DOMAIN: &str = "social.test";
+
+    /// M-5: `same_origin_path` must reject backslash-relative targets — WHATWG
+    /// URL parsing resolves `/\evil.com` and `/\/evil.com` to the FOREIGN
+    /// origin `//evil.com`, so passing the `/`+`//`+`://` checks alone still
+    /// open-redirects the just-authenticated user off site.
+    #[test]
+    fn same_origin_path_rejects_backslash_open_redirects() {
+        // Legitimate same-origin relative paths pass.
+        assert!(same_origin_path("/admin"));
+        assert!(same_origin_path("/foo/bar?x=1"));
+        assert!(same_origin_path("/"));
+        // Absolute URLs, protocol-relative hosts, and bare hosts are refused.
+        assert!(!same_origin_path("https://evil.com"));
+        assert!(!same_origin_path("http://evil.com"));
+        assert!(!same_origin_path("//evil.com"));
+        assert!(!same_origin_path("evil.com"));
+        assert!(!same_origin_path(""));
+        // M-5: the backslash variants that WHATWG resolves to //evil.com.
+        assert!(!same_origin_path("/\\evil.com"));
+        assert!(!same_origin_path("/\\/evil.com"));
+        assert!(!same_origin_path("/path/\\evil.com"));
+    }
 
     // Test shim over the credential-first resolver: call sites name the
     // provider ("mockp") while the lib API keys on `SocialProvider.id`.

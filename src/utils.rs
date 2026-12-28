@@ -458,7 +458,12 @@ pub fn domain_matches(host: &str, parent: &str) -> bool {
 
 /// Is a single DNS label well-formed (RFC 1035, lightly relaxed)? 1–63
 /// alnum/hyphen chars, no leading or trailing hyphen.
-fn valid_dns_label(label: &str) -> bool {
+///
+/// `pub` for the domain-verification flow (`crate::dns` shape-validates a
+/// candidate domain label-by-label with the same rule the cookie scope uses —
+/// underscores included, which is what keeps `_janux-challenge.*` names
+/// unclaimable as domains themselves).
+pub fn valid_dns_label(label: &str) -> bool {
     let s = label;
     let ok_len = (1..=63).contains(&s.len());
     let ok_ascii = s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
@@ -522,7 +527,7 @@ pub fn validate_cookie_scope(scope: &str, host: &str) -> Result<(), String> {
 /// connection scheme. Untrusted or malformed forwarding values fall back
 /// to the connection scheme, so a forged header can never steer the issuer
 /// (same trust model as [`get_domain`], /).
-fn get_scheme(req: &Request, state: &ServerState) -> String {
+pub(crate) fn get_scheme(req: &Request, state: &ServerState) -> String {
     if state.trust_forwarded_headers
         && let Some(first) = req
             .headers()
@@ -1263,19 +1268,22 @@ impl RateIssuer for JanuxIssuer {
     }
 }
 
-/// per-recipient dispatch throttle — `(window_start, count)` per
-/// identifier, keyed `email:<addr>` / `mobile:<number>`. The per-IP quota
+/// per-recipient dispatch throttle — the send timestamps inside the
+/// sliding window, keyed `email:<addr>` / `mobile:<number>`. The per-IP quota
 /// on `/api/v1/auth` only bounds single-source floods; distributed clients
 /// could still SMS-bomb one phone or burn the mail quota. Entries die
 /// shortly after their window closes.
-static SEND_THROTTLE: LazyLock<crate::cache::EphemCache<String, (i64, u64)>> =
+static SEND_THROTTLE: LazyLock<crate::cache::EphemCache<String, Vec<i64>>> =
     LazyLock::new(|| crate::cache::EphemCache::new("send_throttle", Some(120)));
 
-/// fixed-window budget per recipient identifier, independent of the
-/// client IP. Returns `true` while `key` has sent fewer than `limit`
-/// requests in the current 60 s window. The identifier is only known after
-/// body extraction, so this runs inside the handlers (a hoop issuer cannot
-/// read the body without consuming it).
+/// Sliding-window budget per recipient identifier, independent of the
+/// client IP. Returns `true` while `key` has fewer than `limit` sends in
+/// the PAST 60 s — a sliding window, not a fixed bucket. M-9: the old
+/// fixed window let a sender burst `limit` at the end of one bucket and
+/// `limit` more at the start of the next (2×limit across every boundary);
+/// counting actual timestamps removes the boundary burst. The identifier is
+/// only known after body extraction, so this runs inside the handlers (a
+/// hoop issuer cannot read the body without consuming it).
 ///
 /// G-152: callers MUST tenant-scope the key (`"{domain}|email:{addr}"` /
 /// `"{domain}|mobile:{digits}"`) — an unscoped key let any account on one
@@ -1284,28 +1292,21 @@ static SEND_THROTTLE: LazyLock<crate::cache::EphemCache<String, (i64, u64)>> =
 /// same reason).
 ///
 /// The cold-key path runs inside the same per-key compute as the update:
-/// create-and-increment is one atomic step, so N concurrent first hits
-/// (first ever, or after the TTL) cannot all observe absence and all pass
+/// retain-and-push is one atomic step, so N concurrent first hits (first
+/// ever, or after the TTL) cannot all observe an empty window and all pass
 /// — the budget holds even for a coordinated burst on an idle key.
 pub async fn send_throttle_allows(key: &str, limit: u64) -> bool {
     let now = jiff::Timestamp::now().as_second();
-    let window = now - now.rem_euclid(60);
+    let cutoff = now - 60;
     SEND_THROTTLE
-        .compute_or_insert(
-            key,
-            || (window, 0),
-            |entry| {
-                if entry.0 != window {
-                    *entry = (window, 1);
-                    return true;
-                }
-                if entry.1 >= limit {
-                    return false;
-                }
-                entry.1 += 1;
-                true
-            },
-        )
+        .compute_or_insert(key, Vec::new, |stamps| {
+            stamps.retain(|t| *t > cutoff);
+            if (stamps.len() as u64) >= limit {
+                return false;
+            }
+            stamps.push(now);
+            true
+        })
         .await
 }
 
@@ -2166,14 +2167,33 @@ mod tests {
     #[tokio::test]
     async fn send_throttle_resets_on_a_new_window() {
         let key = format!("g76:{}", uuid::Uuid::new_v4());
-        // Seed an exhausted budget from a long-gone window.
+        let now = jiff::Timestamp::now().as_second();
+        // Seed an exhausted budget from timestamps that have slid out of the
+        // 60 s window — a sliding window counts only recent sends.
         SEND_THROTTLE
-            .insert(key.clone(), (0, 999))
+            .insert(key.clone(), vec![now - 1000, now - 999, now - 998])
             .await
             .expect("seed");
         assert!(
             send_throttle_allows(&key, 3).await,
-            "a new window must reset the budget"
+            "an aged-out window must reset the budget"
+        );
+    }
+
+    /// M-9: the sliding window counts sends from the PAST 60 s, not a fixed
+    /// bucket — `limit` recent sends exhaust the budget even when they straddle
+    /// a fixed-window boundary (the old fixed window allowed a 2× burst there).
+    #[tokio::test]
+    async fn send_throttle_sliding_window_counts_recent_sends() {
+        let key = format!("g76:{}", uuid::Uuid::new_v4());
+        let now = jiff::Timestamp::now().as_second();
+        // Three sends within the last 60 s (limit = 3) — the next must be
+        // refused: the budget is consumed by RECENT sends, however bucketed.
+        let recent: Vec<i64> = vec![now - 50, now - 30, now - 10];
+        SEND_THROTTLE.insert(key.clone(), recent).await.expect("seed");
+        assert!(
+            !send_throttle_allows(&key, 3).await,
+            "recent sends inside the sliding window consume the budget"
         );
     }
 

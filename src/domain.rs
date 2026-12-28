@@ -52,6 +52,21 @@ impl DomainDTO {
     /// docs/customization.md.)
     pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
         if let Ok(existing) = tenant.domain(&self.id).await {
+            // `Domain.id` is a GLOBAL primary key: an existing row under a
+            // DIFFERENT tenant is a seed collision, not this tenant's row to
+            // drift over. Fail the seed loudly instead of letting
+            // `on_conflict = "update"` rewrite another tenant's CORS/cert
+            // config (the row's `tenant_id` — and thus the routing — would
+            // stay with the squatter either way).
+            if existing.tenant_id != tenant.name {
+                anyhow::bail!(
+                    "domain '{}' is already registered to tenant '{}' — domain ids \
+                     are globally unique in the shared database; make the seed's \
+                     domain lists disjoint (or remove the owning tenant's domain first)",
+                    self.id,
+                    existing.tenant_id
+                );
+            }
             let drift = self.seed_drift(&existing);
             if !drift.is_empty() {
                 match on_conflict {
@@ -152,6 +167,22 @@ pub struct Domain {
     pub cert: Option<String>,
     pub key: Option<String>,
 
+    /// Domain-ownership verification (DNS TXT challenge, `crate::dns`).
+    /// `true` = verified: the domain is routed to this tenant and may parent
+    /// free subdomain additions ([`Tenant::may_add_without_challenge`]);
+    /// `false` = pending: the row exists but is NEVER routed and serves
+    /// nothing until `admin/domain/verify` matches the challenge published at
+    /// `_janux-challenge.<domain>`. Defaults to `true` so seeded and legacy
+    /// rows are grandfathered (`migrate_domain_verification` backfills
+    /// `DEFAULT TRUE`) — the challenge gates NEW admin-API additions only.
+    #[default(true)]
+    pub verified: bool,
+
+    /// The current challenge token while the domain is pending (`None` once
+    /// verified, or before first issuance). Public material by design: it is
+    /// published as a DNS TXT value, never a secret.
+    pub verification_token: Option<String>,
+
     #[has_many]
     pub policies: Deferred<Vec<Policy>>,
 
@@ -192,10 +223,98 @@ impl Tenant {
             acme_email,
             key,
             cert,
+            // The trusted creation paths (seed config, `tenant/create`
+            // bootstrap) produce VERIFIED domains: the operator's config file
+            // is the ownership proof, and every pre-challenge row is
+            // grandfathered. The admin-API pending flow goes through
+            // `domain_create_pending` instead.
+            verified: true,
+            verification_token: None,
         })
         .exec(&mut self.database)
         .await
         .map_err(Into::into)
+    }
+
+    /// Create a PENDING domain (admin-API path): the row exists but is never
+    /// routed — [`crate::db::Storage::complete_verification`] seats it once
+    /// the DNS TXT challenge matches. Carries a fresh challenge token.
+    pub async fn domain_create_pending(&mut self, name: &str, token: &str) -> Result<()> {
+        toasty::create!(Domain {
+            id: name,
+            tenant_id: self.name.clone(),
+            cors: Vec::<String>::new(),
+            acme_email: None,
+            cert: None,
+            key: None,
+            verified: false,
+            verification_token: Some(token.to_string()),
+        })
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// Tenant-scoped fetch: the domain row only if it belongs to THIS tenant.
+    /// `Domain.id` is a global primary key, but an admin surface must never
+    /// act on a row it does not own — same discipline as [`crate::key::Key`]'s
+    /// full-PK match.
+    pub async fn domain_of_tenant(&mut self, name: &str) -> Result<Domain> {
+        let rows = Domain::filter(
+            Domain::fields()
+                .id()
+                .eq(name)
+                .and(Domain::fields().tenant_id().eq(self.name.clone())),
+        )
+        .exec(&mut self.database)
+        .await
+        .map_err(Into::<anyhow::Error>::into)?;
+        rows.into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Domain '{name}' not found in tenant '{}'", self.name))
+    }
+
+    /// Rotate the challenge token of a pending domain. Scoped by
+    /// `(id, tenant_id)` like every other mutation here.
+    pub async fn rotate_challenge_token(&mut self, name: &str, token: &str) -> Result<()> {
+        toasty::update!(Domain::filter(
+            Domain::fields()
+                .id()
+                .eq(name)
+                .and(Domain::fields().tenant_id().eq(self.name.clone()))
+        ) { verification_token: Some(token.to_string()) })
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// Flip a pending domain to verified and clear its (now spent) token.
+    pub async fn mark_verified(&mut self, name: &str) -> Result<()> {
+        toasty::update!(Domain::filter(
+            Domain::fields()
+                .id()
+                .eq(name)
+                .and(Domain::fields().tenant_id().eq(self.name.clone()))
+        ) { verified: true, verification_token: Option::<String>::None })
+        .exec(&mut self.database)
+        .await
+        .map(|_| ())
+        .map_err(Into::into)
+    }
+
+    /// May `candidate` join this tenant WITHOUT a DNS challenge? True only
+    /// when it is a label-aligned subdomain of one of the tenant's VERIFIED
+    /// domains — [`crate::utils::domain_matches`] is the RFC 6265 matcher the
+    /// cookie scope uses, so `example.com.evil.com` never parents off
+    /// `example.com`. A PENDING domain never parents anything: only proven
+    /// ownership does.
+    pub async fn may_add_without_challenge(&mut self, candidate: &str) -> bool {
+        self.all_domains()
+            .await
+            .iter()
+            .any(|d| d.verified && crate::utils::domain_matches(candidate, &d.id))
     }
     pub async fn domain_update(
         &mut self,
@@ -267,5 +386,134 @@ impl Tenant {
             .into_iter()
             .collect();
         Page::from_rows(rows, limit, offset)
+    }
+}
+
+#[cfg(all(test, janux_internal_tests))]
+mod tests {
+    async fn env() -> (crate::db::Storage, tempfile::TempDir) {
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        (storage, tmp)
+    }
+
+    /// The subdomain rule: only label-aligned subdomains of the tenant's
+    /// VERIFIED domains join without a challenge. Substring traps, foreign
+    /// tenants' domains, and PENDING parents are all refused.
+    #[tokio::test]
+    async fn subdomain_rule_parents_off_verified_domains_only() {
+        let (storage, _tmp) = env().await;
+        storage.new_tenant("t1").await.expect("tenant");
+        storage.new_tenant("t2").await.expect("tenant2");
+        {
+            let mut t = storage.tenant_by_id("t1").expect("t1");
+            t.domain_create("example.com", vec![], None, None, None)
+                .await
+                .expect("verified parent");
+            t.domain_create_pending("pendingroot.com", "tok")
+                .await
+                .expect("pending");
+        }
+        {
+            let mut t2 = storage.tenant_by_id("t2").expect("t2");
+            t2.domain_create("example.org", vec![], None, None, None)
+                .await
+                .expect("t2 parent");
+        }
+
+        let mut t = storage.tenant_by_id("t1").expect("t1");
+        // True subdomains of the verified parent join for free.
+        assert!(t.may_add_without_challenge("app.example.com").await);
+        assert!(t.may_add_without_challenge("a.b.example.com").await);
+        // Substring / suffix traps (RFC 6265 label-aligned matching).
+        assert!(!t.may_add_without_challenge("notexample.com").await);
+        assert!(!t.may_add_without_challenge("example.com.evil.com").await);
+        assert!(!t.may_add_without_challenge("example.org").await);
+        // Unrelated names need the challenge.
+        assert!(!t.may_add_without_challenge("evil.com").await);
+        // A PENDING parent lends nothing: only proven ownership does.
+        assert!(!t.may_add_without_challenge("sub.pendingroot.com").await);
+
+        // Another tenant's verified domain is not THIS tenant's parent
+        // (all_domains is tenant-scoped).
+        let mut t2 = storage.tenant_by_id("t2").expect("t2");
+        assert!(!t2.may_add_without_challenge("x.example.com").await);
+    }
+
+    /// The pending state machine at row level: token lifecycle, scoped fetch,
+    /// token consumption on verification.
+    #[tokio::test]
+    async fn pending_rows_carry_tokens_and_scoped_fetch_refuses_foreign() {
+        let (storage, _tmp) = env().await;
+        storage.new_tenant("pm").await.expect("tenant");
+        storage.new_tenant("outsider").await.expect("tenant2");
+        {
+            let mut t = storage.tenant_by_id("pm").expect("t");
+            t.domain_create_pending("hold.test", "tok-1")
+                .await
+                .expect("pending");
+            let row = t.domain_of_tenant("hold.test").await.expect("row");
+            assert!(!row.verified, "a fresh pending row is not verified");
+            assert_eq!(row.verification_token.as_deref(), Some("tok-1"));
+
+            t.rotate_challenge_token("hold.test", "tok-2")
+                .await
+                .expect("rotate");
+            let row = t.domain_of_tenant("hold.test").await.expect("row");
+            assert_eq!(row.verification_token.as_deref(), Some("tok-2"));
+
+            t.mark_verified("hold.test").await.expect("verify");
+            let row = t.domain_of_tenant("hold.test").await.expect("row");
+            assert!(row.verified);
+            assert!(
+                row.verification_token.is_none(),
+                "the token is spent at verification"
+            );
+        }
+        // A foreign tenant cannot see the row at all.
+        let mut o = storage.tenant_by_id("outsider").expect("t2");
+        assert!(o.domain_of_tenant("hold.test").await.is_err());
+    }
+
+    /// A seed entry whose domain id is already registered to ANOTHER tenant
+    /// hard-fails the boot instead of silently drifting over the foreign row
+    /// (the global-PK collision the old drift check mishandled).
+    #[tokio::test]
+    async fn seed_refuses_cross_tenant_domain_collision() {
+        let (mut storage, _tmp) = env().await;
+        let a: crate::seed::TenantDTO = toml::from_str(
+            r#"
+name = "col-a"
+domains = [{ id = "clash.test", cors = [] }]
+"#,
+        )
+        .expect("dto a");
+        a.save(&mut storage, crate::config::OnConflict::Warning)
+            .await
+            .expect("seed A");
+
+        let b: crate::seed::TenantDTO = toml::from_str(
+            r#"
+name = "col-b"
+domains = [{ id = "clash.test", cors = [] }]
+"#,
+        )
+        .expect("dto b");
+        let err = b
+            .save(&mut storage, crate::config::OnConflict::Update)
+            .await
+            .expect_err("the collision must fail loudly");
+        assert!(
+            err.to_string().contains("already registered to tenant"),
+            "unexpected error: {err}"
+        );
+
+        // The original row survives untouched: still tenant A's, verified.
+        let mut a_t = storage.tenant_by_id("col-a").expect("col-a");
+        let row = a_t.domain_of_tenant("clash.test").await.expect("row");
+        assert!(row.verified);
     }
 }

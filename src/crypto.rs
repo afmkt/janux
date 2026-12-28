@@ -104,3 +104,38 @@ pub fn decrypt_secret_with(cipher: &SecretCipher, encrypted: &str) -> Result<Str
 pub fn decrypt_secret_or_legacy(stored: &str) -> String {
     decrypt_secret(stored).unwrap_or_else(|_| stored.to_string())
 }
+
+/// Whether `stored` is shaped like this module's own ciphertext: valid
+/// base64 of at least a nonce (12 bytes). `encrypt_secret` always writes
+/// base64 of nonce+ciphertext+tag (≥ 28 bytes, base64 alphabet only),
+/// while every legacy plaintext secret in the tree is a JWT or a JSON
+/// document — both contain characters outside the base64 alphabet
+/// (`.` / `{` / `"`) and lack padding, so they never shape as ciphertext.
+fn looks_like_ciphertext(stored: &str) -> bool {
+    BASE64.decode(stored).is_ok_and(|b| b.len() >= 12)
+}
+
+/// Decrypt a stored secret for a path where the plaintext must be EXACT —
+/// the H-6 loud-failure primitive. Unlike [`decrypt_secret_or_legacy`], a
+/// decryption failure on ciphertext-shaped input is a LOUD error, never a
+/// fallback string: the revocation paths blacklist `SHA256(plaintext)`, so
+/// falling back to the stored value would blacklist the CIPHERTEXT while
+/// the real JWT keeps verifying until `exp` (up to a year) with the
+/// registry reporting `revoked: true`.
+///
+/// The one value the fallback still accepts is one that is not
+/// ciphertext-shaped at all — the legacy-plaintext case (rows written
+/// before encryption at rest, where the stored value IS the secret; the
+/// `janux rekey` tool upgrades those to ciphertext on its way through).
+pub fn decrypt_secret_strict(stored: &str) -> Result<String> {
+    match decrypt_secret(stored) {
+        Ok(plain) => Ok(plain),
+        Err(e) if looks_like_ciphertext(stored) => Err(anyhow!(
+            "secret decrypt failed under the current key \
+             (encryption key rotated without `janux rekey`? tampered row?): {e}"
+        )),
+        // Not ciphertext-shaped: legacy plaintext — the stored value IS
+        // the secret (G-150 upgrade path owns these rows).
+        Err(_) => Ok(stored.to_string()),
+    }
+}
