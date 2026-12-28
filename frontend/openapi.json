@@ -1794,14 +1794,21 @@
             "type": "string"
           },
           "email": {
-            "description": "Optional dotted JSON field path into the `user_uri` response holding the\nemail. Prefer `email_uri` when the email lives in a separate endpoint,\nas GitHub's does.",
+            "description": "Optional dotted JSON field path into the `user_uri` response holding the\nemail. Prefer `email_uri` when the email lives in a separate endpoint,\nas GitHub's does. M-4: this path is trusted ONLY together with a\ndeclared [`email_verified`](Self::email_verified) field — a bare\naddress without a verification signal is not an attestation and is\ndropped (login is keyed on `subject` regardless).",
             "type": [
               "string",
               "null"
             ]
           },
           "email_uri": {
-            "description": "Optional endpoint returning a JSON array of email objects\n(`{email, primary, verified}`); the primary+verified address is chosen,\nelse the first verified, else the first.",
+            "description": "Optional endpoint returning a JSON array of email objects\n(`{email, primary, verified}`); the primary+verified address is chosen,\nelse the first verified, else NONE — M-4: an unverified address is\nnever a fallback, because it would leave janux as an\n`email_verified: true` claim downstream.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email_verified": {
+            "description": "Optional dotted JSON field path into the `user_uri` response holding a\nBOOLEAN email-verification flag (Google's `verified_email`, for\nexample). M-4: the bare `email` field is accepted only when this is\ndeclared AND reads as boolean `true` — mirroring the OIDC path's\n`email_verified == Some(true)` gate. The `email_uri` path carries its\nown per-entry `verified` flag and does not use this.",
             "type": [
               "string",
               "null"
@@ -4541,7 +4548,7 @@
                 }
               }
             },
-            "description": "Caller does not outrank the target user"
+            "description": "Caller does not outrank the target user, or the sudo window expired (P2-15: completing an attach is gated like every credential mutation)"
           }
         },
         "summary": "Complete an admin-driven mobile attach by proving the texted code"
@@ -7310,6 +7317,16 @@
               }
             },
             "description": "No valid session, unknown/consumed token, or the email was claimed in the meantime"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.email.EmailResponse"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate (P2-15: completing an add is gated like starting one)"
           }
         },
         "summary": "Complete a session-gated email add"
@@ -7570,6 +7587,16 @@
               }
             },
             "description": "No valid session, unknown/consumed token, wrong code, or the number was claimed in the meantime"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.otp.MobileResponse"
+                }
+              }
+            },
+            "description": "Sudo window expired — re-authenticate (P2-15: completing an add is gated like starting one)"
           }
         },
         "summary": "Complete a session-gated mobile add"

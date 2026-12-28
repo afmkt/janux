@@ -890,15 +890,29 @@ export type OpenapiSocialOAuth2Config = {
     /**
      * Optional dotted JSON field path into the `user_uri` response holding the
      * email. Prefer `email_uri` when the email lives in a separate endpoint,
-     * as GitHub's does.
+     * as GitHub's does. M-4: this path is trusted ONLY together with a
+     * declared [`email_verified`](Self::email_verified) field — a bare
+     * address without a verification signal is not an attestation and is
+     * dropped (login is keyed on `subject` regardless).
      */
     email?: string | null;
     /**
      * Optional endpoint returning a JSON array of email objects
      * (`{email, primary, verified}`); the primary+verified address is chosen,
-     * else the first verified, else the first.
+     * else the first verified, else NONE — M-4: an unverified address is
+     * never a fallback, because it would leave janux as an
+     * `email_verified: true` claim downstream.
      */
     email_uri?: string | null;
+    /**
+     * Optional dotted JSON field path into the `user_uri` response holding a
+     * BOOLEAN email-verification flag (Google's `verified_email`, for
+     * example). M-4: the bare `email` field is accepted only when this is
+     * declared AND reads as boolean `true` — mirroring the OIDC path's
+     * `email_verified == Some(true)` gate. The `email_uri` path carries its
+     * own per-entry `verified` flag and does not use this.
+     */
+    email_verified?: string | null;
     /**
      * Dotted JSON field path into the `user_uri` response holding the stable
      * subject — GitHub's numeric `id`, for example. The binding is
@@ -2297,7 +2311,7 @@ export type OpenapiOtpAttachVerifyErrors = {
      */
     401: OpenapiOtpMobileResponse;
     /**
-     * Caller does not outrank the target user
+     * Caller does not outrank the target user, or the sudo window expired (P2-15: completing an attach is gated like every credential mutation)
      */
     403: OpenapiUtilsApiProblem;
 };
@@ -4079,6 +4093,10 @@ export type OpenapiEmailAddVerifyErrors = {
      * No valid session, unknown/consumed token, or the email was claimed in the meantime
      */
     401: OpenapiEmailEmailResponse;
+    /**
+     * Sudo window expired — re-authenticate (P2-15: completing an add is gated like starting one)
+     */
+    403: OpenapiEmailEmailResponse;
 };
 
 export type OpenapiEmailAddVerifyError = OpenapiEmailAddVerifyErrors[keyof OpenapiEmailAddVerifyErrors];
@@ -4250,6 +4268,10 @@ export type OpenapiOtpAddVerifyErrors = {
      * No valid session, unknown/consumed token, wrong code, or the number was claimed in the meantime
      */
     401: OpenapiOtpMobileResponse;
+    /**
+     * Sudo window expired — re-authenticate (P2-15: completing an add is gated like starting one)
+     */
+    403: OpenapiOtpMobileResponse;
 };
 
 export type OpenapiOtpAddVerifyError = OpenapiOtpAddVerifyErrors[keyof OpenapiOtpAddVerifyErrors];
