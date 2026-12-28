@@ -255,14 +255,27 @@ pub struct OAuth2Config {
     pub subject: String,
     /// Optional dotted JSON field path into the `user_uri` response holding the
     /// email. Prefer `email_uri` when the email lives in a separate endpoint,
-    /// as GitHub's does.
+    /// as GitHub's does. M-4: this path is trusted ONLY together with a
+    /// declared [`email_verified`](Self::email_verified) field — a bare
+    /// address without a verification signal is not an attestation and is
+    /// dropped (login is keyed on `subject` regardless).
     #[serde(default)]
     pub email: Option<String>,
     /// Optional endpoint returning a JSON array of email objects
     /// (`{email, primary, verified}`); the primary+verified address is chosen,
-    /// else the first verified, else the first.
+    /// else the first verified, else NONE — M-4: an unverified address is
+    /// never a fallback, because it would leave janux as an
+    /// `email_verified: true` claim downstream.
     #[serde(default)]
     pub email_uri: Option<String>,
+    /// Optional dotted JSON field path into the `user_uri` response holding a
+    /// BOOLEAN email-verification flag (Google's `verified_email`, for
+    /// example). M-4: the bare `email` field is accepted only when this is
+    /// declared AND reads as boolean `true` — mirroring the OIDC path's
+    /// `email_verified == Some(true)` gate. The `email_uri` path carries its
+    /// own per-entry `verified` flag and does not use this.
+    #[serde(default)]
+    pub email_verified: Option<String>,
 }
 
 /// Fail-closed validation for an OAuth2-only provider's config: every endpoint
@@ -286,6 +299,19 @@ fn validate_oauth2_config(cfg: &OAuth2Config) -> Result<()> {
     if let Some(email_uri) = cfg.email_uri.as_deref() {
         url::Url::parse(email_uri.trim())
             .map_err(|e| anyhow!("oauth2 provider 'email_uri' is not a valid URL: {e}"))?;
+    }
+    // M-4: a bare `email` field without a declared `email_verified` field
+    // attaches NOTHING at runtime (an unverified address is not an
+    // attestation of `email_verified=true`) — surface that at config time so
+    // the operator knows why the email never arrives. A warning, not an
+    // error: existing configs must keep building (the subject binding —
+    // the credential — is unaffected).
+    if cfg.email.is_some() && cfg.email_verified.is_none() && cfg.email_uri.is_none() {
+        tracing::warn!(
+            "oauth2 provider config has `email` but no `email_verified` field — \
+             emails will not be attached (M-4); declare the provider's boolean \
+             verification field, or use `email_uri` (per-entry verified flags)"
+        );
     }
     Ok(())
 }
@@ -1305,9 +1331,12 @@ async fn resolve_oauth2_identity(
     }
 
     // The email, when present: a dedicated `email_uri` (GitHub's shape — an
-    // array of `{email, primary, verified}`) wins, else an `email` field on the
-    // user document, else no email (login still succeeds; the binding is on
-    // `subject`).
+    // array of `{email, primary, verified}`) wins, else the bare `email`
+    // field — accepted only with an operator-declared `email_verified`
+    // flag reading `true` (M-4) — else no email (login still succeeds; the
+    // binding is on `subject`). Both branches are verified-ONLY: an
+    // unverified address must never leave janux as an `email_verified:
+    // true` claim.
     let email = if let Some(email_uri) = config.email_uri.as_deref() {
         let emails = fetch_json(http, email_uri, access_token)
             .await
@@ -1317,8 +1346,9 @@ async fn resolve_oauth2_identity(
         config
             .email
             .as_deref()
-            .and_then(|field| extract_json(&user, field))
-            .and_then(|v| v.as_str().map(str::to_string))
+            .and_then(|field| {
+                pick_bare_verified_email(&user, field, config.email_verified.as_deref())
+            })
     };
 
     Ok((subject, email))
@@ -1371,12 +1401,16 @@ fn json_scalar(v: &serde_json::Value) -> Option<String> {
 }
 
 /// Pick the email from a provider's emails array (GitHub's `/user/emails`
-/// shape): the primary+verified address, else the first verified, else the
-/// first. Non-array responses yield `None`.
+/// shape): the primary+verified address, else the first verified, else
+/// NONE. M-4: an unverified address is NEVER a fallback — an
+/// attacker-controlled unverified address persisted as `verified=true`
+/// leaves janux as an `email_verified: true` claim downstream
+/// (userinfo/ID tokens/outbound SCIM) → email-claim impersonation.
+/// Login is keyed on `subject`, so dropping the email degrades
+/// gracefully. Non-array responses yield `None`.
 fn pick_primary_verified_email(emails: &serde_json::Value) -> Option<String> {
     let arr = emails.as_array()?;
     let mut first_verified = None;
-    let mut first = None;
     for e in arr {
         let Some(email) = e.get("email").and_then(|v| v.as_str()) else {
             continue;
@@ -1388,11 +1422,31 @@ fn pick_primary_verified_email(emails: &serde_json::Value) -> Option<String> {
             return Some(email);
         }
         if verified {
-            first_verified.get_or_insert(email.clone());
+            first_verified.get_or_insert(email);
         }
-        first.get_or_insert(email);
     }
-    first_verified.or(first)
+    first_verified
+}
+
+/// The bare-`email`-field branch of an OAuth2-only provider's identity
+/// resolution (M-4): the address is accepted ONLY when the operator
+/// declared an `email_verified` field (a dotted path into the same user
+/// document) AND it reads as boolean `true` — mirroring the OIDC path's
+/// `email_verified == Some(true)` gate. A bare address with no
+/// verification signal, a `false`/non-boolean flag, or a missing field
+/// all yield `None`; login is keyed on `subject` regardless.
+fn pick_bare_verified_email(
+    user: &serde_json::Value,
+    email_field: &str,
+    verified_field: Option<&str>,
+) -> Option<String> {
+    let address = extract_json(user, email_field)
+        .and_then(|v| v.as_str().map(str::to_string))?;
+    let verified_field = verified_field?;
+    let verified = extract_json(user, verified_field)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    verified.then_some(address)
 }
 
 /// Session state persisted in `ServerState.cache` during the OAuth dance.
@@ -4982,17 +5036,92 @@ mod tests {
             Some("primary@x.com"),
             "the primary AND verified address wins over verified-only"
         );
-        // No primary+verified, no verified at all → the first address is the
-        // fallback (login is still keyed on `subject`).
+        // No primary+verified: the first VERIFIED address still wins.
+        let no_primary = serde_json::json!([
+            { "email": "unverified@x.com", "primary": false, "verified": false },
+            { "email": "first-verified@x.com", "primary": false, "verified": true },
+            { "email": "second-verified@x.com", "primary": false, "verified": true },
+        ]);
+        assert_eq!(
+            pick_primary_verified_email(&no_primary).as_deref(),
+            Some("first-verified@x.com")
+        );
+        // M-4: NO verified address at all → no email. The old
+        // `.or(first)` fallback persisted an UNVERIFIED address as a
+        // verified claim (userinfo/ID tokens/outbound SCIM) — an
+        // attacker-controlled address at an OAuth2-only provider could
+        // impersonate any email downstream. Login is keyed on `subject`,
+        // so dropping it degrades gracefully.
         let unverified = serde_json::json!([
             { "email": "unverified@x.com", "primary": true, "verified": false },
+            { "email": "also-unverified@x.com", "primary": false, "verified": false },
         ]);
         assert_eq!(
             pick_primary_verified_email(&unverified).as_deref(),
-            Some("unverified@x.com")
+            None,
+            "an unverified address is never a fallback (M-4)"
         );
         // A non-array response yields no email.
         assert!(pick_primary_verified_email(&serde_json::json!({ "email": "x@y.com" })).is_none());
+    }
+
+    /// M-4: the bare-`email`-field branch trusts an address ONLY when the
+    /// operator declared an `email_verified` field and it reads as boolean
+    /// `true` — the OIDC path's `email_verified == Some(true)` gate,
+    /// mirrored. No declared field, `false`, a non-boolean, or a missing
+    /// field all drop the email.
+    #[test]
+    fn bare_email_is_accepted_only_with_a_true_verification_flag() {
+        let user = serde_json::json!({
+            "id": 1,
+            "email": "user@example.com",
+            "verified_email": true,
+        });
+        assert_eq!(
+            pick_bare_verified_email(&user, "email", Some("verified_email")).as_deref(),
+            Some("user@example.com"),
+            "a declared boolean-true flag attests the address"
+        );
+
+        let unverified = serde_json::json!({ "email": "user@example.com", "verified_email": false });
+        assert_eq!(
+            pick_bare_verified_email(&unverified, "email", Some("verified_email")).as_deref(),
+            None,
+            "verified=false drops the address"
+        );
+
+        let non_boolean =
+            serde_json::json!({ "email": "user@example.com", "verified_email": "true" });
+        assert_eq!(
+            pick_bare_verified_email(&non_boolean, "email", Some("verified_email")).as_deref(),
+            None,
+            "a non-boolean flag is not an attestation (fail closed)"
+        );
+
+        // No declared verification field → no signal → no email, even
+        // though the address itself is present.
+        assert_eq!(
+            pick_bare_verified_email(&user, "email", None).as_deref(),
+            None,
+            "an undeclared verification field drops the address (M-4)"
+        );
+
+        // Declared field missing from the document → no signal.
+        assert_eq!(
+            pick_bare_verified_email(&user, "email", Some("missing_flag")).as_deref(),
+            None
+        );
+
+        // No address at all → None regardless.
+        assert_eq!(
+            pick_bare_verified_email(
+                &serde_json::json!({ "verified_email": true }),
+                "email",
+                Some("verified_email")
+            )
+            .as_deref(),
+            None
+        );
     }
 
     /// A misconfigured OAuth2 block fails closed before any network hop.
@@ -5005,6 +5134,7 @@ mod tests {
             subject: "id".to_string(),
             email: None,
             email_uri: None,
+            email_verified: None,
         };
         assert!(
             validate_oauth2_config(&missing_auth).is_err(),
@@ -5017,6 +5147,7 @@ mod tests {
             subject: "   ".to_string(),
             email: None,
             email_uri: None,
+            email_verified: None,
         };
         assert!(
             validate_oauth2_config(&empty_subject).is_err(),
@@ -5029,6 +5160,7 @@ mod tests {
             subject: "id".to_string(),
             email: None,
             email_uri: None,
+            email_verified: None,
         };
         assert!(validate_oauth2_config(&good).is_ok());
     }

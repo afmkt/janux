@@ -441,8 +441,14 @@ Provider gotchas:
 - `scopes` defaults to `openid email profile`; OAuth2-only IdPs (no
   `/.well-known/openid-configuration` — GitHub) set their own scopes and carry
   endpoints in an `oauth2 = { auth_uri, token_uri, user_uri, subject,
-  email_uri }` block, in presets and/or providers. `subject` must be a stable
-  id (GitHub's numeric `id`, not the renameable `login`).
+  email_uri, email, email_verified }` block, in presets and/or providers.
+  `subject` must be a stable id (GitHub's numeric `id`, not the renameable
+  `login`). Emails are attached ONLY when verified: `email_uri` picks the
+  primary+verified (else first verified) address from the provider's emails
+  array; a bare `email` field requires `email_verified` — a dotted path to
+  the provider's boolean verification flag (Google's `verified_email`) — and
+  is dropped unless it reads `true`. An unverified address never leaves janux
+  as an `email_verified: true` claim.
 - A provider with placeholder credentials lists a button that fails at login —
   the examples ship none active for this reason.
 

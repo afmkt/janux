@@ -465,6 +465,7 @@ mod snippet_tests {
                 subject: "id".to_string(),
                 email: None,
                 email_uri: Some("https://api.github.com/user/emails".to_string()),
+                email_verified: None,
             }),
         }
     }
