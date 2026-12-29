@@ -1280,7 +1280,7 @@ impl SocialLoginRegistry {
                     .set_pkce_verifier(pkce_verifier)
                     .request_async(&http_client)
                     .await
-                    .map_err(|err| anyhow!("token exchange failed: {err}"))?;
+                    .map_err(|err| anyhow!("token exchange failed: {}", err_chain(&err)))?;
 
                 let id_token = token_response
                     .id_token()
@@ -1332,7 +1332,7 @@ impl SocialLoginRegistry {
                     .set_pkce_verifier(pkce_verifier)
                     .request_async(&http_client)
                     .await
-                    .map_err(|err| anyhow!("token exchange failed: {err}"))?;
+                    .map_err(|err| anyhow!("token exchange failed: {}", err_chain(&err)))?;
 
                 let access_token = token_response.access_token().secret().to_string();
                 let token_type = token_response.token_type().as_ref().to_string();
@@ -1401,6 +1401,28 @@ async fn resolve_oauth2_identity(
     Ok((subject, email))
 }
 
+/// Flatten an error and its `source()` chain into one colon-joined line
+/// ("top: cause: cause's cause"). reqwest/hyper errors Display ONLY their top
+/// layer — "error sending request for url (...)" — while the actionable cause
+/// (DNS failure, connection refused/reset, TLS error) lives in the source
+/// chain; oauth2's `RequestTokenError::Request` likewise Displays the bare
+/// "Request failed". Without the walk, neither the 422 body nor the logs ever
+/// see WHY a provider call failed.
+fn err_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut msg = e.to_string();
+    let mut cur = e.source();
+    while let Some(cause) = cur {
+        let text = cause.to_string();
+        if msg.ends_with(&text) {
+            break; // a wrapper that repeats its source's message adds nothing
+        }
+        msg.push_str(": ");
+        msg.push_str(&text);
+        cur = cause.source();
+    }
+    msg
+}
+
 /// `GET` a URL with a bearer token and parse the body as JSON, on the shared
 /// bounded-timeout client (H6). Uses `.text()` + `serde_json` rather than
 /// reqwest's `.json()` because the `oauth2`-re-exported client is built without
@@ -1414,10 +1436,10 @@ async fn fetch_json(http: &HttpClient, url: &str, token: &str) -> Result<serde_j
         )
         .send()
         .await
-        .map_err(|e| anyhow!("http request failed: {e}"))?
+        .map_err(|e| anyhow!("http request failed: {}", err_chain(&e)))?
         .text()
         .await
-        .map_err(|e| anyhow!("http body read failed: {e}"))?;
+        .map_err(|e| anyhow!("http body read failed: {}", err_chain(&e)))?;
     serde_json::from_str(&body).map_err(|e| anyhow!("response is not JSON: {e}"))
 }
 
@@ -2090,10 +2112,15 @@ pub async fn verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     {
         Ok(r) => r,
         Err(e) => {
-            return res.render(Json(ApiProblem::validation_error(&format!(
-                "token exchange failed: {}",
-                e
-            ))));
+            // The inner error already names the stage that failed (token
+            // exchange vs. user-identity fetch) — do NOT add a blanket
+            // "token exchange failed" prefix on top, it mislabels
+            // post-exchange failures (and double-prefixes the exchange
+            // branch itself). Log the full message too: the 422 body can
+            // be lost to a redirect, the log is not.
+            tracing::warn!(provider = %session.provider, "social exchange failed: {e}");
+            let detail = e.to_string();
+            return res.render(Json(ApiProblem::validation_error(&detail)));
         }
     };
 
