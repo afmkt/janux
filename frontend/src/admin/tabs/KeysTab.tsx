@@ -18,6 +18,13 @@ interface KeyRow {
   retired: boolean
 }
 
+/** One row of `domain/list` — the endpoint returns `{ id, verified }`
+ *  objects (the Domains tab renders the same shape), not bare strings. */
+interface DomainRow {
+  id: string
+  verified: boolean
+}
+
 function KeysTab() {
   const { t } = useTranslation()
   const { items: keys, error, busy, run, load, setError } = useCrud<KeyRow>((query) =>
@@ -25,8 +32,11 @@ function KeysTab() {
       )
   // The Domain field offers the tenant's own domain names — the same
   // tenant-scoped list the Domains tab manages — instead of free text, so a
-  // key can only be issued for a domain the tenant actually owns.
-  const { items: domains, busy: domainsBusy } = useCrud<string>((query) =>
+  // key can only be issued for a domain the tenant actually owns. The list
+  // rows are `{ id, verified }` objects; Mantine's <Select> requires options
+  // with a `value` property (passing the raw rows throws and blanks the page),
+  // so reduce them to their ids here.
+  const { items: domains, busy: domainsBusy } = useCrud<DomainRow>((query) =>
     openapiAdminAllDomains({ query }),
       )
   const [domain, setDomain] = useState<string | null>(null)
@@ -78,7 +88,7 @@ function KeysTab() {
              <Select
               label={t('admin.keys.domain')}
               placeholder={t('admin.keys.selectDomainPlaceholder')}
-              data={domains}
+              data={domains.map((d) => d.id)}
               value={domain}
               onChange={setDomain}
               disabled={busy || domainsBusy}

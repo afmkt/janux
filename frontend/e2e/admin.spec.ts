@@ -113,7 +113,23 @@ test.describe('admin SPA', () => {
          })
        })
 
-   test('lands a non-admin on the account page', async ({ page }) => {
+   test('opens the Signing keys panel without blanking the console', async ({ page }) => {
+    // Regression: the domain dropdown consumed `domain/list` rows as bare
+    // strings after the endpoint grew a `{ id, verified }` envelope; Mantine's
+    // <Select> threw "Each option must have value property" during render and
+    // the uncaught error unmounted the whole tree — header and nav included.
+    const { baseURL } = readState()
+    await signIn(page)
+    await page.goto(`${baseURL}/admin#keys`)
+    // The console chrome must survive the section mount…
+    await expect(page.getByRole('heading', { name: /Admin console/i })).toBeVisible()
+    // …and the keys panel itself must render its form + table.
+    await expect(page.getByText(/^Setup \/ Signing keys$/)).toBeVisible()
+    await expect(page.getByText('Domain', { exact: true }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Create$/i })).toBeVisible()
+  })
+
+  test('lands a non-admin on the account page', async ({ page }) => {
       const { baseURL, mockUrl } = readState()
       await page.goto(`${baseURL}/login`)
             // The email factor is collapsed behind an accordion — open it first.
