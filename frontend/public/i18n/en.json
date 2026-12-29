@@ -49,6 +49,7 @@
   "consent.loadFailed": "Failed to load the consent request ({{status}})",
   "consent.submitFailed": "Failed to submit the consent decision",
   "consent.accessRequest": "{{client}} is requesting access to your account.",
+  "consent.signedInAs": "Signed in as {{user}}.",
   "consent.noPermissions": "No additional permissions are requested.",
   "consent.allow": "Allow",
   "consent.deny": "Deny",

@@ -21,6 +21,7 @@ const consentState = new URLSearchParams(window.location.search).get('state')
 interface ConsentInfo {
   client_id: string
   scopes: { scope: string; label: string }[]
+  username?: string
 }
 
 function backToLogin(): void {
@@ -102,6 +103,11 @@ function App() {
             {info && (
               <Text c="dimmed" size="sm">
                 {t('consent.accessRequest', { client: info.client_id })}
+              </Text>
+            )}
+            {info?.username && (
+              <Text size="sm" mt={4}>
+                {t('consent.signedInAs', { user: info.username })}
               </Text>
             )}
           </div>

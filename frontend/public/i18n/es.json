@@ -49,6 +49,7 @@
   "consent.loadFailed": "Error al cargar la solicitud de consentimiento ({{status}})",
   "consent.submitFailed": "Error al enviar la decisión de consentimiento",
   "consent.accessRequest": "{{client}} solicita acceso a tu cuenta.",
+  "consent.signedInAs": "Has iniciado sesión como {{user}}.",
   "consent.noPermissions": "No se solicitan permisos adicionales.",
   "consent.allow": "Permitir",
   "consent.deny": "Denegar",

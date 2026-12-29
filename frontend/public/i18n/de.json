@@ -49,6 +49,7 @@
   "consent.loadFailed": "Laden der Zustimmungsanfrage fehlgeschlagen ({{status}})",
   "consent.submitFailed": "Übermitteln der Zustimmungsentscheidung fehlgeschlagen",
   "consent.accessRequest": "{{client}} fordert Zugriff auf Ihr Konto an.",
+  "consent.signedInAs": "Angemeldet als {{user}}.",
   "consent.noPermissions": "Es werden keine zusätzlichen Berechtigungen angefordert.",
   "consent.allow": "Erlauben",
   "consent.deny": "Ablehnen",

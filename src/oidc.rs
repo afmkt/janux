@@ -357,6 +357,12 @@ pub struct ScopeDetail {
 pub struct ConsentRequestInfo {
     pub client_id: String,
     pub scopes: Vec<ScopeDetail>,
+    /// The session's login name — the consent screen shows this ("Signed in
+    /// as …") so the user can see WHO is approving before clicking Allow.
+    /// `None` on session-less endpoints (the device-flow user_code page),
+    /// omitted from the wire entirely there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1668,7 +1674,7 @@ pub async fn authorize_resume(req: &mut Request, depot: &mut Depot, res: &mut Re
 #[endpoint(
     summary = "Consent screen data for a parked /authorize request (SPA, Bearer JWT)",
     responses(
-        (status_code = 200, description = "Client id + requested scopes", body = ApiResponse<ConsentRequestInfo>),
+        (status_code = 200, description = "Client id + requested scopes + signed-in username", body = ApiResponse<ConsentRequestInfo>),
         (status_code = 400, description = "Unknown or expired state", body = ApiProblem),
         (status_code = 401, description = "No valid session JWT", body = ApiProblem)
     )
@@ -1687,7 +1693,9 @@ pub async fn consent_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
         Some(s) => s,
         None => {
             res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(ApiProblem::bad_request("Missing state")));
+            res.render(Json(ApiProblem::bad_request(
+                "Missing state — restart the sign-in from the application.",
+            )));
             return;
         }
     };
@@ -1699,7 +1707,7 @@ pub async fn consent_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
         None => {
             res.status_code(StatusCode::BAD_REQUEST);
             res.render(Json(ApiProblem::bad_request(
-                "Unknown or expired consent state",
+                "Unknown or expired consent state — restart the sign-in from the application.",
             )));
             return;
         }
@@ -1709,7 +1717,7 @@ pub async fn consent_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
     if !pending_user_matches(&pending, &verify.jwt_data.user) {
         res.status_code(StatusCode::BAD_REQUEST);
         res.render(Json(ApiProblem::bad_request(
-            "Unknown or expired consent state",
+            "Unknown or expired consent state — restart the sign-in from the application.",
         )));
         return;
     }
@@ -1729,6 +1737,7 @@ pub async fn consent_info(req: &mut Request, depot: &mut Depot, res: &mut Respon
             .unwrap_or_default()
             .to_string(),
         scopes,
+        username: Some(verify.jwt_data.username.clone()),
     })));
 }
 
@@ -4306,6 +4315,8 @@ pub async fn device_login_info(req: &mut Request, _depot: &mut Depot, res: &mut 
     res.render(Json(ApiResponse::ok(ConsentRequestInfo {
         client_id: entry["client_id"].as_str().unwrap_or_default().to_string(),
         scopes,
+        // The user_code page runs BEFORE any session exists — no user to name.
+        username: None,
     })));
 }
 

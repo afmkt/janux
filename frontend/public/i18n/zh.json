@@ -49,6 +49,7 @@
   "consent.loadFailed": "加载同意请求失败（{{status}}）",
   "consent.submitFailed": "提交同意决定失败",
   "consent.accessRequest": "{{client}} 正在请求访问您的账户。",
+  "consent.signedInAs": "当前登录账号：{{user}}。",
   "consent.noPermissions": "未请求其他权限。",
   "consent.allow": "允许",
   "consent.deny": "拒绝",
