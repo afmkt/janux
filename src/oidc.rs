@@ -757,6 +757,12 @@ async fn mint_token_response(
     )
 )]
 pub async fn well_known(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // OIDC discovery is public, cacheable metadata: allow any origin to read
+    // it (no credentials) so browser-side RPs can fetch the configuration.
+    // Set first so every response path — including the unprovisioned-host
+    // skeleton and the 404 below — carries it. Per-client CORS governs
+    // `/token`, not discovery (which has no client context).
+    crate::cors::apply_discovery_cors(res);
     let state = depot
         .get_typed_mut::<crate::server::ServerState>()
         .expect("ServerState not found");
@@ -2066,6 +2072,27 @@ pub async fn token(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         );
         return;
     }
+
+    // ── Per-client CORS (OIDC protocol route) ─────────────────────────────
+    // Reflect the request `Origin` when it is registered for this client
+    // (derived from its redirect URIs — the Keycloak "Web Origins" `+`
+    // pattern), so a browser-side Authorization-Code+PKCE client can read the
+    // token response. Set after the client is resolved and domain-bound and
+    // before grant dispatch, so every outcome below carries it. Token requests
+    // are form-urlencoded (CORS-simple, no preflight); see `crate::cors` for
+    // the full scope / fail-closed rationale.
+    let cors_redirect_uris: Vec<String> = tenant
+        .oauth2client_redirect_uris(&client.id)
+        .await
+        .map(|uris| uris.into_iter().map(|r| r.uri).collect())
+        .unwrap_or_default();
+    crate::cors::apply_oidc_client_cors(
+        client.cors_derive_from_redirect_uris,
+        &client.cors_origins,
+        &cors_redirect_uris,
+        req,
+        res,
+    );
 
     // server-side support first (unknown grants get the precise
     // `unsupported_grant_type`), then the per-client allowlist — a client

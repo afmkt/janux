@@ -356,6 +356,18 @@ pub struct OAuth2ClientSeedDTO {
         skip_serializing_if = "is_default_aud_is_domain"
     )]
     pub aud_is_domain: bool,
+    /// Whether browser `/token` CORS origins are derived from this client's
+    /// `redirect_uris` (default `true`). Mirrors the model column of the same
+    /// name; `false` restricts CORS to `cors_origins` only.
+    #[serde(
+        default = "default_cors_derive_seed",
+        skip_serializing_if = "is_default_cors_derive_seed"
+    )]
+    pub cors_derive_from_redirect_uris: bool,
+    /// Explicit browser `/token` CORS origins (each an origin or `*`). Mirrors
+    /// the model column; empty (the default) is omitted from the snippet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cors_origins: Vec<String>,
 }
 
 fn default_oauth2_grant_types() -> Vec<String> {
@@ -393,6 +405,12 @@ fn is_default_scopes(v: &[String]) -> bool {
     v == default_oauth2_scopes().as_slice()
 }
 fn is_default_aud_is_domain(v: &bool) -> bool {
+    *v
+}
+fn default_cors_derive_seed() -> bool {
+    true
+}
+fn is_default_cors_derive_seed(v: &bool) -> bool {
     *v
 }
 
@@ -527,6 +545,8 @@ mod snippet_tests {
             token_endpoint_auth_method: default_oauth2_auth_method(),
             scope: default_oauth2_scopes(),
             aud_is_domain: default_oauth2_aud_is_domain(),
+            cors_derive_from_redirect_uris: default_cors_derive_seed(),
+            cors_origins: vec![],
         };
         let text =
             crate::utils::toml_snippet("oauth2_clients", std::slice::from_ref(&dto)).unwrap();
@@ -561,6 +581,8 @@ mod snippet_tests {
             token_endpoint_auth_method: "none".to_string(),
             scope: vec!["scim".to_string()],
             aud_is_domain: false,
+            cors_derive_from_redirect_uris: default_cors_derive_seed(),
+            cors_origins: vec![],
         };
         let text =
             crate::utils::toml_snippet("oauth2_clients", std::slice::from_ref(&dto)).unwrap();

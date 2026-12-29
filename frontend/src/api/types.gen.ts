@@ -455,6 +455,16 @@ export type OpenapiOidcExtClientMetaRequest = {
     backchannel_logout_uri?: string | null;
     client_id: string;
     client_name?: string | null;
+    /**
+     * Toggles derivation of browser `/token` CORS origins from the client's
+     * redirect URIs. Omitted = unchanged.
+     */
+    cors_derive_from_redirect_uris?: boolean | null;
+    /**
+     * Replaces the explicit browser CORS origins (each entry validated as an
+     * origin or `*`). Omitted = unchanged; `[]` clears the list.
+     */
+    cors_origins?: Array<string> | null;
     post_logout_redirect_uris?: Array<string> | null;
 };
 

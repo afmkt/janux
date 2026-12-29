@@ -870,6 +870,23 @@
               "null"
             ]
           },
+          "cors_derive_from_redirect_uris": {
+            "description": "Toggles derivation of browser `/token` CORS origins from the client's\nredirect URIs. Omitted = unchanged.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cors_origins": {
+            "description": "Replaces the explicit browser CORS origins (each entry validated as an\norigin or `*`). Omitted = unchanged; `[]` clears the list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "post_logout_redirect_uris": {
             "items": {
               "type": "string"

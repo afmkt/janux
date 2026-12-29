@@ -292,6 +292,11 @@ impl TenantDTO {
                         self.name
                     )
                 })?;
+            for origin in &c.cors_origins {
+                crate::cors::validate_cors_origin(origin).map_err(|e| {
+                    anyhow::anyhow!("oauth2 client '{}': cors_origins: {e}", c.client_id)
+                })?;
+            }
             tenant
                 .oauth2client_seed(
                     domain,
@@ -303,6 +308,8 @@ impl TenantDTO {
                     &c.token_endpoint_auth_method,
                     &c.scope.join(" "),
                     c.aud_is_domain,
+                    c.cors_derive_from_redirect_uris,
+                    &c.cors_origins,
                     owner,
                     on_conflict,
                 )

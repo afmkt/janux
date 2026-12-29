@@ -69,6 +69,12 @@ function ClientsTab() {
   const [metaClientName, setMetaClientName] = useState('')
   const [metaLogoutUri, setMetaLogoutUri] = useState('')
   const [metaPostLogoutUris, setMetaPostLogoutUris] = useState('')
+  // CORS knobs for the meta form. Derive is tri-state ('auto' = leave the
+  // stored value alone) because the meta endpoint merges omitted fields, so a
+  // plain Switch could not express "don't change". Origins are space-separated
+  // like post_logout_redirect_uris (each an origin, or `*`).
+  const [metaCorsDerive, setMetaCorsDerive] = useState('auto')
+  const [metaCorsOrigins, setMetaCorsOrigins] = useState('')
 
   // Tenant OIDC feature switches (G-163, formerly the standalone "Dynamic"
   // page):
@@ -203,17 +209,27 @@ function ClientsTab() {
       client_name?: string
       backchannel_logout_uri?: string
       post_logout_redirect_uris?: string[]
+      cors_derive_from_redirect_uris?: boolean
+      cors_origins?: string[]
     } = { client_id: metaClientId.trim() }
     if (metaClientName.trim()) body.client_name = metaClientName.trim()
     if (metaLogoutUri.trim()) body.backchannel_logout_uri = metaLogoutUri.trim()
     const uris = metaPostLogoutUris.trim()
     if (uris) body.post_logout_redirect_uris = uris.split(/\s+/)
+    // CORS: send only what the operator set. The meta endpoint merges, so an
+    // omitted derive leaves the stored toggle intact; 'auto' means unchanged.
+    if (metaCorsDerive === 'true') body.cors_derive_from_redirect_uris = true
+    else if (metaCorsDerive === 'false') body.cors_derive_from_redirect_uris = false
+    const corsOrigins = metaCorsOrigins.trim()
+    if (corsOrigins) body.cors_origins = corsOrigins.split(/\s+/)
     const { ok } = await run(() => openapiOidcExtSetClientMeta({ body }))
     if (!ok) return
     setMetaClientId('')
     setMetaClientName('')
     setMetaLogoutUri('')
     setMetaPostLogoutUris('')
+    setMetaCorsDerive('auto')
+    setMetaCorsOrigins('')
   }
 
   // Copy one of the just-created credentials. The async clipboard API needs a
@@ -342,6 +358,25 @@ function ClientsTab() {
           label={t('admin.clients.postLogoutUris')}
           value={metaPostLogoutUris}
           onChange={(e) => setMetaPostLogoutUris(e.currentTarget.value)}
+          disabled={busy}
+        />
+        <Select
+          label={t('admin.clients.corsDerive')}
+          data={[
+            { value: 'auto', label: t('admin.clients.corsDeriveUnchanged') },
+            { value: 'true', label: t('admin.clients.corsDeriveOn') },
+            { value: 'false', label: t('admin.clients.corsDeriveOff') },
+          ]}
+          value={metaCorsDerive}
+          onChange={(v) => setMetaCorsDerive(v ?? 'auto')}
+          disabled={busy}
+          allowDeselect={false}
+        />
+        <TextInput
+          label={t('admin.clients.corsOrigins')}
+          placeholder="https://app.example.com"
+          value={metaCorsOrigins}
+          onChange={(e) => setMetaCorsOrigins(e.currentTarget.value)}
           disabled={busy}
         />
         <Button onClick={submitMeta} loading={busy} disabled={!metaClientId.trim()}>

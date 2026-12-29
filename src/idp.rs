@@ -109,6 +109,21 @@ pub struct OAuth2Client {
     #[default(Vec::<String>::new())]
     pub post_logout_redirect_uris: Vec<String>,
 
+    /// Whether allowed CORS origins for browser-side `/token` calls are
+    /// DERIVED from this client's registered `redirect_uris` (the Keycloak
+    /// "Web Origins" `+` default). `true` (default) preserves derive-from-
+    /// redirect-URIs behaviour; `false` restricts CORS to `cors_origins` only.
+    #[default(true)]
+    pub cors_derive_from_redirect_uris: bool,
+
+    /// Explicit CORS origins allowed for browser-side `/token` calls from this
+    /// client — each an origin (`scheme://host[:port]`) or the wildcard `*`.
+    /// Combined with the derived origins (when `cors_derive_from_redirect_uris`
+    /// is set) by the token endpoint's per-client CORS check. Stored as a JSON
+    /// document like `post_logout_redirect_uris`.
+    #[default(Vec::<String>::new())]
+    pub cors_origins: Vec<String>,
+
     /// True when the client was created through Dynamic Client Registration
     /// (RFC 7591) rather than the admin API.
     #[default(false)]
@@ -235,7 +250,7 @@ pub struct AuthGrant {
 /// tenant Config key-value store under `oidc.client.<client_id>`; the store
 /// is gone — runtime state belongs on the table that owns it, and
 /// `migrate_oidc_state` (db.rs) moved the old rows onto the columns once.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientMeta {
     /// Human-readable client name (RFC 7591 §2 `client_name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,10 +264,47 @@ pub struct ClientMeta {
     /// in addition to the client's registered redirect URIs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub post_logout_redirect_uris: Vec<String>,
+    /// Whether browser-side `/token` CORS origins are derived from the
+    /// client's registered redirect URIs (mirrors the
+    /// `OAuth2Client::cors_derive_from_redirect_uris` column). Defaults true.
+    #[serde(default = "default_cors_derive")]
+    pub cors_derive_from_redirect_uris: bool,
+    /// Explicit browser-side `/token` CORS origins (mirrors the
+    /// `OAuth2Client::cors_origins` column): origins, or `*` for any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cors_origins: Vec<String>,
     /// True when the client was created through dynamic registration
     /// (RFC 7591) rather than the admin API.
     #[serde(default)]
     pub dynamic: bool,
+}
+
+/// Serde default for [`ClientMeta::cors_derive_from_redirect_uris`]: derivation
+/// is ON unless an admin explicitly turns it off (mirrors the model column's
+/// `#[default(true)]`). The std `Default` derive cannot express a non-false
+/// bool, and `ClientMeta::default()` is only reached on the unreachable
+/// no-such-client fallback in `set_client_meta`, so the serde-level default is
+/// the correct home for the `true` posture.
+fn default_cors_derive() -> bool {
+    true
+}
+
+/// Manual `Default` (not the derive): `cors_derive_from_redirect_uris` must
+/// default to `true` — the std derive would give `false`, silently disabling
+/// the redirect-URI derivation that is the point of the default posture.
+/// Reached via `..Default::default()` in the DCR / self-service metadata
+/// constructions and the `set_client_meta` no-such-client fallback.
+impl Default for ClientMeta {
+    fn default() -> Self {
+        Self {
+            client_name: None,
+            backchannel_logout_uri: None,
+            post_logout_redirect_uris: Vec::new(),
+            cors_derive_from_redirect_uris: true,
+            cors_origins: Vec::new(),
+            dynamic: false,
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -460,6 +512,8 @@ impl crate::db::Tenant {
         auth_method: &str,
         default_scopes: &str,
         aud_is_domain: bool,
+        cors_derive: bool,
+        cors_origins: &[String],
         owner: uuid::Uuid,
         on_conflict: OnConflict,
     ) -> anyhow::Result<()> {
@@ -520,6 +574,16 @@ impl crate::db::Tenant {
                     owner,
                 )
                 .await?;
+                // A freshly created row carries the model's default CORS; apply
+                // the config's when it deviates. CORS is not threaded through
+                // `oauth2client_create` (40+ callers), so it lands here.
+                if !cors_derive || !cors_origins.is_empty() {
+                    OAuth2Client::update_by_id(id)
+                        .cors_derive_from_redirect_uris(cors_derive)
+                        .cors_origins(cors_origins.to_vec())
+                        .exec(&mut self.database)
+                        .await?;
+                }
                 tracing::info!(
                     client_id = %id,
                     "oauth2 client seed: on_conflict = \"update\" — resurrected \
@@ -527,7 +591,7 @@ impl crate::db::Tenant {
                 );
                 return Ok(());
             }
-            let drift = self
+            let mut drift = self
                 .collect_oauth2client_seed_drift(
                     &existing,
                     secret,
@@ -540,6 +604,27 @@ impl crate::db::Tenant {
                     aud_is_domain,
                 )
                 .await?;
+            // CORS drift: a derived-flag mismatch, or the explicit origin set
+            // differing (compared order-insensitively, like redirect URIs).
+            // Folded into `drift` so the no-op gate, the warning log, and the
+            // update-mode convergence all account for it.
+            if existing.cors_derive_from_redirect_uris != cors_derive {
+                drift.push(format!(
+                    "cors_derive_from_redirect_uris {} -> {} (config)",
+                    existing.cors_derive_from_redirect_uris, cors_derive
+                ));
+            }
+            let mut stored_cors = existing.cors_origins.clone();
+            stored_cors.sort();
+            let mut config_cors: Vec<String> =
+                cors_origins.iter().map(|s| (*s).to_string()).collect();
+            config_cors.sort();
+            if stored_cors != config_cors {
+                drift.push(format!(
+                    "cors_origins {:?} -> {:?} (config)",
+                    stored_cors, config_cors
+                ));
+            }
             if drift.is_empty() {
                 return Ok(());
             }
@@ -561,6 +646,14 @@ impl crate::db::Tenant {
                         aud_is_domain,
                     )
                     .await?;
+                    // Converge CORS onto the config — update mode is "the file
+                    // wins", applied unconditionally (a config that dropped back
+                    // to defaults resets an admin-set value).
+                    OAuth2Client::update_by_id(id)
+                        .cors_derive_from_redirect_uris(cors_derive)
+                        .cors_origins(cors_origins.to_vec())
+                        .exec(&mut self.database)
+                        .await?;
                 }
             }
             return Ok(());
@@ -577,7 +670,18 @@ impl crate::db::Tenant {
             aud_is_domain,
             owner,
         )
-        .await
+        .await?;
+        // New rows carry the model's default CORS; apply the config's when it
+        // deviates (see the resurrect path for why CORS is not threaded
+        // through `oauth2client_create`).
+        if !cors_derive || !cors_origins.is_empty() {
+            OAuth2Client::update_by_id(id)
+                .cors_derive_from_redirect_uris(cors_derive)
+                .cors_origins(cors_origins.to_vec())
+                .exec(&mut self.database)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The fields in which a seed entry differs from the matched client row —
@@ -1219,6 +1323,8 @@ impl crate::db::Tenant {
             client_name: c.client_name,
             backchannel_logout_uri: c.backchannel_logout_uri,
             post_logout_redirect_uris: c.post_logout_redirect_uris,
+            cors_derive_from_redirect_uris: c.cors_derive_from_redirect_uris,
+            cors_origins: c.cors_origins,
             dynamic: c.dynamic,
         })
     }
@@ -1233,6 +1339,8 @@ impl crate::db::Tenant {
             .client_name(meta.client_name.clone())
             .backchannel_logout_uri(meta.backchannel_logout_uri.clone())
             .post_logout_redirect_uris(meta.post_logout_redirect_uris.clone())
+            .cors_derive_from_redirect_uris(meta.cors_derive_from_redirect_uris)
+            .cors_origins(meta.cors_origins.clone())
             .dynamic(meta.dynamic)
             .exec(&mut self.database)
             .await?;
@@ -1626,6 +1734,10 @@ pub async fn oauth2client_snippet(req: &mut Request, depot: &mut Depot, res: &mu
             .map(str::to_owned)
             .collect(),
         aud_is_domain: body.aud_is_domain.unwrap_or(true),
+        // The create form does not set CORS (it chains to the meta endpoint);
+        // the snippet carries the seed defaults, which `toml_snippet` omits.
+        cors_derive_from_redirect_uris: true,
+        cors_origins: vec![],
     };
     match crate::utils::toml_snippet("oauth2_clients", &[dto]) {
         Ok(text) => {

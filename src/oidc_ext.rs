@@ -503,6 +503,7 @@ pub async fn register(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         backchannel_logout_uri: body.backchannel_logout_uri.clone(),
         post_logout_redirect_uris: validated.post_logout_uris.clone(),
         dynamic: true,
+        ..Default::default()
     };
     if let Err(e) = tenant.client_meta_save(&client_id, &meta).await {
         // The client row exists but its extended metadata did not persist:
@@ -786,6 +787,7 @@ pub async fn register_update(req: &mut Request, depot: &mut Depot, res: &mut Res
         backchannel_logout_uri: body.backchannel_logout_uri.clone(),
         post_logout_redirect_uris: validated.post_logout_uris.clone(),
         dynamic: true,
+        ..Default::default()
     };
     if let Err(e) = tenant.client_meta_save(&client_id, &meta).await {
         registration_error(res, "invalid_client_metadata", &e.to_string());
@@ -1666,6 +1668,7 @@ pub async fn self_register_client(req: &mut Request, depot: &mut Depot, res: &mu
         // Provenance for self-service clients is the owner column, not the
         // DCR `dynamic` flag.
         dynamic: false,
+        ..Default::default()
     };
     if let Err(e) = tenant.client_meta_save(&client_id, &meta).await {
         // Roll back rather than leave a half-registered client behind (as in
@@ -1817,6 +1820,7 @@ pub async fn self_update_client(req: &mut Request, depot: &mut Depot, res: &mut 
         post_logout_redirect_uris: validated.post_logout_uris,
         // Preserve provenance: self-service clients are never DCR `dynamic`.
         dynamic: false,
+        ..Default::default()
     };
     if let Err(e) = tenant.client_meta_save(&body.client_id, &meta).await {
         res.status_code(StatusCode::BAD_REQUEST);
@@ -1990,6 +1994,14 @@ pub struct ClientMetaRequest {
     pub backchannel_logout_uri: Option<String>,
     #[serde(default)]
     pub post_logout_redirect_uris: Option<Vec<String>>,
+    /// Toggles derivation of browser `/token` CORS origins from the client's
+    /// redirect URIs. Omitted = unchanged.
+    #[serde(default)]
+    pub cors_derive_from_redirect_uris: Option<bool>,
+    /// Replaces the explicit browser CORS origins (each entry validated as an
+    /// origin or `*`). Omitted = unchanged; `[]` clears the list.
+    #[serde(default)]
+    pub cors_origins: Option<Vec<String>>,
 }
 
 #[endpoint(
@@ -2063,6 +2075,19 @@ pub async fn set_client_meta(req: &mut Request, depot: &mut Depot, res: &mut Res
             }
         }
         meta.post_logout_redirect_uris = uris;
+    }
+    if let Some(derive) = body.cors_derive_from_redirect_uris {
+        meta.cors_derive_from_redirect_uris = derive;
+    }
+    if let Some(origins) = body.cors_origins {
+        for o in &origins {
+            if let Err(e) = crate::cors::validate_cors_origin(o) {
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.render(Json(ApiProblem::validation_error(&e)));
+                return;
+            }
+        }
+        meta.cors_origins = origins;
     }
     if let Err(e) = tenant.client_meta_save(&body.client_id, &meta).await {
         res.status_code(StatusCode::BAD_REQUEST);

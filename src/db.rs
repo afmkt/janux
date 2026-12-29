@@ -887,6 +887,45 @@ async fn migrate_oidc_state(path: &Path) {
     }
 }
 
+/// Add the per-client CORS columns (`cors_derive_from_redirect_uris`,
+/// `cors_origins`) to `o_auth2_clients` for databases that predate them.
+/// `toasty::push_schema` never emits `ALTER TABLE`, so without this an old DB
+/// would fail on any read/write of the new model fields. Same tolerant
+/// posture as [`migrate_oidc_state`]: a fresh DB already has the columns from
+/// the model, and a re-migration is a no-op.
+async fn migrate_oauth2_cors(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            "ALTER TABLE o_auth2_clients ADD COLUMN cors_derive_from_redirect_uris BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE o_auth2_clients ADD COLUMN cors_origins TEXT NOT NULL DEFAULT '[]'",
+        ] {
+            if let Err(e) = conn.execute(sql, ()).await {
+                let msg = e.to_string();
+                let tolerated = msg.contains("duplicate column")
+                    || msg.contains("already exists")
+                    || msg.contains("no such table");
+                if !tolerated {
+                    return Err(anyhow::anyhow!("{sql}: {msg}"));
+                }
+            }
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("no such table") || msg.contains("no such column");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "oauth2 CORS column migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// Self-service client micro-migration: adds `o_auth2_clients.owner_user_id`
 /// (TEXT — how toasty stores a `Uuid` on turso; NULL = the client was not
 /// self-service registered) and the `tenant_records.self_service_clients_enabled`
@@ -1358,6 +1397,7 @@ async fn open_shared_db(
         migrate_social_redirect_uri(default_path).await;
         migrate_social_oauth2(default_path).await;
         migrate_oidc_state(default_path).await;
+        migrate_oauth2_cors(default_path).await;
         migrate_self_service_clients(default_path).await;
         migrate_captcha(default_path).await;
         migrate_default_roles(default_path).await;
