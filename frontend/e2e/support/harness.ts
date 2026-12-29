@@ -226,12 +226,16 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
         'users = [',
         '     { external_id = "admin", active = true, roles = ["root","admin","user"], email = "admin@example.com" },',
         '     { external_id = "user", active = true, roles = ["user"], email = "user@example.com" },',
-        // Dedicated admin identity for the captcha spec: the magic-link
-        // mailbox budget is 3 sends / 60 s per RECIPIENT, and admin.spec /
-        // clients.spec / login.spec already spend admin@example.com's window
-        // — a fourth sign-in through that mailbox would 429 the suite.
-        // secadmin@example.com keeps the captcha test off that budget.
-        '     { external_id = "secadmin", active = true, roles = ["admin"], email = "secadmin@example.com" }',
+        // Dedicated identities for the specs that must NOT share the
+        // admin@example.com mailbox: the magic-link budget is 3 sends / 60 s
+        // per RECIPIENT (`send_throttle_allows` in src/email.rs), and the
+        // suite runs serially against ONE server in well under 60 s —
+        // admin.spec's two signIn tests + clients.spec already spend
+        // admin@example.com's whole window, so a fourth sign-in through that
+        // mailbox 429s the suite. secadmin keeps captcha.spec off it;
+        // loginuser keeps login.spec off it.
+        '     { external_id = "secadmin", active = true, roles = ["admin"], email = "secadmin@example.com" },',
+        '     { external_id = "loginuser", active = true, roles = ["admin"], email = "loginuser@example.com" }',
         ']',
         '',
         '[seed.resend]',

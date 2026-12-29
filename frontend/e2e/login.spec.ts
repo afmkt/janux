@@ -12,7 +12,11 @@ import { readState, latestMagicLink } from './support/harness'
 // the wire — captured here by the mock Resend endpoint, then followed
 // in-browser exactly as a user would click the email.
 
-const ADMIN = { name: 'admin', email: 'admin@example.com' }
+// The suite shares one server and the per-recipient magic-link budget is
+// 3 sends / 60 s — admin.spec's two sign-ins plus clients.spec already spend
+// admin@example.com's window, so this spec signs in as the harness's dedicated
+// `loginuser` identity (see harness.ts) instead of 429-ing on the fourth send.
+const ADMIN = { name: 'loginuser', email: 'loginuser@example.com' }
 
 test.describe('login SPA', () => {
   test('renders the sign-in form with a link factor', async ({ page }) => {

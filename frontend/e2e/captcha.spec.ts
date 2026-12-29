@@ -14,7 +14,7 @@ import { readState, latestMagicLink } from './support/harness'
 
 // The suite's shared magic-link mailbox budget is 3 sends / 60 s per
 // RECIPIENT, and admin@example.com is already spent by admin.spec /
-// clients.spec / login.spec — so this spec signs in as the harness's
+// clients.spec — so this spec signs in as the harness's
 // dedicated `secadmin` identity (see harness.ts) instead.
 const ADMIN = { name: 'secadmin', email: 'secadmin@example.com' }
 
