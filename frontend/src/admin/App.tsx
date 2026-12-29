@@ -24,6 +24,7 @@ import { openapiVerifySessionInfo } from '../api'
 import { ColorSchemeToggle, ThemeProvider } from '../shared/providers'
 import { isAdmin, useWhoami, type SessionMe } from './common'
 import { WhoamiProvider } from './whoami'
+import { ErrorBoundary } from './ErrorBoundary'
 import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
 import RolesTab from './tabs/RolesTab'
@@ -471,11 +472,17 @@ function Console() {
               </Alert>
             )}
             {signal && <SignalPanel kind={signal} onDone={() => setSignal(null)} />}
-            <SectionContent
-              section={route.section}
-              user={route.user}
-              onSelectUser={selectUser}
-            />
+            {/* Inline render guard: a panel that throws mid-render shows the
+                notice in the main area instead of unmounting the whole console
+                (the old blank-screen failure mode). The reset key is the route,
+                so navigating away recovers without a reload. */}
+            <ErrorBoundary resetKey={`${route.section}:${route.user ?? ''}`}>
+              <SectionContent
+                section={route.section}
+                user={route.user}
+                onSelectUser={selectUser}
+              />
+            </ErrorBoundary>
           </Stack>
         </main>
       </div>
