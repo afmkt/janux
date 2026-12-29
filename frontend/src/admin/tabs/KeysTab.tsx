@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Button, Group, Select, Stack, Table, TextInput } from '@mantine/core'
 import {
   openapiKeyAddKey,
@@ -18,6 +19,7 @@ interface KeyRow {
 }
 
 function KeysTab() {
+  const { t } = useTranslation()
   const { items: keys, error, busy, run, load, setError } = useCrud<KeyRow>((query) =>
     openapiKeyAllKeys({ query }),
       )
@@ -50,7 +52,7 @@ function KeysTab() {
         }
 
   const remove = async (keyName: string) => {
-    if (!window.confirm(`Delete retired key "${keyName}"? Any token still signed by it stops verifying.`)) return
+    if (!window.confirm(t('admin.keys.confirmDelete', { name: keyName }))) return
     const { ok } = await run(() => openapiKeyDeleteKey({ body: { name: keyName } }))
     if (!ok) return
     void load()
@@ -65,7 +67,7 @@ function KeysTab() {
       setCopied(keyName)
       window.setTimeout(() => setCopied(null), 1500)
     } catch {
-      setError('Could not copy the public key — clipboard access was blocked by the browser.')
+      setError(t('admin.keys.copyBlocked'))
     }
   }
 
@@ -74,8 +76,8 @@ function KeysTab() {
            <ErrorAlert error={error} />
            <Group>
              <Select
-              label="Domain"
-              placeholder="Select a domain"
+              label={t('admin.keys.domain')}
+              placeholder={t('admin.keys.selectDomainPlaceholder')}
               data={domains}
               value={domain}
               onChange={setDomain}
@@ -84,22 +86,22 @@ function KeysTab() {
               className="field-grow-180"
                />
              <TextInput
-              label="Key name"
+              label={t('admin.keys.keyNameLabel')}
               value={name}
               onChange={(e) => setName(e.currentTarget.value)}
               disabled={busy}
                />
              <Button onClick={create} loading={busy} disabled={!domain} mt="lg">
-              Create
+              {t('admin.common.create')}
              </Button>
            </Group>
            <Table>
              <Table.Thead>
                <Table.Tr>
-                 <Table.Th>Name</Table.Th>
-                 <Table.Th>Domain</Table.Th>
-                 <Table.Th>Status</Table.Th>
-                 <Table.Th>Actions</Table.Th>
+                 <Table.Th>{t('admin.common.name')}</Table.Th>
+                 <Table.Th>{t('admin.keys.domain')}</Table.Th>
+                 <Table.Th>{t('admin.common.status')}</Table.Th>
+                 <Table.Th>{t('admin.common.actions')}</Table.Th>
                </Table.Tr>
              </Table.Thead>
              <Table.Tbody>
@@ -107,7 +109,7 @@ function KeysTab() {
                  <Table.Tr key={`${k.domain}-${k.name}`}>
                    <Table.Td>{k.name}</Table.Td>
                    <Table.Td>{k.domain}</Table.Td>
-                   <Table.Td>{k.retired ? 'Retired' : 'Signing'}</Table.Td>
+                   <Table.Td>{k.retired ? t('admin.keys.retired') : t('admin.keys.signing')}</Table.Td>
                    <Table.Td>
                      <Group gap="xs">
                        <Button
@@ -115,17 +117,17 @@ function KeysTab() {
                         variant="default"
                         onClick={() => copyPublicKey(k.name, k.public)}
                        >
-                        {copied === k.name ? 'Copied' : 'Copy public key'}
+                        {copied === k.name ? t('admin.keys.copied') : t('admin.keys.copyPublicKey')}
                        </Button>
                        {/* G-97 lifecycle: retire stops signing but keeps verifying
                           outstanding tokens; only a retired key can be deleted. */}
                        {k.retired ? (
                          <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(k.name)}>
-                          Delete
+                          {t('admin.common.delete')}
                          </Button>
                           ) : (
                          <Button size="xs" color="orange" variant="default" disabled={busy} onClick={() => retire(k.name)}>
-                          Retire
+                          {t('admin.keys.retire')}
                          </Button>
                           )}
                      </Group>

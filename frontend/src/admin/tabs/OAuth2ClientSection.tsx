@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Alert,
   Button,
@@ -70,6 +71,7 @@ function formatTimestamp(iso: string): string {
  * register call surfaces that 403 through ErrorAlert.
  */
 export function OAuth2ClientSection() {
+  const { t } = useTranslation()
   const { items: clients, error, busy, run, load } = useCrud<MyClientRow>((query) =>
     openapiOidcExtSelfListClients({ query }),
   )
@@ -164,11 +166,7 @@ export function OAuth2ClientSection() {
   }
 
   const remove = async (c: MyClientRow) => {
-    if (
-      !window.confirm(
-        `Delete OAuth2 client "${c.client_name || c.id}"? Its outstanding tokens stop working at once.`,
-      )
-    )
+    if (!window.confirm(t('admin.oauth2.confirmDelete', { name: c.client_name || c.id })))
       return
     const { ok } = await run(() =>
       openapiOidcExtSelfDeleteClient({ body: { client_id: c.id } }),
@@ -181,22 +179,12 @@ export function OAuth2ClientSection() {
 
   return (
     <Stack gap="md">
-      <Title order={4}>My OAuth2 clients</Title>
+      <Title order={4}>{t('admin.oauth2.title')}</Title>
       <Text size="sm" c="dimmed">
-        Register OAuth2 clients for your own apps — PUBLIC (PKCE, no secret) or
-        CONFIDENTIAL (generated client secret) — and manage them here. Clients
-        registered here belong to your account — only you can manage them from
-        this page. Registration must be enabled by an administrator for this
-        tenant.
+        {t('admin.oauth2.intro')}
       </Text>
       <Text size="sm" c="dimmed">
-        The type decides the security model: public clients are the standard
-        shape for SPAs, mobile and desktop apps (RFC 8252, OAuth 2.1) and can
-        never gain a secret later; confidential clients authenticate at /token
-        with a generated secret, shown ONCE below. The machine-to-machine
-        (client_credentials) grant stays admin-only on every self-service
-        client — create one in Admin console → OAuth → OAuth2 clients when you
-        need it.
+        {t('admin.oauth2.typeInfo')}
       </Text>
       <ErrorAlert error={error} />
 
@@ -206,37 +194,32 @@ export function OAuth2ClientSection() {
           onChange={(v) => setClientType(v as ClientType)}
           disabled={busy}
           data={[
-            { value: 'public', label: 'Public client (no secret)' },
-            { value: 'confidential', label: 'Confidential client (secret)' },
+            { value: 'public', label: t('admin.oauth2.publicClient') },
+            { value: 'confidential', label: t('admin.oauth2.confidentialClient') },
           ]}
         />
         {publicClient ? (
           <Text size="xs" c="dimmed">
-            Public client: authorization-code flow with PKCE (S256) and user
-            consent; /token takes only the client_id. Configure your client
-            library in public-client mode (token auth method `none`).
+            {t('admin.oauth2.publicHint')}
           </Text>
         ) : (
           <Text size="xs" c="dimmed">
-            Confidential client: the server generates the secret and shows it
-            once in the confirmation; send it via the Authorization: Basic
-            header (client_secret_basic). Stored as an Argon2id hash — never
-            shown again.
+            {t('admin.oauth2.confidentialHint')}
           </Text>
         )}
       </Stack>
 
       <Group align="flex-end" wrap="wrap">
         <TextInput
-          label="Client name (optional)"
-          placeholder="my-app"
+          label={t('admin.oauth2.clientNameOptional')}
+          placeholder={t('admin.oauth2.clientNamePlaceholder')}
           value={clientName}
           onChange={(e) => setClientName(e.currentTarget.value)}
           disabled={busy}
           className="field-min-140"
         />
         <TextInput
-          label="Redirect URIs (space-separated)"
+          label={t('admin.oauth2.redirectUris')}
           placeholder="https://my-app.example.com/callback"
           value={redirectUris}
           onChange={(e) => setRedirectUris(e.currentTarget.value)}
@@ -244,7 +227,7 @@ export function OAuth2ClientSection() {
           className="field-grow-200"
         />
         <MultiSelect
-          label="Extra grants"
+          label={t('admin.oauth2.extraGrants')}
           placeholder="authorization_code + …"
           data={GRANT_OPTIONS}
           value={grants}
@@ -258,24 +241,24 @@ export function OAuth2ClientSection() {
           loading={busy}
           disabled={!redirectUris.trim()}
         >
-          Register {publicClient ? 'public' : 'confidential'} client
+          {publicClient ? t('admin.oauth2.registerPublic') : t('admin.oauth2.registerConfidential')}
         </Button>
       </Group>
       {clients.length === 0 ? (
         <Text size="sm" c="dimmed">
-          You have no OAuth2 clients yet.
+          {t('admin.oauth2.empty')}
         </Text>
       ) : (
         <Table>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Client ID</Table.Th>
-              <Table.Th>Type</Table.Th>
-              <Table.Th>Redirect URIs</Table.Th>
-              <Table.Th>Grants</Table.Th>
-              <Table.Th>Created</Table.Th>
-              <Table.Th>Actions</Table.Th>
+              <Table.Th>{t('admin.common.name')}</Table.Th>
+              <Table.Th>{t('admin.oauth2.clientId')}</Table.Th>
+              <Table.Th>{t('admin.oauth2.type')}</Table.Th>
+              <Table.Th>{t('admin.oauth2.redirectUrisLabel')}</Table.Th>
+              <Table.Th>{t('admin.oauth2.grants')}</Table.Th>
+              <Table.Th>{t('admin.oauth2.created')}</Table.Th>
+              <Table.Th>{t('admin.common.actions')}</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -293,8 +276,8 @@ export function OAuth2ClientSection() {
                 <Table.Td>
                   <Text size="xs" c="dimmed">
                     {c.token_endpoint_auth_method === 'none'
-                      ? 'public'
-                      : 'confidential'}
+                      ? t('admin.oauth2.typePublic')
+                      : t('admin.oauth2.typeConfidential')}
                   </Text>
                 </Table.Td>
                 <Table.Td>
@@ -314,7 +297,7 @@ export function OAuth2ClientSection() {
                       disabled={busy}
                       onClick={() => openEdit(c)}
                     >
-                      Edit
+                      {t('admin.oauth2.edit')}
                     </Button>
                     <Button
                       size="xs"
@@ -323,7 +306,7 @@ export function OAuth2ClientSection() {
                       disabled={busy}
                       onClick={() => void remove(c)}
                     >
-                      Delete
+                      {t('admin.common.delete')}
                     </Button>
                   </Group>
                 </Table.Td>
@@ -336,32 +319,32 @@ export function OAuth2ClientSection() {
       <Modal
         opened={!!editClient}
         onClose={() => setEditClient(null)}
-        title="Edit OAuth2 client"
+        title={t('admin.oauth2.editTitle')}
         size="lg"
       >
         {editClient && (
           <Stack gap="md">
             <Text size="xs" c="dimmed">
-              Client ID <Text span ff="monospace">{editClient.id}</Text>
+              {t('admin.oauth2.clientId')} <Text span ff="monospace">{editClient.id}</Text>
             </Text>
             <TextInput
-              label="Client name"
+              label={t('admin.oauth2.clientName')}
               value={editName}
               onChange={(e) => setEditName(e.currentTarget.value)}
               disabled={busy}
             />
             <TextInput
-              label="Redirect URIs (space-separated — replaces the current set)"
+              label={t('admin.oauth2.redirectUrisEdit')}
               value={editUris}
               onChange={(e) => setEditUris(e.currentTarget.value)}
               disabled={busy}
             />
             <Group>
               <Button onClick={submitEdit} loading={busy} disabled={!editUris.trim()}>
-                Save
+                {t('admin.common.save')}
               </Button>
               <Button variant="default" onClick={() => setEditClient(null)}>
-                Cancel
+                {t('admin.common.cancel')}
               </Button>
             </Group>
           </Stack>
@@ -375,7 +358,9 @@ export function OAuth2ClientSection() {
           setRegisteredSecret(null)
         }}
         title={
-          registeredSecret ? 'Confidential client registered' : 'Public client registered'
+          registeredSecret
+            ? t('admin.oauth2.confidentialRegistered')
+            : t('admin.oauth2.publicRegistered')
         }
         size="lg"
       >
@@ -383,18 +368,15 @@ export function OAuth2ClientSection() {
           <Stack gap="md">
             {registeredSecret && (
               <Alert color="yellow">
-                Copy the secret now — Janux stores only its hash and cannot show
-                it again. Treat it like a password.
+                {t('admin.oauth2.secretWarning')}
               </Alert>
             )}
             <Text size="sm">
-              This id identifies the client at /authorize, /token and the
-              consent screen — copy it into your app&rsquo;s config now, or find
-              it again in the table below (Edit shows it in full).
+              {t('admin.oauth2.idHint')}
             </Text>
             <div>
               <Text size="xs" fw={500} mb={4}>
-                Client ID
+                {t('admin.oauth2.clientId')}
               </Text>
               <Code block className="code-block">
                 {registeredId}
@@ -405,13 +387,13 @@ export function OAuth2ClientSection() {
                 mt={4}
                 onClick={() => copyValue('id')}
               >
-                {copied === 'id' ? 'Copied' : 'Copy client ID'}
+                {copied === 'id' ? t('admin.oauth2.copied') : t('admin.oauth2.copyClientId')}
               </Button>
             </div>
             {registeredSecret && (
               <div>
                 <Text size="xs" fw={500} mb={4}>
-                  Client secret
+                  {t('admin.oauth2.clientSecret')}
                 </Text>
                 <Code block className="code-block">
                   {registeredSecret}
@@ -422,7 +404,7 @@ export function OAuth2ClientSection() {
                   mt={4}
                   onClick={() => copyValue('secret')}
                 >
-                  {copied === 'secret' ? 'Copied' : 'Copy secret'}
+                  {copied === 'secret' ? t('admin.oauth2.copied') : t('admin.oauth2.copySecret')}
                 </Button>
               </div>
             )}
@@ -433,7 +415,7 @@ export function OAuth2ClientSection() {
                   setRegisteredSecret(null)
                 }}
               >
-                Done
+                {t('admin.oauth2.done')}
               </Button>
             </Group>
           </Stack>

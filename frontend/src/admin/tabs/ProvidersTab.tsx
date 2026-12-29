@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Autocomplete,
   Button,
@@ -36,6 +37,7 @@ interface ProviderRow {
 }
 
 function ProvidersTab() {
+  const { t } = useTranslation()
   const { items: providers, error, busy, run, load } = useCrud<ProviderRow>((query) =>
     openapiSocialAllProviders({ query }),
   )
@@ -146,7 +148,7 @@ function ProvidersTab() {
   useEffect(() => {
     if (!complete) return
     const id = ++snippetReq.current
-    const t = window.setTimeout(async () => {
+    const timerId = window.setTimeout(async () => {
       const { data, response } = await openapiSocialProviderSnippet({
         body: {
           name: name.trim(),
@@ -160,7 +162,7 @@ function ProvidersTab() {
       if (id !== snippetReq.current || !response?.ok) return
       setSnippet(envelope<string>(data).data ?? null)
     }, 300)
-    return () => window.clearTimeout(t)
+    return () => window.clearTimeout(timerId)
   }, [name, issuerUrl, clientId, clientSecret, redirectUri, presetOAuth2, complete])
 
   // The snippet is paste-ready janux.toml; clipboard failures (non-secure
@@ -200,7 +202,7 @@ function ProvidersTab() {
   }
 
   const remove = async (id: string, name: string) => {
-    if (!window.confirm(`Remove social provider "${name}"?`)) return
+    if (!window.confirm(t('admin.providers.removeConfirm', { name }))) return
     const { ok } = await run(() => openapiSocialRemoveProvider({ body: { id } }))
     if (!ok) return
     void load()
@@ -257,17 +259,17 @@ function ProvidersTab() {
       <ErrorAlert error={error || presetError} />
       <Group align="flex-end">
         <TextInput
-          label="Name"
-          placeholder="Provider name"
+          label={t('admin.common.name')}
+          placeholder={t('admin.providers.namePlaceholder')}
           value={name}
           onChange={(e) => setName(e.currentTarget.value)}
           className="field-grow-180"
           disabled={busy}
         />
         <Autocomplete
-          label="Issuer URL"
-          placeholder="Pick a preset or type an OIDC discovery URL"
-          description="Pick a known issuer, or type any that publishes /.well-known/openid-configuration"
+          label={t('admin.providers.issuerUrl')}
+          placeholder={t('admin.providers.issuerPlaceholder')}
+          description={t('admin.providers.issuerDescription')}
           data={presetOptions}
           value={issuerUrl}
           onChange={(v) => setIssuerUrl(v)}
@@ -281,14 +283,14 @@ function ProvidersTab() {
       </Group>
       <Group align="flex-end">
         <TextInput
-          label="Client ID"
+          label={t('admin.providers.clientId')}
           value={clientId}
           onChange={(e) => setClientId(e.currentTarget.value)}
           className="field-grow-180"
           disabled={busy}
         />
         <PasswordInput
-          label="Client secret"
+          label={t('admin.providers.clientSecret')}
           value={clientSecret}
           onChange={(e) => setClientSecret(e.currentTarget.value)}
           className="field-grow-180"
@@ -297,10 +299,9 @@ function ProvidersTab() {
       </Group>
       {presetOAuth2 ? (
         <Text size="xs" c="dimmed">
-          OAuth2-only preset ({selectedPreset?.name ?? selectedPreset?.issuer_url}):
-          authorize/token/user endpoints come from the preset — no
-          /.well-known/openid-configuration discovery. Only client_id,
-          client_secret and redirect_uri are needed.
+          {t('admin.providers.oauth2OnlyNote', {
+            name: selectedPreset?.name ?? selectedPreset?.issuer_url ?? '',
+          })}
         </Text>
       ) : null}
       {suggestedRedirect ? (
@@ -314,7 +315,7 @@ function ProvidersTab() {
             onClick={copySuggested}
             disabled={busy}
           >
-            {copied ? 'Copied' : 'Copy URL'}
+            {copied ? t('admin.providers.copied') : t('admin.providers.copyUrl')}
           </Button>
           <Button
             size="xs"
@@ -322,38 +323,36 @@ function ProvidersTab() {
             onClick={useSuggested}
             disabled={busy}
           >
-            Use URL
+            {t('admin.providers.useUrl')}
           </Button>
         </Group>
       ) : (
         <Text size="xs" c="dimmed">
-          Enter a name to generate the redirect URI — it embeds the provider
-          name in the callback path, so it can't be shown until one is entered.
+          {t('admin.providers.enterNameHint')}
         </Text>
       )}
       <Group align="flex-end">
         <TextInput
-          label="Redirect URI"
+          label={t('admin.providers.redirectUri')}
           placeholder="https://auth.example.com/api/v1/auth/social/github/verify"
-          description="janux's callback the IdP must redirect to; host must be one of this tenant's domains"
+          description={t('admin.providers.redirectUriDescription')}
           value={redirectUri}
           onChange={(e) => setRedirectUri(e.currentTarget.value)}
           className="field-grow-180"
           disabled={busy}
         />
         <Button onClick={create} loading={busy}>
-          Create
+          {t('admin.common.create')}
         </Button>
       </Group>
       {snippet && complete ? (
         <Stack gap="xs">
           <Group justify="space-between">
             <Text size="xs" c="dimmed">
-              janux.toml seed snippet — add it to your config to persist this
-              provider across restarts
+              {t('admin.providers.snippetHint')}
             </Text>
             <Button size="xs" variant="subtle" onClick={copySnippet}>
-              {snippetCopied ? 'Copied' : 'Copy'}
+              {snippetCopied ? t('admin.providers.copied') : t('admin.providers.copy')}
             </Button>
           </Group>
           <Code block>{snippet}</Code>
@@ -362,29 +361,25 @@ function ProvidersTab() {
       <Paper withBorder radius="sm" p="md">
         <Stack gap="sm">
           <Text size="sm" fw={600}>
-            Register via Dynamic Client Registration
+            {t('admin.providers.dcrTitle')}
           </Text>
           <Text size="xs" c="dimmed">
-            For IdPs that publish a registration endpoint (Keycloak,
-            Zitadel, …), janux registers itself and receives the client
-            credentials automatically — nothing to paste. IdPs without one
-            (Okta, Entra, Google, …) answer with a message pointing at the
-            manual form above.
+            {t('admin.providers.dcrDescription')}
           </Text>
           <ErrorAlert error={dcrError} />
           <Group align="flex-end">
             <TextInput
-              label="Issuer URL"
+              label={t('admin.providers.issuerUrl')}
               placeholder="https://idp.example.com"
-              description="Must publish /.well-known/openid-configuration with a registration_endpoint"
+              description={t('admin.providers.dcrIssuerDescription')}
               value={dcrIssuerUrl}
               onChange={(e) => setDcrIssuerUrl(e.currentTarget.value)}
               className="field-grow-180"
               disabled={dcrBusy}
             />
             <TextInput
-              label="Name"
-              placeholder="Provider name (defaults to the issuer host)"
+              label={t('admin.common.name')}
+              placeholder={t('admin.providers.dcrNamePlaceholder')}
               value={dcrName}
               onChange={(e) => setDcrName(e.currentTarget.value)}
               className="field-grow-180"
@@ -401,7 +396,7 @@ function ProvidersTab() {
               onClick={copyDcrSuggested}
               disabled={dcrBusy}
             >
-              {dcrCopied ? 'Copied' : 'Copy URL'}
+              {dcrCopied ? t('admin.providers.copied') : t('admin.providers.copyUrl')}
             </Button>
             <Button
               size="xs"
@@ -409,14 +404,14 @@ function ProvidersTab() {
               onClick={() => setDcrRedirectUri(dcrSuggestedRedirect)}
               disabled={dcrBusy}
             >
-              Use URL
+              {t('admin.providers.useUrl')}
             </Button>
           </Group>
           <Group align="flex-end">
             <TextInput
-              label="Redirect URI"
-              placeholder="Leave empty to use the suggested callback"
-              description="janux's callback, registered at the IdP; host must be one of this tenant's domains"
+              label={t('admin.providers.redirectUri')}
+              placeholder={t('admin.providers.dcrRedirectPlaceholder')}
+              description={t('admin.providers.dcrRedirectDescription')}
               value={dcrRedirectUri}
               onChange={(e) => setDcrRedirectUri(e.currentTarget.value)}
               className="field-grow-180"
@@ -427,7 +422,7 @@ function ProvidersTab() {
               loading={dcrBusy}
               disabled={dcrIssuerUrl.trim() === ''}
             >
-              Register
+              {t('admin.providers.dcrRegister')}
             </Button>
           </Group>
         </Stack>
@@ -435,10 +430,10 @@ function ProvidersTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Provider</Table.Th>
-            <Table.Th>Issuer</Table.Th>
-            <Table.Th>Redirect</Table.Th>
-            <Table.Th>Actions</Table.Th>
+            <Table.Th>{t('admin.providers.provider')}</Table.Th>
+            <Table.Th>{t('admin.providers.issuer')}</Table.Th>
+            <Table.Th>{t('admin.providers.redirect')}</Table.Th>
+            <Table.Th>{t('admin.common.actions')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -463,7 +458,7 @@ function ProvidersTab() {
                   disabled={busy}
                   onClick={() => remove(p.id, p.name)}
                 >
-                  Delete
+                  {t('admin.common.delete')}
                 </Button>
               </Table.Td>
             </Table.Tr>

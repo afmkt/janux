@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Button, Group, Stack, Table, TextInput } from '@mantine/core'
 import { openapiAdminAllTenants, openapiAdminNewTenant, openapiAdminRemoveTenant } from '../../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useCrud } from '../common'
 
 function TenantsTab() {
+  const { t } = useTranslation()
   const { items: tenants, error, busy, run, load } = useCrud<string>((query) =>
     openapiAdminAllTenants({ query }),
         )
@@ -32,7 +34,7 @@ function TenantsTab() {
 
   const remove = async (tenantName: string) => {
     // G-156: the most destructive action in the console confirms first.
-    if (!window.confirm(`DELETE TENANT "${tenantName}"? Every user, key and policy of that tenant is destroyed.`)) return
+    if (!window.confirm(t('admin.tenants.confirmDelete', { name: tenantName }))) return
     const { ok } = await run(() => openapiAdminRemoveTenant({ body: { name: tenantName } }))
     if (!ok) return
     void load()
@@ -43,48 +45,48 @@ function TenantsTab() {
             <ErrorAlert error={error} />
             <Group>
                 <TextInput
-              label="New tenant"
-              placeholder="tenant name"
+              label={t('admin.tenants.newTenant')}
+              placeholder={t('admin.tenants.tenantNamePlaceholder')}
               value={name}
               onChange={(e) => setName(e.currentTarget.value)}
               disabled={busy}
                 />
                 <TextInput
-              label="First domain (optional)"
+              label={t('admin.tenants.firstDomain')}
               value={domain}
               onChange={(e) => setDomain(e.currentTarget.value)}
               disabled={busy}
                 />
                 <TextInput
-              label="First admin (optional)"
+              label={t('admin.tenants.firstAdmin')}
               value={admin}
               onChange={(e) => setAdmin(e.currentTarget.value)}
               disabled={busy}
                 />
                 <Button onClick={create} loading={busy} mt="lg">
-                Create
+                {t('admin.common.create')}
                 </Button>
              </Group>
              <Table>
                <Table.Thead>
                  <Table.Tr>
-                   <Table.Th>Tenant</Table.Th>
-                   <Table.Th>Actions</Table.Th>
+                   <Table.Th>{t('admin.tenants.tenantColumn')}</Table.Th>
+                   <Table.Th>{t('admin.common.actions')}</Table.Th>
                  </Table.Tr>
                </Table.Thead>
                <Table.Tbody>
-                 {tenants.map((t) => (
-                   <Table.Tr key={t}>
-                     <Table.Td>{t}</Table.Td>
+                 {tenants.map((tenant) => (
+                   <Table.Tr key={tenant}>
+                     <Table.Td>{tenant}</Table.Td>
                      <Table.Td>
                        <Button
               size="xs"
               color="red"
               variant="default"
               disabled={busy}
-              onClick={() => remove(t)}
+              onClick={() => remove(tenant)}
                 >
-                    Delete
+                    {t('admin.common.delete')}
                      </Button>
                      </Table.Td>
                    </Table.Tr>

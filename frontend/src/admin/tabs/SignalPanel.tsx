@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Alert, Button, Group, Text, TextInput } from '@mantine/core'
 import { openapiTotpEnroll, openapiTotpVerify } from '../../api'
 import { SESSION_COOKIE } from '../../shared/session'
@@ -8,6 +9,7 @@ import { ErrorAlert } from '../ErrorAlert'
 import { useApi, useWhoami } from '../common'
 
 function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void }) {
+  const { t } = useTranslation()
   const { me } = useWhoami()
   const { busy, error, run, setError } = useApi()
   const [stage, setStage] = useState<'code1' | 'code2'>('code1')
@@ -17,10 +19,9 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
 
   if (kind === 'reauth') {
     return (
-        <Alert color="orange" title="Re-authentication required" withCloseButton onClose={onDone}>
+        <Alert color="orange" title={t('admin.signal.reauthTitle')} withCloseButton onClose={onDone}>
           <Text size="sm">
-           Credential changes require a recent sign-in (this session is older than the sudo
-            window). Sign in again, then retry the action.
+            {t('admin.signal.reauthMessage')}
           </Text>
           <Button
         mt="sm"
@@ -30,7 +31,7 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
              window.location.href = '/login?redirect_uri=%2Fadmin'
             }}
         >
-         Go to sign-in
+         {t('admin.signal.goToSignIn')}
          </Button>
         </Alert>
         )
@@ -47,7 +48,7 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
          )
       if (!ok) return
       const token = envelope<{ token?: string }>(data).data?.token
-      if (!token) return setError('Step-up token missing from the enroll response')
+      if (!token) return setError(t('admin.signal.stepUpMissing'))
       setStepToken(token)
       setStage('code2')
       setCode('')
@@ -71,36 +72,36 @@ function SignalPanel({ kind, onDone }: { kind: AuthSignal; onDone: () => void })
      }
 
   return (
-       <Alert color="blue" title="Two-factor step-up required" withCloseButton onClose={onDone}>
+       <Alert color="blue" title={t('admin.signal.stepUpTitle')} withCloseButton onClose={onDone}>
         <ErrorAlert error={error} />
         <Text size="sm">
          {stage === 'code1'
-          ? 'A policy on this action requires TOTP. Enter your current authenticator code.'
-          : 'Enter the NEXT authenticator code to complete the step-up, then retry the action.'}
+          ? t('admin.signal.stepUpCode1')
+          : t('admin.signal.stepUpCode2')}
         </Text>
         <Group mt="sm">
          <TextInput
-         label="Credential name"
-         placeholder="default"
+         label={t('admin.signal.credentialNameLabel')}
+         placeholder={t('admin.signal.defaultPlaceholder')}
          value={credName}
          onChange={(e) => setCredName(e.currentTarget.value)}
          disabled={busy || stage === 'code2'}
          size="xs"
              />
          <TotpInput
-         label="Code"
+         label={t('admin.signal.codeLabel')}
          value={code}
          onChange={setCode}
          onComplete={(v) => void submit(v)}
          disabled={busy || !me}
              />
          <Button size="xs" onClick={() => void submit()} loading={busy} disabled={!me || !code.trim()}>
-          {stage === 'code1' ? 'Continue' : 'Complete step-up'}
+          {stage === 'code1' ? t('admin.signal.continue') : t('admin.signal.completeStepUp')}
           </Button>
         </Group>
         {!me && (
          <Text size="xs" c="dimmed" mt="xs">
-          Loading session identity… (if this persists, sign in again)
+          {t('admin.signal.loadingIdentity')}
           </Text>
           )}
         </Alert>

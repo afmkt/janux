@@ -541,10 +541,11 @@ contract's changelog and diff the defaults.**
   override) — they can't be extracted from HTML reliably. No server-side storage
   needed for v1 (see Open issues #6).
 - **Extraction is the real cost**, not the serving: every string in the SPAs
-  becomes a key. **Phase 1 covers the ceremony pages only** (login/consent/device —
-  Open issue #4 resolved): the end-user-facing surfaces where a dropdown
-  matters. Admin console and editor are deferred — they are the bulk of the
-  string surface, and operators likely read English.
+  becomes a key. **Phase 1 covers the ceremony pages** (login/consent/device —
+  Open issue #4 resolved); the admin console followed (2026-12-29: every tab
+  panel translated, each owning an `admin.<panel>.*` key namespace, so the
+  LanguageSwitcher covers the whole console). The editor is deferred — it is
+  the remaining bulk of the string surface.
 - **Runtime: react-i18next** (Open issue #5 resolved): dependency weight per
   SPA is accepted; staying in the React ecosystem pays long-term —
   interpolation, plurals, devtools, and a new maintainer inherits a known
@@ -624,8 +625,8 @@ Sizing (for planning):
 - `allowed_languages` / `default_language` config — rejected, not deferred
   (#9 resolved: file presence is the allow-list; browser locale the sole
   default; selection not persisted).
-- i18n for the admin console and editor (phase 1 = ceremony pages only,
-  Open issue #4 resolved).
+- i18n for the editor (the admin console was translated 2026-12-29; phase 1
+  = ceremony pages only, Open issue #4 resolved).
 - Persisted per-user language preference (Open issues #6).
 - Email localization beyond the `{base}.{lang}.html` chain + subject source.
 

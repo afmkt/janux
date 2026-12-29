@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Accordion,
   Button,
@@ -49,14 +50,14 @@ const VISIBLE_ROWS = 12
 // Display grouping of the janux metric names (src/ops.rs) for the
 // all-families view. Unknown future metrics land in "Other" rather than
 // disappearing.
-const GROUPS: { title: string; match: (name: string) => boolean }[] = [
-  { title: 'HTTP traffic', match: (n) => n.startsWith('janux_http_') },
-  { title: 'Authentication', match: (n) => n.startsWith('janux_auth_') },
+const GROUPS: { titleKey: string; match: (name: string) => boolean }[] = [
+  { titleKey: 'admin.metrics.group.httpTraffic', match: (n) => n.startsWith('janux_http_') },
+  { titleKey: 'admin.metrics.group.auth', match: (n) => n.startsWith('janux_auth_') },
   {
-    title: 'Tokens & revocation',
+    titleKey: 'admin.metrics.group.tokensRevocation',
     match: (n) => n.startsWith('janux_tokens_') || n.startsWith('janux_revocation'),
   },
-  { title: 'Tenancy', match: (n) => n.startsWith('janux_tenant') },
+  { titleKey: 'admin.metrics.group.tenancy', match: (n) => n.startsWith('janux_tenant') },
 ]
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -85,17 +86,18 @@ function pct(n: number | null): string {
 // One tile per concern, computed over whichever families exist: request
 // volume + error share, tail latency, 429s, authentication failures.
 function HeadlineStrip({ families }: { families: MetricFamily[] }) {
+  const { t } = useTranslation()
   const h = headlineStats(families)
   const tiles: { label: string; value: string }[] = [
-    { label: 'Requests', value: fmtInt(h.requests) },
+    { label: t('admin.metrics.requests'), value: fmtInt(h.requests) },
     {
-      label: 'Errors (4xx/5xx)',
+      label: t('admin.metrics.errors4xx5xx'),
       value: h.errorPct === null ? fmtInt(h.errors) : `${fmtInt(h.errors)} (${pct(h.errorPct)})`,
     },
-    { label: 'p95 latency', value: fmtDuration(h.p95Latency) },
-    { label: 'Rate-limited (429)', value: fmtInt(h.rateLimited) },
+    { label: t('admin.metrics.p95Latency'), value: fmtDuration(h.p95Latency) },
+    { label: t('admin.metrics.rateLimited429'), value: fmtInt(h.rateLimited) },
     {
-      label: 'Auth failures',
+      label: t('admin.metrics.authFailures'),
       value:
         h.authTotal > 0
           ? `${fmtInt(h.authFail)} (${pct((h.authFail / h.authTotal) * 100)})`
@@ -104,8 +106,8 @@ function HeadlineStrip({ families }: { families: MetricFamily[] }) {
   ]
   return (
     <Group gap="sm" wrap="wrap">
-      {tiles.map((t) => (
-        <Stat key={t.label} label={t.label} value={t.value} />
+      {tiles.map((tile) => (
+        <Stat key={tile.label} label={tile.label} value={tile.value} />
       ))}
     </Group>
   )
@@ -147,28 +149,32 @@ function FailedApisCard({
   routeFilter: string
   showZeros: boolean
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const rows = failureRows(families).filter(
     (r) => (r.c4 + r.c5 > 0 || showZeros) && routeMatches(r.path, routeFilter),
   )
   const visible = expanded ? rows : rows.slice(0, VISIBLE_ROWS)
   return (
-    <Card title="Failed APIs" subtitle="4xx/5xx responses per route, worst first">
+    <Card
+      title={t('admin.metrics.failedApis')}
+      subtitle={t('admin.metrics.failedApisSubtitle')}
+    >
       {rows.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No failed requests recorded.
+          {t('admin.metrics.noFailedRequests')}
         </Text>
       ) : (
         <Stack gap="xs">
           <Table striped>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Route</Table.Th>
-                <Table.Th>Method</Table.Th>
+                <Table.Th>{t('admin.metrics.route')}</Table.Th>
+                <Table.Th>{t('admin.metrics.method')}</Table.Th>
                 <Table.Th ta="right">4xx</Table.Th>
                 <Table.Th ta="right">5xx</Table.Th>
-                <Table.Th ta="right">Requests</Table.Th>
-                <Table.Th ta="right">Fail %</Table.Th>
+                <Table.Th ta="right">{t('admin.metrics.requests')}</Table.Th>
+                <Table.Th ta="right">{t('admin.metrics.failPct')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -192,7 +198,9 @@ function FailedApisCard({
           </Table>
           {rows.length > VISIBLE_ROWS && (
             <Button size="xs" variant="subtle" onClick={() => setExpanded((e) => !e)}>
-              {expanded ? `Show top ${VISIBLE_ROWS}` : `Show all ${rows.length} routes`}
+              {expanded
+                ? t('admin.metrics.showTop', { n: VISIBLE_ROWS })
+                : t('admin.metrics.showAllRoutes', { n: rows.length })}
             </Button>
           )}
         </Stack>
@@ -211,26 +219,27 @@ function SlowApisCard({
   routeFilter: string
   showZeros: boolean
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const rows = latencyRows(families).filter(
     (r) => (r.count > 0 || showZeros) && routeMatches(r.path, routeFilter),
   )
   const visible = expanded ? rows : rows.slice(0, VISIBLE_ROWS)
   return (
-    <Card title="Slow APIs" subtitle="Per-route latency percentiles, worst tail first">
+    <Card title={t('admin.metrics.slowApis')} subtitle={t('admin.metrics.slowApisSubtitle')}>
       {rows.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No request latency recorded.
+          {t('admin.metrics.noRequestLatency')}
         </Text>
       ) : (
         <Stack gap="xs">
           <Table striped>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Route</Table.Th>
-                <Table.Th>Method</Table.Th>
-                <Table.Th ta="right">Count</Table.Th>
-                <Table.Th ta="right">Avg</Table.Th>
+                <Table.Th>{t('admin.metrics.route')}</Table.Th>
+                <Table.Th>{t('admin.metrics.method')}</Table.Th>
+                <Table.Th ta="right">{t('admin.metrics.count')}</Table.Th>
+                <Table.Th ta="right">{t('admin.metrics.avg')}</Table.Th>
                 <Table.Th ta="right">p50</Table.Th>
                 <Table.Th ta="right">p95</Table.Th>
                 <Table.Th ta="right">p99</Table.Th>
@@ -256,7 +265,9 @@ function SlowApisCard({
           </Table>
           {rows.length > VISIBLE_ROWS && (
             <Button size="xs" variant="subtle" onClick={() => setExpanded((e) => !e)}>
-              {expanded ? `Show top ${VISIBLE_ROWS}` : `Show all ${rows.length} routes`}
+              {expanded
+                ? t('admin.metrics.showTop', { n: VISIBLE_ROWS })
+                : t('admin.metrics.showAllRoutes', { n: rows.length })}
             </Button>
           )}
         </Stack>
@@ -273,22 +284,23 @@ function ViolationsCard({
   families: MetricFamily[]
   routeFilter: string
 }) {
+  const { t } = useTranslation()
   const rows = rateLimitedRows(families).filter((r) => routeMatches(r.path, routeFilter))
   const total = rows.reduce((a, r) => a + r.count, 0)
   return (
     <Card
-      title="Security violations"
-      subtitle={`Rate-limited requests (429) — ${fmtInt(total)} total`}
+      title={t('admin.metrics.securityViolations')}
+      subtitle={t('admin.metrics.violationsSubtitle', { total: fmtInt(total) })}
     >
       {rows.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No rate-limited requests recorded.
+          {t('admin.metrics.noRateLimitedRequests')}
         </Text>
       ) : (
         <Table striped>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Route</Table.Th>
+              <Table.Th>{t('admin.metrics.route')}</Table.Th>
               <Table.Th ta="right">429s</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -313,22 +325,26 @@ function ViolationsCard({
 /** Security attempts: passwordless factor ok/fail split — verification
  * failures are the brute-force / enumeration signal. */
 function AttemptsCard({ families }: { families: MetricFamily[] }) {
+  const { t } = useTranslation()
   const rows = authAttemptRows(families)
   return (
-    <Card title="Security attempts" subtitle="Sign-in factor attempts by outcome, most failures first">
+    <Card
+      title={t('admin.metrics.securityAttempts')}
+      subtitle={t('admin.metrics.attemptsSubtitle')}
+    >
       {rows.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No authentication attempts recorded.
+          {t('admin.metrics.noAuthAttempts')}
         </Text>
       ) : (
         <Table striped>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Factor</Table.Th>
-              <Table.Th>Action</Table.Th>
+              <Table.Th>{t('admin.metrics.factor')}</Table.Th>
+              <Table.Th>{t('admin.metrics.action')}</Table.Th>
               <Table.Th ta="right">OK</Table.Th>
-              <Table.Th ta="right">Failed</Table.Th>
-              <Table.Th ta="right">Fail %</Table.Th>
+              <Table.Th ta="right">{t('admin.metrics.failed')}</Table.Th>
+              <Table.Th ta="right">{t('admin.metrics.failPct')}</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -356,6 +372,7 @@ function AttemptsCard({ families }: { families: MetricFamily[] }) {
 // value, collapsed to the top rows when a metric has many. Zero-value series
 // are hidden unless the operator asks for them.
 function SeriesTable({ family, showZeros }: { family: MetricFamily; showZeros: boolean }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const rows = useMemo(
     () =>
@@ -367,7 +384,7 @@ function SeriesTable({ family, showZeros }: { family: MetricFamily; showZeros: b
   if (rows.length === 0) {
     return (
       <Text size="sm" c="dimmed">
-        No series recorded yet.
+        {t('admin.metrics.noSeriesRecorded')}
       </Text>
     )
   }
@@ -380,7 +397,7 @@ function SeriesTable({ family, showZeros }: { family: MetricFamily; showZeros: b
             {family.labelKeys.map((k) => (
               <Table.Th key={k}>{k}</Table.Th>
             ))}
-            <Table.Th ta="right">Value</Table.Th>
+            <Table.Th ta="right">{t('admin.metrics.value')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -398,7 +415,9 @@ function SeriesTable({ family, showZeros }: { family: MetricFamily; showZeros: b
       </Table>
       {rows.length > VISIBLE_ROWS && (
         <Button size="xs" variant="subtle" onClick={() => setExpanded((e) => !e)}>
-          {expanded ? `Show top ${VISIBLE_ROWS}` : `Show all ${rows.length} series`}
+          {expanded
+            ? t('admin.metrics.showTop', { n: VISIBLE_ROWS })
+            : t('admin.metrics.showAllSeries', { n: rows.length })}
         </Button>
       )}
     </Stack>
@@ -409,6 +428,7 @@ function SeriesTable({ family, showZeros }: { family: MetricFamily; showZeros: b
 // with a share bar. Opt-in per series — the ladder is a distribution tool,
 // not something an operator scans by default.
 function BucketLadder({ buckets, total }: { buckets: HistogramBucket[]; total: number }) {
+  const { t } = useTranslation()
   const rows = buckets.map((b, i) => {
     const prevCum = i > 0 ? buckets[i - 1].cumulative : 0
     const increment = Math.max(0, b.cumulative - prevCum)
@@ -418,9 +438,9 @@ function BucketLadder({ buckets, total }: { buckets: HistogramBucket[]; total: n
     <Table striped>
       <Table.Thead>
         <Table.Tr>
-          <Table.Th>Bucket</Table.Th>
-          <Table.Th ta="right">Requests</Table.Th>
-          <Table.Th>Share</Table.Th>
+          <Table.Th>{t('admin.metrics.bucket')}</Table.Th>
+          <Table.Th ta="right">{t('admin.metrics.requests')}</Table.Th>
+          <Table.Th>{t('admin.metrics.share')}</Table.Th>
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
@@ -446,6 +466,7 @@ function BucketLadder({ buckets, total }: { buckets: HistogramBucket[]; total: n
 // buckets into one ladder (duplicate rows, first series' sum/count), which
 // is why the per-series split lives in the parser now.
 function HistogramView({ family, showZeros }: { family: MetricFamily; showZeros: boolean }) {
+  const { t } = useTranslation()
   const stats = histogramStats(family)
   const [openBuckets, setOpenBuckets] = useState<Record<number, boolean>>({})
   const series = family.series.filter((s) => {
@@ -457,23 +478,23 @@ function HistogramView({ family, showZeros }: { family: MetricFamily; showZeros:
   return (
     <Stack gap="sm">
       <Group gap="sm" wrap="wrap">
-        <Stat label="Count" value={fmtInt(stats.count)} />
-        <Stat label="Avg" value={fmtDuration(stats.avg)} />
+        <Stat label={t('admin.metrics.count')} value={fmtInt(stats.count)} />
+        <Stat label={t('admin.metrics.avg')} value={fmtDuration(stats.avg)} />
         <Stat label="p50" value={fmtDuration(stats.p50)} />
         <Stat label="p95" value={fmtDuration(stats.p95)} />
         <Stat label="p99" value={fmtDuration(stats.p99)} />
       </Group>
       {series.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No series recorded yet.
+          {t('admin.metrics.noSeriesRecorded')}
         </Text>
       ) : (
         <Table striped>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Series</Table.Th>
-              <Table.Th ta="right">Count</Table.Th>
-              <Table.Th ta="right">Avg</Table.Th>
+              <Table.Th>{t('admin.metrics.series')}</Table.Th>
+              <Table.Th ta="right">{t('admin.metrics.count')}</Table.Th>
+              <Table.Th ta="right">{t('admin.metrics.avg')}</Table.Th>
               <Table.Th ta="right">p50</Table.Th>
               <Table.Th ta="right">p95</Table.Th>
               <Table.Th ta="right">p99</Table.Th>
@@ -490,7 +511,7 @@ function HistogramView({ family, showZeros }: { family: MetricFamily; showZeros:
                   ? Object.entries(s.labels)
                       .map(([k, v]) => `${k}=${v}`)
                       .join(' ')
-                  : '(aggregate)'
+                  : t('admin.metrics.aggregate')
               // Percentiles over THIS series' ladder; the stub keeps the
               // family shape `percentile` reads (buckets + count).
               const stub = { ...family, buckets: s.buckets, count }
@@ -515,7 +536,7 @@ function HistogramView({ family, showZeros }: { family: MetricFamily; showZeros:
                         variant="subtle"
                         onClick={() => setOpenBuckets((o) => ({ ...o, [i]: !o[i] }))}
                       >
-                        {openBuckets[i] ? 'Hide buckets' : 'Buckets'}
+                        {openBuckets[i] ? t('admin.metrics.hideBuckets') : t('admin.metrics.buckets')}
                       </Button>
                     </Table.Td>
                   </Table.Tr>
@@ -537,6 +558,7 @@ function HistogramView({ family, showZeros }: { family: MetricFamily; showZeros:
 }
 
 function FamilyCard({ family, showZeros }: { family: MetricFamily; showZeros: boolean }) {
+  const { t } = useTranslation()
   const isCounter = family.type === 'counter' || family.name.endsWith('_total')
   const total = isCounter ? family.samples.reduce((a, s) => a + s.value, 0) : null
   return (
@@ -548,7 +570,7 @@ function FamilyCard({ family, showZeros }: { family: MetricFamily; showZeros: bo
           </Text>
           {total !== null && (
             <Text size="sm">
-              total <b>{fmtInt(total)}</b>
+              {t('admin.metrics.total')} <b>{fmtInt(total)}</b>
             </Text>
           )}
         </Group>
@@ -570,6 +592,7 @@ function FamilyCard({ family, showZeros }: { family: MetricFamily; showZeros: bo
 // ── The tab ─────────────────────────────────────────────────────────────────
 
 function MetricsTab() {
+  const { t } = useTranslation()
   const { busy, error, run } = useApi()
   const [text, setText] = useState<string | null>(null)
   // The scrape BEFORE the latest one: the baseline for the delta basis. Kept
@@ -606,11 +629,11 @@ function MetricsTab() {
   for (const g of GROUPS) for (const f of families) if (g.match(f.name)) grouped.add(f.name)
   const others = families.filter((f) => !grouped.has(f.name))
 
-  const renderGroup = (title: string, members: MetricFamily[]) =>
+  const renderGroup = (titleKey: string, members: MetricFamily[]) =>
     members.length === 0 ? null : (
-      <Stack key={title} gap="sm">
+      <Stack key={titleKey} gap="sm">
         <Text size="xs" fw={700} c="dimmed" tt="uppercase">
-          {title}
+          {t(titleKey)}
         </Text>
         {members.map((f) => (
           <FamilyCard key={f.name} family={f} showZeros={showZeros} />
@@ -623,13 +646,13 @@ function MetricsTab() {
       <ErrorAlert error={error} />
       <Group gap="sm" wrap="wrap">
         <Button size="xs" onClick={load} loading={busy}>
-          Reload
+          {t('admin.metrics.reload')}
         </Button>
         <SegmentedControl
           size="xs"
           data={[
-            { value: 'boot', label: 'Since boot' },
-            { value: 'delta', label: 'Since last reload' },
+            { value: 'boot', label: t('admin.metrics.sinceBoot') },
+            { value: 'delta', label: t('admin.metrics.sinceLastReload') },
           ]}
           value={basis}
           onChange={(v) => setBasis(v as 'boot' | 'delta')}
@@ -637,38 +660,38 @@ function MetricsTab() {
         />
         {prevText === null && (
           <Text size="xs" c="dimmed">
-            Reload once to enable the delta basis.
+            {t('admin.metrics.reloadHint')}
           </Text>
         )}
         <TextInput
           size="xs"
-          placeholder="Filter routes…"
-          aria-label="Filter routes"
+          placeholder={t('admin.metrics.filterRoutesPlaceholder')}
+          aria-label={t('admin.metrics.filterRoutes')}
           value={routeFilter}
           onChange={(e) => setRouteFilter(e.currentTarget.value)}
           className="field-min-140"
         />
         <Switch
           size="xs"
-          label="Show zero-value series"
+          label={t('admin.metrics.showZeroValueSeries')}
           checked={showZeros}
           onChange={(e) => setShowZeros(e.currentTarget.checked)}
         />
         <Button size="xs" variant="subtle" onClick={() => setShowRaw((r) => !r)}>
-          {showRaw ? 'Hide raw exposition' : 'Show raw exposition'}
+          {showRaw ? t('admin.metrics.hideRawExposition') : t('admin.metrics.showRawExposition')}
         </Button>
         <Text size="xs" c="dimmed">
-          Prometheus scrape of this process (all tenants); counters are cumulative.
+          {t('admin.metrics.scrapeHint')}
         </Text>
       </Group>
-      {showRaw && <pre className="metrics">{text ?? 'Loading…'}</pre>}
+      {showRaw && <pre className="metrics">{text ?? t('common.loading')}</pre>}
       {text === null ? (
         <Text size="sm" c="dimmed">
-          Loading…
+          {t('common.loading')}
         </Text>
       ) : families.length === 0 && basis === 'boot' ? (
         <Text size="sm" c="dimmed">
-          No metrics recorded yet — nothing has been served since boot.
+          {t('admin.metrics.noMetricsRecorded')}
         </Text>
       ) : (
         <>
@@ -680,14 +703,14 @@ function MetricsTab() {
           <Accordion variant="contained" chevronPosition="left">
             <Accordion.Item value="all">
               <Accordion.Control>
-                <Text fw={600}>All metric families</Text>
+                <Text fw={600}>{t('admin.metrics.allMetricFamilies')}</Text>
               </Accordion.Control>
               <Accordion.Panel>
                 <Stack gap="sm">
                   {GROUPS.map((g) =>
-                    renderGroup(g.title, families.filter((f) => g.match(f.name))),
+                    renderGroup(g.titleKey, families.filter((f) => g.match(f.name))),
                   )}
-                  {renderGroup('Other', others)}
+                  {renderGroup('admin.metrics.group.other', others)}
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

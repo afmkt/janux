@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
   Alert,
   Badge,
@@ -87,6 +88,7 @@ interface CredentialsSectionProps {
  * `/api/v1/admin`.
  */
 export function CredentialsSection({ target, canManage }: CredentialsSectionProps) {
+  const { t } = useTranslation()
   const { me, refresh } = useWhoami()
   const { busy, error, run, setError } = useApi()
   const [notice, setNotice] = useState<string | null>(null)
@@ -139,8 +141,8 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     )
     if (m.ok) setMobiles(pageItems<{ mobile: string }>(m.data).map((r) => r.mobile))
     // TOTP records: self lists its own, an admin the target's.
-    const t = await run(() => openapiTotpListTotp({ body: { identifier } }))
-    if (t.ok) setTotps(pageItems<TotpRecord>(t.data))
+    const totpRes = await run(() => openapiTotpListTotp({ body: { identifier } }))
+    if (totpRes.ok) setTotps(pageItems<TotpRecord>(totpRes.data))
     if (isSelf) {
       // Social: configured providers (discovery) + the account's own bindings.
       try {
@@ -167,8 +169,8 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     setEmail('')
     setNotice(
       isSelf
-        ? 'Confirmation link sent — open it in this browser while signed in to finish adding the address.'
-        : `Vouched ${sent} for ${target} — the address is verified and can sign in immediately.`,
+        ? t('admin.credentials.emailSentSelf')
+        : t('admin.credentials.vouchedNotice', { address: sent, target }),
     )
     void load()
   }
@@ -182,7 +184,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
       : await run(() => openapiOtpAttach({ body: { mobile: mobile.trim(), identifier: target } }))
     if (!res.ok) return
     const token = (res.data as { jwt?: string } | null)?.jwt
-    if (!token) return setError('No ceremony token in the response')
+    if (!token) return setError(t('admin.credentials.noCeremonyToken'))
     setOtpToken(token)
   }
 
@@ -200,7 +202,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     setOtpToken(null)
     setOtpCode('')
     setMobile('')
-    setNotice(isSelf ? 'Mobile number added — SMS sign-in is now available.' : `Mobile proven and attached to ${target}.`)
+    setNotice(isSelf ? t('admin.credentials.mobileAdded') : t('admin.credentials.mobileProven', { target }))
     void load()
   }
 
@@ -215,7 +217,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     const opts = challengeOptions(challenge.publicKey)
     const token = challenge.token
     if (!opts || !token) {
-      setError('Unexpected passkey challenge response')
+      setError(t('admin.credentials.badChallenge'))
       return
     }
     // The server sends the WebAuthn JSON wire shape; convert the base64url
@@ -238,7 +240,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         | PublicKeyCredential
         | null
       if (!credential) {
-        setError('Passkey creation was cancelled')
+        setError(t('admin.credentials.passkeyCancelled'))
         return
       }
       const att = credential.response as AuthenticatorAttestationResponse
@@ -261,10 +263,10 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         }),
       )
       if (!verify.ok) return
-      setNotice('Passkey registered — you can now sign in with it.')
+      setNotice(t('admin.credentials.passkeyRegistered'))
       refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Passkey registration failed')
+      setError(e instanceof Error ? e.message : t('admin.credentials.passkeyRegistrationFailed'))
     }
   }
 
@@ -276,7 +278,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     const { ok, data } = await run(() => openapiTotpEnroll({ body: { name: credName.trim() } }))
     if (!ok) return
     const d = envelope<{ token?: string; uri?: string; qr?: string }>(data).data
-    if (!d?.token) return setError('Unexpected enroll response')
+    if (!d?.token) return setError(t('admin.credentials.badEnrollResponse'))
     setPending({ token: d.token, uri: d.uri ?? '', qr: d.qr ?? '' })
   }
 
@@ -297,7 +299,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     if (!ok) return
     setPending(null)
     setCode('')
-    setNotice('TOTP enrolled — your session was re-minted with the second factor.')
+    setNotice(t('admin.credentials.totpEnrolledNotice'))
     refresh()
   }
 
@@ -318,72 +320,69 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   // Self: deactivate every passkey of the account (sudo-gated).
   const removePasskeys = async () => {
     if (
-      !window.confirm(
-        'Deactivate ALL of your passkeys? You will need to re-register one, or sign in with another factor.',
-      )
+      !window.confirm(t('admin.credentials.deactivateAllPasskeysConfirm'))
     )
       return
     setNotice(null)
     const { ok } = await run(() => openapiPasskeyRemove())
     if (!ok) return
-    setNotice('All passkeys deactivated.')
+    setNotice(t('admin.credentials.allPasskeysDeactivated'))
   }
 
   // Self: remove one of the account's own email / mobile credentials. The
   // server refuses a removal that would leave no login factor (the G-101
   // last-factor guard) and the reason surfaces as the error below.
   const removeSelfEmail = async (address: string) => {
-    if (!window.confirm(`Remove ${address} from your account?`)) return
+    if (!window.confirm(t('admin.credentials.removeEmailConfirmSelf', { address }))) return
     setNotice(null)
     const { ok } = await run(() => openapiEmailRemoveSelf({ body: { email: address } }))
     if (!ok) return
-    setNotice(`Removed email ${address}.`)
+    setNotice(t('admin.credentials.removedEmail', { address }))
     void load()
   }
 
   const removeSelfMobile = async (number: string) => {
-    if (!window.confirm(`Remove ${number} from your account?`)) return
+    if (!window.confirm(t('admin.credentials.removeMobileConfirmSelf', { number }))) return
     setNotice(null)
     const { ok } = await run(() => openapiOtpRemoveSelf({ body: { mobile: number } }))
     if (!ok) return
-    setNotice(`Removed mobile ${number}.`)
+    setNotice(t('admin.credentials.removedMobile', { number }))
     void load()
   }
 
   // Admin: the recovery levers, each gated server-side (H3 level gate).
   const deactivatePasskeys = async () => {
-    if (!window.confirm(`Deactivate ALL passkeys of "${target}"? They must re-register afterwards.`))
-      return
+    if (!window.confirm(t('admin.credentials.deactivatePasskeysOfConfirm', { target }))) return
     setNotice(null)
     const { ok } = await run(() => openapiPasskeyDeactivate({ body: { identifier: target } }))
     if (!ok) return
-    setNotice('All passkeys deactivated.')
+    setNotice(t('admin.credentials.allPasskeysDeactivated'))
   }
 
   const removeEmail = async (address: string) => {
-    if (!window.confirm(`Remove ${address} from "${target}"?`)) return
+    if (!window.confirm(t('admin.credentials.removeEmailConfirmAdmin', { address, target }))) return
     setNotice(null)
     const { ok } = await run(() => openapiEmailRemove({ query: { identifier: target, email: address } }))
     if (!ok) return
-    setNotice(`Removed email ${address}.`)
+    setNotice(t('admin.credentials.removedEmail', { address }))
     void load()
   }
 
   const removeMobile = async (number: string) => {
-    if (!window.confirm(`Remove ${number} from "${target}"?`)) return
+    if (!window.confirm(t('admin.credentials.removeMobileConfirmAdmin', { number, target }))) return
     setNotice(null)
     const { ok } = await run(() => openapiOtpRemove({ query: { identifier: target, mobile: number } }))
     if (!ok) return
-    setNotice(`Removed mobile ${number}.`)
+    setNotice(t('admin.credentials.removedMobile', { number }))
     void load()
   }
 
   const removeTotp = async (name: string) => {
-    if (!window.confirm(`Remove TOTP credential "${name}" from "${target}"?`)) return
+    if (!window.confirm(t('admin.credentials.removeTotpConfirmAdmin', { name, target }))) return
     setNotice(null)
     const { ok } = await run(() => openapiTotpRemoveTotp({ body: { identifier: target, totp: name } }))
     if (!ok) return
-    setNotice(`Removed TOTP credential "${name}".`)
+    setNotice(t('admin.credentials.removedTotp', { name }))
     void load()
   }
 
@@ -391,20 +390,20 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
   // provider. The server refuses a removal that would leave no login factor
   // (the G-101 last-factor guard); the reason surfaces as the error below.
   const removeSelfTotp = async (name: string) => {
-    if (!window.confirm(`Remove TOTP credential "${name}" from your account?`)) return
+    if (!window.confirm(t('admin.credentials.removeTotpConfirmSelf', { name }))) return
     setNotice(null)
     const { ok } = await run(() => openapiTotpRemoveSelf({ body: { totp: name } }))
     if (!ok) return
-    setNotice(`Removed TOTP credential "${name}".`)
+    setNotice(t('admin.credentials.removedTotp', { name }))
     void load()
   }
 
   const unlinkSelfSocial = async (provider: string) => {
-    if (!window.confirm(`Unlink ${provider} from your account?`)) return
+    if (!window.confirm(t('admin.credentials.unlinkConfirm', { provider }))) return
     setNotice(null)
     const { ok } = await run(() => openapiSocialUnlinkSelf({ body: { provider } }))
     if (!ok) return
-    setNotice(`Unlinked ${provider}.`)
+    setNotice(t('admin.credentials.unlinked', { provider }))
     void load()
   }
 
@@ -419,10 +418,10 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
     return (
       <Card withBorder>
         <Title order={4} mb="sm">
-          Credentials
+          {t('admin.credentials.title')}
         </Title>
         <Text size="sm" c="dimmed">
-          You cannot view or manage this user&rsquo;s credentials.
+          {t('admin.credentials.restrictedMessage')}
         </Text>
       </Card>
     )
@@ -437,9 +436,15 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         </Alert>
       )}
       {!isSelf && !manageable && (
-        <Alert color="yellow" title="Level gate">
-          You cannot manage <b>{target}</b>&rsquo;s credentials — your role does not outrank
-          theirs, so every action below is disabled.
+        <Alert color="yellow" title={t('admin.credentials.levelGateTitle')}>
+          <Trans
+            i18nKey="admin.credentials.levelGateMessage"
+            values={{ target }}
+            components={{ b: <b /> }}
+          >
+            You cannot manage <b>{target}</b>&rsquo;s credentials — your role does not outrank
+            theirs, so every action below is disabled.
+          </Trans>
         </Alert>
       )}
 
@@ -447,12 +452,12 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         {/* Email */}
         <Card withBorder>
           <Title order={5} mb="xs">
-            Email
+            {t('admin.credentials.email')}
           </Title>
           {emails.length > 0 && (
             <>
               <Text size="xs" c="dimmed" mb="xs">
-                {isSelf ? 'Current addresses' : `Addresses on ${target}`}
+                {isSelf ? t('admin.credentials.currentAddresses') : t('admin.credentials.addressesOn', { target })}
               </Text>
               <Group gap="xs" mb="md" wrap="wrap">
                 {emails.map((e) => (
@@ -468,7 +473,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                           px={4}
                           disabled={busy}
                           onClick={() => (isSelf ? removeSelfEmail(e) : removeEmail(e))}
-                          aria-label={`Remove ${e}`}
+                          aria-label={t('admin.credentials.removeItem', { item: e })}
                         >
                           ×
                         </Button>
@@ -483,7 +488,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
           )}
           <Group align="flex-end">
             <TextInput
-              label="Email"
+              label={t('admin.credentials.email')}
               placeholder="you@example.com"
               value={email}
               onChange={(e) => setEmail(e.currentTarget.value)}
@@ -496,12 +501,12 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
               loading={busy}
               disabled={!email.trim() || (!isSelf && !manageable)}
             >
-              {isSelf ? 'Send confirmation' : 'Vouch email'}
+              {isSelf ? t('admin.credentials.sendConfirmation') : t('admin.credentials.vouchEmail')}
             </Button>
           </Group>
           {!isSelf && (
             <Text size="xs" c="dimmed" mt="xs">
-              Bootstrap/repair: the address is vouched (no ownership ceremony) and lands verified.
+              {t('admin.credentials.emailBootstrapHint')}
             </Text>
           )}
         </Card>
@@ -509,12 +514,12 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         {/* Phone */}
         <Card withBorder>
           <Title order={5} mb="xs">
-            Phone
+            {t('admin.credentials.phone')}
           </Title>
           {mobiles.length > 0 && (
             <>
               <Text size="xs" c="dimmed" mb="xs">
-                {isSelf ? 'Current numbers' : `Numbers on ${target}`}
+                {isSelf ? t('admin.credentials.currentNumbers') : t('admin.credentials.numbersOn', { target })}
               </Text>
               <Group gap="xs" mb="md" wrap="wrap">
                 {mobiles.map((m) => (
@@ -530,7 +535,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                           px={4}
                           disabled={busy}
                           onClick={() => (isSelf ? removeSelfMobile(m) : removeMobile(m))}
-                          aria-label={`Remove ${m}`}
+                          aria-label={t('admin.credentials.removeItem', { item: m })}
                         >
                           ×
                         </Button>
@@ -546,7 +551,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
           {!otpToken ? (
             <Group align="flex-end">
               <TextInput
-                label="Mobile"
+                label={t('admin.credentials.mobileLabel')}
                 placeholder="13800000000"
                 value={mobile}
                 onChange={(e) => setMobile(e.currentTarget.value)}
@@ -559,13 +564,13 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                 loading={busy}
                 disabled={!mobile.trim() || (!isSelf && !manageable)}
               >
-                {isSelf ? 'Send SMS code' : 'Attach mobile'}
+                {isSelf ? t('admin.credentials.sendSmsCode') : t('admin.credentials.attachMobile')}
               </Button>
             </Group>
           ) : (
             <Group align="flex-end">
               <TextInput
-                label="SMS code"
+                label={t('admin.credentials.smsCodeLabel')}
                 placeholder="123456"
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.currentTarget.value)}
@@ -574,17 +579,16 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                 autoComplete="one-time-code"
               />
               <Button onClick={confirmMobile} loading={busy} disabled={!otpCode.trim()}>
-                Confirm
+                {t('admin.credentials.confirm')}
               </Button>
               <Button variant="subtle" color="gray" onClick={() => setOtpToken(null)} disabled={busy}>
-                Cancel
+                {t('admin.common.cancel')}
               </Button>
             </Group>
           )}
           {!isSelf && (
             <Text size="xs" c="dimmed" mt="xs">
-              Bootstrap/repair: a code is texted to the number and attached only once possession
-              is proven.
+              {t('admin.credentials.phoneBootstrapHint')}
             </Text>
           )}
         </Card>
@@ -594,17 +598,15 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         {/* Passkey */}
         <Card withBorder>
           <Title order={5} mb="xs">
-            Passkeys
+            {t('admin.credentials.passkeys')}
           </Title>
           <Text size="xs" c="dimmed" mb="md">
-            {isSelf
-              ? 'Adding and removing credentials requires a recently authenticated session (sudo mode) — if you get a 403, sign in again first.'
-              : 'Recovery lever for a locked-out or compromised account. Gated server-side.'}
+            {isSelf ? t('admin.credentials.passkeySelfHint') : t('admin.credentials.passkeyAdminHint')}
           </Text>
           <Group align="flex-end">
             {isSelf && (
               <Button onClick={addPasskey} loading={busy} disabled={!me}>
-                Register a passkey
+                {t('admin.credentials.registerPasskey')}
               </Button>
             )}
             <Button
@@ -614,7 +616,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
               loading={busy}
               disabled={(!isSelf && !manageable) || !me}
             >
-              {isSelf ? 'Drop all passkeys' : `Drop all passkeys of ${target}`}
+              {isSelf ? t('admin.credentials.dropAllPasskeys') : t('admin.credentials.dropAllPasskeysOf', { target })}
             </Button>
           </Group>
         </Card>
@@ -622,18 +624,17 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
         {/* 2FA / TOTP */}
         <Card withBorder>
           <Title order={5} mb="xs">
-            {isSelf ? 'Authenticator apps (2FA)' : 'TOTP credentials'}
+            {isSelf ? t('admin.credentials.totpSelf') : t('admin.credentials.totpAdmin')}
           </Title>
           {isSelf ? (
             <>
               <Text size="xs" c="dimmed">
-                A time-based one-time code (Google Authenticator, 1Password, …) as a step-up second
-                factor.
+                {t('admin.credentials.totpSelfHint')}
               </Text>
               {totps.length > 0 && (
                 <>
                   <Text size="xs" c="dimmed" mb="xs">
-                    Enrolled
+                    {t('admin.credentials.enrolled')}
                   </Text>
                   <Group gap="xs" mb="md" wrap="wrap">
                     {totps.map((rec) => (
@@ -648,14 +649,14 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                             px={4}
                             disabled={busy}
                             onClick={() => removeSelfTotp(rec.name)}
-                            aria-label={`Remove TOTP ${rec.name}`}
+                            aria-label={t('admin.credentials.removeTotpAria', { name: rec.name })}
                           >
                             ×
                           </Button>
                         }
                       >
                         {rec.name}
-                        {rec.active ? '' : ' · inactive'}
+                        {rec.active ? '' : ` · ${t('admin.credentials.inactive')}`}
                       </Badge>
                     ))}
                   </Group>
@@ -664,41 +665,38 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
               {!pending ? (
                 <Group align="flex-end">
                   <TextInput
-                    label="Credential name"
+                    label={t('admin.credentials.credentialName')}
                     placeholder="default"
                     value={credName}
                     onChange={(e) => setCredName(e.currentTarget.value)}
                     disabled={busy}
                   />
                   <Button onClick={startEnroll} loading={busy}>
-                    Enroll TOTP
+                    {t('admin.credentials.enrollTotp')}
                   </Button>
                 </Group>
               ) : (
                 <Stack gap="sm">
-                  <Text size="sm">
-                    Scan the QR code (or enter the URI manually) in your authenticator app, then
-                    confirm with a code:
-                  </Text>
+                  <Text size="sm">{t('admin.credentials.scanQr')}</Text>
                   {qrSrc && (
-                    <img src={qrSrc} alt="TOTP enrollment QR code" width={180} height={180} />
+                    <img src={qrSrc} alt={t('admin.credentials.qrAlt')} width={180} height={180} />
                   )}
                   <Text size="xs" c="dimmed" className="text-break">
                     {pending.uri}
                   </Text>
                   <Group align="flex-end">
                     <TotpInput
-                      label="Code"
+                      label={t('admin.credentials.codeLabel')}
                       value={code}
                       onChange={setCode}
                       onComplete={(v) => void confirmEnroll(v)}
                       disabled={busy}
                     />
                     <Button onClick={() => void confirmEnroll()} loading={busy} disabled={!code.trim()}>
-                      Confirm enrollment
+                      {t('admin.credentials.confirmEnrollment')}
                     </Button>
                     <Button variant="subtle" color="gray" onClick={() => setPending(null)} disabled={busy}>
-                      Cancel
+                      {t('admin.common.cancel')}
                     </Button>
                   </Group>
                 </Stack>
@@ -707,27 +705,26 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
           ) : (
             <>
               <Text size="xs" c="dimmed" mb="md">
-                Authenticator-app second factors enrolled by this user. Listing and removal are
-                admin-gated.
+                {t('admin.credentials.totpAdminHint')}
               </Text>
               {totps.length === 0 ? (
                 <Text size="sm" c="dimmed">
-                  No TOTP credentials.
+                  {t('admin.credentials.noTotpCredentials')}
                 </Text>
               ) : (
                 <Table>
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th>Name</Table.Th>
-                      <Table.Th>Active</Table.Th>
-                      <Table.Th>Actions</Table.Th>
+                      <Table.Th>{t('admin.common.name')}</Table.Th>
+                      <Table.Th>{t('admin.credentials.activeColumn')}</Table.Th>
+                      <Table.Th>{t('admin.common.actions')}</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
                     {totps.map((rec) => (
                       <Table.Tr key={rec.name}>
                         <Table.Td>{rec.name}</Table.Td>
-                        <Table.Td>{rec.active ? 'yes' : 'no'}</Table.Td>
+                        <Table.Td>{rec.active ? t('admin.credentials.yes') : t('admin.credentials.no')}</Table.Td>
                         <Table.Td>
                           <Button
                             size="xs"
@@ -736,7 +733,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                             disabled={busy || !manageable}
                             onClick={() => removeTotp(rec.name)}
                           >
-                            Remove
+                            {t('admin.common.remove')}
                           </Button>
                         </Table.Td>
                       </Table.Tr>
@@ -755,16 +752,15 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
       {isSelf && (socialProviders.length > 0 || socialBindings.length > 0) && (
         <Card withBorder>
           <Title order={5} mb="xs">
-            Social accounts
+            {t('admin.credentials.social')}
           </Title>
           <Text size="xs" c="dimmed" mb="md">
-            Connect a configured provider to sign in with it. A provider links to one account; the
-            first link wins, so unlink it before linking elsewhere.
+            {t('admin.credentials.socialHint')}
           </Text>
           {socialBindings.length > 0 && (
             <>
               <Text size="xs" c="dimmed" mb="xs">
-                Connected
+                {t('admin.credentials.connected')}
               </Text>
               <Group gap="xs" mb="md" wrap="wrap">
                 {socialBindings.map((b) => (
@@ -780,7 +776,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                         px={4}
                         disabled={busy}
                         onClick={() => unlinkSelfSocial(b.provider)}
-                        aria-label={`Unlink ${providerLabel(b.provider)}`}
+                        aria-label={t('admin.credentials.unlinkAria', { provider: providerLabel(b.provider) })}
                       >
                         ×
                       </Button>
@@ -801,7 +797,7 @@ export function CredentialsSection({ target, canManage }: CredentialsSectionProp
                   onClick={() => connectSocial(p.id)}
                   disabled={busy}
                 >
-                  Connect {p.name || p.id}
+                  {t('admin.credentials.connectProvider', { name: p.name || p.id })}
                 </Button>
               ))}
             </Group>

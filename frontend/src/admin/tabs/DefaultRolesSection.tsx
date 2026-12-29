@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import { Alert, Button, Group, Loader, MultiSelect, Stack, Text, Title } from '@mantine/core'
 import {
   openapiRoleAllRoles,
@@ -17,6 +18,7 @@ import { useApi, useCrud, useMount, type RoleRow } from '../common'
 // level gate: only roles strictly below the caller's own level can be
 // preset, so an admin cannot preset a role they could not grant by hand.
 function DefaultRolesSection() {
+  const { t } = useTranslation()
   const { items: roles, error: rolesError } = useCrud<RoleRow>((query) =>
     openapiRoleAllRoles({ query }),
   )
@@ -40,17 +42,19 @@ function DefaultRolesSection() {
       openapiUserSetDefaultRoles({ body: { default_roles: defaults } }),
     )
     if (!ok) return
-    setNotice('Default roles for new users updated.')
+    setNotice(t('admin.defaultRoles.updated'))
   }
 
   return (
     <Stack gap="md">
-      <Title order={4}>Default roles for new users</Title>
+      <Title order={4}>{t('admin.defaultRoles.title')}</Title>
       <Text size="xs" c="dimmed">
-        Roles granted to every newly provisioned account — self-signup through
-        any factor, and SCIM user provisioning. Defaults to the builtin{' '}
-        <code>guest</code> floor; select none to provision role-less accounts.
-        Only roles strictly below your own level can be preset (level gate).
+        <Trans i18nKey="admin.defaultRoles.description" components={{ code: <code /> }}>
+          Roles granted to every newly provisioned account — self-signup through
+          any factor, and SCIM user provisioning. Defaults to the builtin{' '}
+          <code>guest</code> floor; select none to provision role-less accounts.
+          Only roles strictly below your own level can be preset (level gate).
+        </Trans>
       </Text>
       {(error ?? rolesError) && <Alert color="red">{error ?? rolesError}</Alert>}
       {notice && (
@@ -62,14 +66,14 @@ function DefaultRolesSection() {
         <Loader size="sm" type="dots" />
       ) : (
         <MultiSelect
-          label="Default roles"
-          placeholder={roles.length ? 'Select roles' : 'No roles available'}
+          label={t('admin.defaultRoles.label')}
+          placeholder={roles.length ? t('admin.defaultRoles.selectRolesPlaceholder') : t('admin.defaultRoles.noRolesAvailable')}
           data={roles.map((r) => r.name)}
           value={defaults}
           onChange={(value) => setDefaults(value)}
           disabled={busy}
           searchable
-          nothingFoundMessage="No matching roles"
+          nothingFoundMessage={t('admin.defaultRoles.noMatching')}
         />
       )}
       <Group>
@@ -78,7 +82,7 @@ function DefaultRolesSection() {
           loading={busy}
           disabled={defaults === null}
         >
-          Save
+          {t('admin.common.save')}
         </Button>
       </Group>
     </Stack>

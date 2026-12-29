@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Badge, Button, Group, Stack, Table, Text, TextInput } from '@mantine/core'
 import { openapiUserAddUser, openapiUserAllUsers, openapiUserUserRoles } from '../../api'
 import { envelope } from '../api'
@@ -19,6 +20,7 @@ interface UsersTabProps {
  * (`UserDetailTab`).
  */
 function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
+  const { t } = useTranslation()
   const { items: users, error, busy, run, load } = useCrud<string>((query) =>
     openapiUserAllUsers({ query }),
   )
@@ -66,8 +68,8 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
       <ErrorAlert error={error} />
       <Group>
         <TextInput
-          label="New user"
-          placeholder="username"
+          label={t('admin.users.newUser')}
+          placeholder={t('admin.users.usernamePlaceholder')}
           value={newUser}
           onChange={(e) => setNewUser(e.currentTarget.value)}
           disabled={busy}
@@ -76,14 +78,14 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
           }}
         />
         <Button onClick={create} loading={busy} mt="lg" disabled={!newUser.trim()}>
-          Create
+          {t('admin.common.create')}
         </Button>
       </Group>
       <Table highlightOnHover>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>User</Table.Th>
-            <Table.Th>Roles</Table.Th>
+            <Table.Th>{t('admin.users.userColumn')}</Table.Th>
+            <Table.Th>{t('admin.users.rolesColumn')}</Table.Th>
             <Table.Th className="th-actions" />
           </Table.Tr>
         </Table.Thead>
@@ -92,7 +94,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
             <Table.Tr>
               <Table.Td colSpan={3}>
                 <Text size="sm" c="dimmed">
-                  No users yet.
+                  {t('admin.users.empty')}
                 </Text>
               </Table.Td>
             </Table.Tr>
@@ -115,7 +117,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
                     </Text>
                   ) : cached.length === 0 ? (
                     <Text size="xs" c="dimmed">
-                      (none)
+                      {t('admin.common.none')}
                     </Text>
                   ) : (
                     <Group gap="xs" wrap="wrap">
@@ -136,7 +138,7 @@ function UsersTab({ selectedUser, onSelectUser }: UsersTabProps) {
                       onSelectUser(u)
                     }}
                   >
-                    Open
+                    {t('admin.common.open')}
                   </Button>
                 </Table.Td>
               </Table.Tr>

@@ -1,5 +1,6 @@
 import { Alert, Button, Card, Stack } from '@mantine/core'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useWhoami } from '../common'
 import { ApiKeySection } from './ApiKeySection'
 import { CredentialsSection } from './CredentialsSection'
@@ -18,6 +19,7 @@ const NUDGE_DISMISSED_KEY = 'janux:second-factor-nudge-dismissed'
  * lives on their detail page (`#users/<name>`).
  */
 function AccountTab() {
+  const { t } = useTranslation()
   const { me } = useWhoami()
   const [dismissedFor, setDismissedFor] = useState<string | null>(() =>
     localStorage.getItem(NUDGE_DISMISSED_KEY),
@@ -37,14 +39,13 @@ function AccountTab() {
   return (
     <Stack gap="md">
       {showNudge && (
-        <Alert color="yellow" title="Add a second sign-in method">
+        <Alert color="yellow" title={t('admin.account.addSecondMethod')}>
           {me.factor_count === 0
-            ? 'This account has no sign-in method on file. '
-            : `This account can currently sign in with ${me.factor_count} method${me.factor_count === 1 ? '' : 's'}. `}
-          If you lose it, you are locked out. Add an email, mobile number,
-          passkey, or authenticator app in the credentials section below.
+            ? t('admin.account.noFactor')
+            : t('admin.account.hasFactor', { count: me.factor_count })}
+          {t('admin.account.lockoutWarning')}
           <Button variant="subtle" size="xs" mt="xs" onClick={dismissNudge}>
-            Dismiss
+            {t('admin.account.dismiss')}
           </Button>
         </Alert>
       )}

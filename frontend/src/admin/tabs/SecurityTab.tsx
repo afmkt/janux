@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Alert, Stack, Switch, Text, Title } from '@mantine/core'
 import {
   openapiCaptchaConfig,
@@ -16,6 +17,7 @@ import { useApi, useMount } from '../common'
 // flooding tool. Passkey and social sign-in stay ungated (the authenticator /
 // IdP vouches). The login page learns the state from discovery, not here.
 function SecurityTab() {
+  const { t } = useTranslation()
   const { busy, error, run } = useApi()
   const [captchaEnabled, setCaptchaEnabled] = useState<boolean | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -36,22 +38,17 @@ function SecurityTab() {
     if (!ok) return
     setCaptchaEnabled(captcha_enabled)
     setNotice(
-      `CAPTCHA is now ${captcha_enabled ? 'enabled' : 'disabled'} for sign-in and sign-up.`,
+      captcha_enabled
+        ? t('admin.security.noticeEnabled')
+        : t('admin.security.noticeDisabled'),
     )
   }
 
   return (
     <Stack gap="md">
-      <Title order={4}>Sign-in / sign-up CAPTCHA</Title>
+      <Title order={4}>{t('admin.security.title')}</Title>
       <Text size="xs" c="dimmed">
-        ALTCHA proof-of-work (no cookies, no tracking, no image puzzles). When
-        enabled, the sign-in and sign-up request ceremonies — email magic
-        link, SMS one-time code, and TOTP account onboarding — require a
-        solved CAPTCHA before the server dispatches a message or provisions an
-        account. Sign-up always proves a human; sign-in through the
-        message-dispatching factors is gated so Janux cannot be used as a
-        flooding tool. Passkey and social sign-in are not gated. The login
-        page picks the state up automatically from discovery.
+        {t('admin.security.description')}
       </Text>
       {notice && (
         <Alert color="green" withCloseButton onClose={() => setNotice(null)}>
@@ -60,7 +57,7 @@ function SecurityTab() {
       )}
       {error && <Alert color="red">{error}</Alert>}
       <Switch
-        label="Require CAPTCHA for sign-in / sign-up requests"
+        label={t('admin.security.requireCaptcha')}
         labelPosition="left"
         checked={captchaEnabled ?? false}
         onChange={(e) => void save(e.currentTarget.checked)}
@@ -68,8 +65,8 @@ function SecurityTab() {
       />
       <Text size="xs" c="dimmed">
         {captchaEnabled
-          ? 'Enabled — the login page shows the captcha widget and the request endpoints refuse submissions without a solved challenge.'
-          : 'Disabled — the login page shows no widget and the request endpoints accept submissions without a captcha.'}
+          ? t('admin.security.enabledHint')
+          : t('admin.security.disabledHint')}
       </Text>
     </Stack>
   )

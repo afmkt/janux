@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Badge, Button, Group, Paper, Stack, Table, Text, TextInput } from '@mantine/core'
 import {
   openapiAdminAddDomain,
@@ -31,6 +32,7 @@ interface AddDomainResponse {
 }
 
 function DomainsTab() {
+  const { t } = useTranslation()
   const { items: domains, error, busy, run, load, setError } = useCrud<DomainRow>((query) =>
     openapiAdminAllDomains({ query }),
   )
@@ -86,9 +88,9 @@ function DomainsTab() {
   }
 
   const remove = async (d: string) => {
-    if (!window.confirm(`Remove domain "${d}" from this tenant?`)) return
+    if (!window.confirm(t('admin.domains.removeConfirm', { domain: d }))) return
     if (!tenant.trim()) {
-      setError('Enter the tenant name to delete a domain')
+      setError(t('admin.domains.enterTenantError'))
       return
     }
     const { ok } = await run(() =>
@@ -107,48 +109,45 @@ function DomainsTab() {
       <ErrorAlert error={error} />
       <Group>
         <TextInput
-          label="Tenant"
-          placeholder="tenant name"
+          label={t('admin.domains.tenant')}
+          placeholder={t('admin.domains.tenantPlaceholder')}
           value={tenant}
           onChange={(e) => setTenant(e.currentTarget.value)}
           disabled={busy}
         />
         <TextInput
-          label="New domain"
-          placeholder="example.com"
+          label={t('admin.domains.newDomain')}
+          placeholder={t('admin.domains.domainPlaceholder')}
           value={domain}
           onChange={(e) => setDomain(e.currentTarget.value)}
           disabled={busy}
         />
         <Button onClick={create} loading={busy} mt="lg">
-          Create
+          {t('admin.common.create')}
         </Button>
       </Group>
       <Text size="sm" c="dim">
-        Subdomains of a verified domain join instantly. A new domain is created PENDING: publish
-        the TXT record it hands you, then verify — pending domains are not routed and serve
-        nothing.
+        {t('admin.domains.subtitle')}
       </Text>
       {challenge && challengeFor && (
         <Paper withBorder p="md">
           <Stack gap="xs">
             <Text fw={600}>
-              Domain ownership challenge for {challengeFor}
+              {t('admin.domains.challengeTitle', { domain: challengeFor })}
             </Text>
             <Text size="sm" c="dim">
-              Add this {challenge.kind} record at your DNS provider, then press Verify. DNS
-              propagation can take a moment — retry if the record is not found yet.
+              {t('admin.domains.challengeHelp', { kind: challenge.kind })}
             </Text>
             <Group grow>
-              <TextInput label={`${challenge.kind} name`} value={challenge.name} readOnly />
-              <TextInput label={`${challenge.kind} value`} value={challenge.value} readOnly />
+              <TextInput label={t('admin.domains.kindName', { kind: challenge.kind })} value={challenge.name} readOnly />
+              <TextInput label={t('admin.domains.kindValue', { kind: challenge.kind })} value={challenge.value} readOnly />
             </Group>
             <Group>
               <Button size="xs" variant="default" onClick={copyValue}>
-                {copied ? 'Copied' : 'Copy value'}
+                {copied ? t('admin.domains.copied') : t('admin.domains.copyValue')}
               </Button>
               <Button size="xs" onClick={() => verify(challengeFor)} loading={busy}>
-                Verify now
+                {t('admin.domains.verifyNow')}
               </Button>
               <Button
                 size="xs"
@@ -158,7 +157,7 @@ function DomainsTab() {
                   setChallenge(null)
                 }}
               >
-                Close
+                {t('admin.common.close')}
               </Button>
             </Group>
           </Stack>
@@ -167,9 +166,9 @@ function DomainsTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Domain</Table.Th>
-            <Table.Th>State</Table.Th>
-            <Table.Th>Actions</Table.Th>
+            <Table.Th>{t('admin.domains.domain')}</Table.Th>
+            <Table.Th>{t('admin.domains.state')}</Table.Th>
+            <Table.Th>{t('admin.common.actions')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -178,9 +177,9 @@ function DomainsTab() {
               <Table.Td>{d.id}</Table.Td>
               <Table.Td>
                 {d.verified ? (
-                  <Badge color="green">Verified</Badge>
+                  <Badge color="green">{t('admin.domains.verified')}</Badge>
                 ) : (
-                  <Badge color="yellow">Pending</Badge>
+                  <Badge color="yellow">{t('admin.domains.pending')}</Badge>
                 )}
               </Table.Td>
               <Table.Td>
@@ -188,15 +187,15 @@ function DomainsTab() {
                   {!d.verified && (
                     <>
                       <Button size="xs" variant="default" disabled={busy} onClick={() => showRecord(d.id)}>
-                        Record
+                        {t('admin.domains.record')}
                       </Button>
                       <Button size="xs" disabled={busy} onClick={() => verify(d.id)}>
-                        Verify
+                        {t('admin.domains.verify')}
                       </Button>
                     </>
                   )}
                   <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(d.id)}>
-                    Delete
+                    {t('admin.common.delete')}
                   </Button>
                 </Group>
               </Table.Td>

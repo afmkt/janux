@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Badge,
   Button,
@@ -31,6 +32,7 @@ import { useApi, useMount } from '../common'
 // → Enable (which backfills every user). The secret is write-only — the
 // server never returns it, so the form clears on success.
 function ProvisioningTab() {
+  const { t } = useTranslation()
   const { busy, error, run } = useApi()
   const [statuses, setStatuses] = useState<OpenapiProvisionScimTargetStatus[]>([])
   const [notice, setNotice] = useState<string | null>(null)
@@ -67,7 +69,7 @@ function ProvisioningTab() {
     setName('')
     setBaseUrl('')
     setSecret('')
-    flash('Target created — test it, then enable to start syncing')
+    flash(t('admin.provisioning.createdFlash'))
     void load()
   }
 
@@ -76,13 +78,13 @@ function ProvisioningTab() {
       openapiProvisionSetTargetEnabled({ body: { id, enabled } }),
     )
     if (!ok) return
-    if (enabled) flash('Enabled — backfill queued')
+    if (enabled) flash(t('admin.provisioning.enabledFlash'))
     void load()
   }
 
   const test = async (id: string) => {
     const { ok } = await run(() => openapiProvisionTestTarget({ body: { id } }))
-    if (ok) flash('Target reachable (ServiceProviderConfig OK)')
+    if (ok) flash(t('admin.provisioning.testOkFlash'))
     void load()
   }
 
@@ -90,7 +92,7 @@ function ProvisioningTab() {
     const { ok } = await run(() =>
       openapiProvisionSyncProvisioning({ body: { id } }),
     )
-    if (ok) flash('Worker woken — retries are due now')
+    if (ok) flash(t('admin.provisioning.syncFlash'))
     void load()
   }
 
@@ -119,14 +121,14 @@ function ProvisioningTab() {
     )
     if (!ok) return
     cancelRotate()
-    flash('Token rotated — circuit breaker cleared')
+    flash(t('admin.provisioning.rotatedFlash'))
     void load()
   }
 
   const remove = async (id: string, name: string) => {
     if (
       !window.confirm(
-        `Delete SCIM target "${name}"? Users already provisioned there are NOT deleted on the target side — removal stops future sync.`,
+        t('admin.provisioning.deleteConfirm', { name }),
       )
     )
       return
@@ -138,9 +140,7 @@ function ProvisioningTab() {
   return (
     <Stack gap="md">
       <Text size="sm" c="dimmed">
-        Outbound SCIM provisioning — janux pushes user lifecycle changes to
-        these targets through a transactional outbox. Per target: create
-        (disabled) → Test → Enable; enabling backfills every user.
+        {t('admin.provisioning.introDescription')}
       </Text>
       <ErrorAlert error={error} />
       {notice ? (
@@ -151,36 +151,36 @@ function ProvisioningTab() {
       <Paper withBorder radius="sm" p="md">
         <Stack gap="sm">
           <Text size="sm" fw={600}>
-            Add a provisioning target
+            {t('admin.provisioning.addTitle')}
           </Text>
           <Group align="flex-end">
             <TextInput
-              label="Name"
-              placeholder="Target label"
+              label={t('admin.common.name')}
+              placeholder={t('admin.provisioning.targetLabelPlaceholder')}
               value={name}
               onChange={(e) => setName(e.currentTarget.value)}
               className="field-grow-180"
               disabled={busy}
             />
             <TextInput
-              label="Base URL"
+              label={t('admin.provisioning.baseUrlLabel')}
               placeholder="https://api.example.com/scim/v2"
-              description="janux appends /Users — a path is fine"
+              description={t('admin.provisioning.baseUrlDescription')}
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.currentTarget.value)}
               className="field-grow-180"
               disabled={busy}
             />
             <PasswordInput
-              label="Bearer token"
-              description="stored encrypted, never returned"
+              label={t('admin.provisioning.bearerTokenLabel')}
+              description={t('admin.provisioning.bearerTokenDescription')}
               value={secret}
               onChange={(e) => setSecret(e.currentTarget.value)}
               className="field-grow-180"
               disabled={busy}
             />
             <Button onClick={create} loading={busy} disabled={busy || name.trim() === '' || baseUrl.trim() === '' || secret.trim() === ''}>
-              Create
+              {t('admin.common.create')}
             </Button>
           </Group>
         </Stack>
@@ -188,68 +188,68 @@ function ProvisioningTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Target</Table.Th>
-            <Table.Th>State</Table.Th>
-            <Table.Th>Queue</Table.Th>
-            <Table.Th>Bindings</Table.Th>
-            <Table.Th>Last sync</Table.Th>
-            <Table.Th>Actions</Table.Th>
+            <Table.Th>{t('admin.provisioning.targetColumn')}</Table.Th>
+            <Table.Th>{t('admin.provisioning.stateColumn')}</Table.Th>
+            <Table.Th>{t('admin.provisioning.queueColumn')}</Table.Th>
+            <Table.Th>{t('admin.provisioning.bindingsColumn')}</Table.Th>
+            <Table.Th>{t('admin.provisioning.lastSyncColumn')}</Table.Th>
+            <Table.Th>{t('admin.common.actions')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {statuses.map((t) => (
-            <Table.Tr key={t.id}>
+          {statuses.map((s) => (
+            <Table.Tr key={s.id}>
               <Table.Td>
-                <Text size="sm">{t.name}</Text>
+                <Text size="sm">{s.name}</Text>
                 <Text size="xs" c="dimmed">
-                  {t.base_url}
+                  {s.base_url}
                 </Text>
               </Table.Td>
               <Table.Td>
                 <Group gap="xs" wrap="wrap">
                   <Switch
                     size="xs"
-                    checked={t.enabled}
+                    checked={s.enabled}
                     disabled={busy}
-                    onChange={(e) => void toggle(t.id, e.currentTarget.checked)}
-                    aria-label={`Enable ${t.name}`}
+                    onChange={(e) => void toggle(s.id, e.currentTarget.checked)}
+                    aria-label={t('admin.provisioning.enableTarget', { name: s.name })}
                   />
-                  {t.paused ? (
+                  {s.paused ? (
                     <Badge size="sm" color="red">
-                      paused
+                      {t('admin.provisioning.paused')}
                     </Badge>
                   ) : null}
-                  {t.last_error ? (
+                  {s.last_error ? (
                     <Text size="xs" c="red" maw={220}>
-                      {t.last_error}
+                      {s.last_error}
                     </Text>
                   ) : null}
                 </Group>
               </Table.Td>
               <Table.Td>
-                <Text size="sm">{t.pending_events} pending</Text>
-                {t.failed_events > 0 ? (
+                <Text size="sm">{t('admin.provisioning.pendingEvents', { n: s.pending_events })}</Text>
+                {s.failed_events > 0 ? (
                   <Badge size="sm" color="orange">
-                    {t.failed_events} failing
+                    {t('admin.provisioning.failingEvents', { n: s.failed_events })}
                   </Badge>
                 ) : null}
               </Table.Td>
               <Table.Td>
-                <Text size="sm">{t.bindings}</Text>
+                <Text size="sm">{s.bindings}</Text>
               </Table.Td>
               <Table.Td>
                 <Text size="xs" c="dimmed">
-                  {t.last_sync_at
-                    ? new Date(t.last_sync_at).toLocaleString()
+                  {s.last_sync_at
+                    ? new Date(s.last_sync_at).toLocaleString()
                     : '—'}
                 </Text>
               </Table.Td>
               <Table.Td>
-                {rotatingId === t.id ? (
+                {rotatingId === s.id ? (
                   <Group gap="xs" wrap="wrap">
                     <PasswordInput
-                      placeholder="New bearer token"
-                      aria-label={`New bearer token for ${t.name}`}
+                      placeholder={t('admin.provisioning.newTokenPlaceholder')}
+                      aria-label={t('admin.provisioning.newTokenFor', { name: s.name })}
                       value={rotatingSecret}
                       onChange={(e) => setRotatingSecret(e.currentTarget.value)}
                       style={{ width: 220 }}
@@ -259,9 +259,9 @@ function ProvisioningTab() {
                       size="xs"
                       loading={busy}
                       disabled={busy || rotatingSecret.trim() === ''}
-                      onClick={() => void rotate(t.id)}
+                      onClick={() => void rotate(s.id)}
                     >
-                      Save
+                      {t('admin.common.save')}
                     </Button>
                     <Button
                       size="xs"
@@ -269,7 +269,7 @@ function ProvisioningTab() {
                       disabled={busy}
                       onClick={cancelRotate}
                     >
-                      Cancel
+                      {t('admin.common.cancel')}
                     </Button>
                   </Group>
                 ) : (
@@ -278,34 +278,34 @@ function ProvisioningTab() {
                       size="xs"
                       variant="default"
                       disabled={busy}
-                      onClick={() => void test(t.id)}
+                      onClick={() => void test(s.id)}
                     >
-                      Test
+                      {t('admin.provisioning.test')}
                     </Button>
                     <Button
                       size="xs"
                       variant="default"
                       disabled={busy}
-                      onClick={() => void sync(t.id)}
+                      onClick={() => void sync(s.id)}
                     >
-                      Sync
+                      {t('admin.provisioning.sync')}
                     </Button>
                     <Button
                       size="xs"
                       variant="default"
                       disabled={busy}
-                      onClick={() => startRotate(t.id)}
+                      onClick={() => startRotate(s.id)}
                     >
-                      Rotate
+                      {t('admin.provisioning.rotate')}
                     </Button>
                     <Button
                       size="xs"
                       color="red"
                       variant="default"
                       disabled={busy}
-                      onClick={() => void remove(t.id, t.name)}
+                      onClick={() => void remove(s.id, s.name)}
                     >
-                      Delete
+                      {t('admin.common.delete')}
                     </Button>
                   </Group>
                 )}

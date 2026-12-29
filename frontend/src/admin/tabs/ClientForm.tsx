@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
   Alert,
   Button,
@@ -43,17 +44,10 @@ const GRANT_TYPE_OPTIONS = [
 ]
 
 // Secret delivery methods — shown only for confidential clients; a public
-// client's auth method is fixed to "none" and needs no secret at all.
-const AUTH_METHOD_OPTIONS = [
-  {
-    value: 'client_secret_post',
-    label: 'client_secret_post — secret in request body',
-  },
-  {
-    value: 'client_secret_basic',
-    label: 'client_secret_basic — secret in Basic header (usual choice)',
-  },
-]
+// client's auth method is fixed to "none" and needs no secret at all. Labels
+// are built in the component so they can be translated; values are protocol
+// identifiers submitted as-is.
+const AUTH_METHOD_VALUES = ['client_secret_post', 'client_secret_basic'] as const
 
 // The two client types, as the operator picks them FIRST: the type decides
 // whether a secret exists and which grants are possible, so the form leads with
@@ -106,6 +100,7 @@ function FieldHelp({ children }: { children: React.ReactNode }) {
  * component only collects values and calls `onSubmit`.
  */
 function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps) {
+  const { t } = useTranslation()
   const [clientType, setClientType] = useState<ClientType>('confidential')
   const [clientId, setClientId] = useState(() => randomHex(16))
   const [secret, setSecret] = useState(() => randomHex(32))
@@ -135,6 +130,14 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
   const grantOptions = publicClient
     ? GRANT_TYPE_OPTIONS.filter((g) => g.value !== 'client_credentials')
     : GRANT_TYPE_OPTIONS
+
+  const authMethodOptions = AUTH_METHOD_VALUES.map((value) => ({
+    value,
+    label:
+      value === 'client_secret_post'
+        ? t('admin.clientForm.authMethodPost')
+        : t('admin.clientForm.authMethodBasic'),
+  }))
 
   // Live janux.toml snippet for the form being typed: rendered server-side
   // from the seeder's own OAuth2ClientSeedDTO, so it can never drift from the
@@ -178,7 +181,7 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
   useEffect(() => {
     if (!canSubmit) return
     const id = ++snippetReq.current
-    const t = window.setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
       const { data, response } = await openapiIdpOauth2ClientSnippet({
         body: {
           client_id: clientId.trim(),
@@ -193,7 +196,7 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
       if (id !== snippetReq.current || !response?.ok) return
       setSnippet(envelope<string>(data).data ?? null)
     }, 300)
-    return () => window.clearTimeout(t)
+    return () => window.clearTimeout(timer)
   }, [canSubmit, clientId, secret, redirectUris, grantTypes, authMethod, scopes, publicClient])
 
   // The snippet is paste-ready janux.toml; clipboard failures (non-secure
@@ -211,11 +214,9 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
 
   return (
     <Stack gap="md">
-      <Title order={4}>Create OAuth2 client</Title>
+      <Title order={4}>{t('admin.clientForm.title')}</Title>
       <Text size="sm" c="dimmed">
-        Start with the client TYPE — it decides whether a secret exists at all and which grants
-        are possible. Every field below follows from that choice, and its help text says what
-        changes.
+        {t('admin.clientForm.intro')}
       </Text>
 
       <SegmentedControl
@@ -223,42 +224,42 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
         onChange={switchType}
         disabled={busy}
         data={[
-          { value: 'public', label: 'Public client (no secret)' },
-          { value: 'confidential', label: 'Confidential client (secret)' },
+          { value: 'public', label: t('admin.clientForm.typePublic') },
+          { value: 'confidential', label: t('admin.clientForm.typeConfidential') },
         ]}
       />
 
       {publicClient ? (
         <Alert color="blue" variant="light">
-          <b>Public client</b> — SPAs, mobile, desktop and CLI apps that cannot keep a secret.
-          No secret exists: /token accepts only the client_id, and PKCE (S256 — the only method
-          Janux advertises) protects the flow instead. Machine grants (client_credentials) are
-          impossible; user-facing flows (authorization_code, refresh_token, device_code) work.
+          <Trans
+            i18nKey="admin.clientForm.publicClientHelp"
+            components={{ b: <b /> }}
+          />
         </Alert>
       ) : (
         <Alert color="grape" variant="light">
-          <b>Confidential client</b> — server-side apps that can keep a secret. The secret
-          authenticates the app at /token (delivery method below); Janux stores only its Argon2id
-          hash, so it can never be shown again. With the scim scope, the client_credentials grant
-          adds machine-to-machine access (SCIM provisioning / automation).
+          <Trans
+            i18nKey="admin.clientForm.confidentialClientHelp"
+            components={{ b: <b /> }}
+          />
         </Alert>
       )}
 
       <div>
         <TextInput
-          label="Client ID"
+          label={t('admin.clientForm.clientIdLabel')}
           value={clientId}
           onChange={(e) => setClientId(e.currentTarget.value)}
           disabled={busy}
         />
         <Group gap="xs" mt={4} wrap="wrap">
           <Button size="xs" variant="default" onClick={regenerate} disabled={busy}>
-            Regenerate ID{publicClient ? '' : ' & secret'}
+            {publicClient
+              ? t('admin.clientForm.regenerateId')
+              : t('admin.clientForm.regenerateIdAndSecret')}
           </Button>
           <FieldHelp>
-            An opaque unique identifier for this client (RFC 6749 §2). The app presents it at
-            /authorize and /token. Pre-filled with a random value — regenerate or replace it;
-            it must be unique across clients.
+            {t('admin.clientForm.clientIdHelp')}
           </FieldHelp>
         </Group>
       </div>
@@ -266,80 +267,70 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
       {publicClient ? null : (
         <div>
           <PasswordInput
-            label="Secret"
+            label={t('admin.clientForm.secretLabel')}
             value={secret}
             onChange={(e) => setSecret(e.currentTarget.value)}
             disabled={busy}
           />
           <FieldHelp>
-            The client&rsquo;s password, sent at /token by confidential clients. Janux stores
-            only an Argon2id hash, so it can never be shown or recovered — copy it from the
-            confirmation.
+            {t('admin.clientForm.secretHelp')}
           </FieldHelp>
         </div>
       )}
 
       <div>
         <TextInput
-          label="Client name (optional)"
+          label={t('admin.clientForm.clientNameLabel')}
           value={clientName}
           onChange={(e) => setClientName(e.currentTarget.value)}
           disabled={busy}
         />
         <FieldHelp>
-          A human-readable label for this client (RFC 7591 client_name), stored with its
-          metadata. Up to 200 characters.
+          {t('admin.clientForm.clientNameHelp')}
         </FieldHelp>
       </div>
 
       <div>
         <TextInput
-          label="Redirect URIs (space-separated)"
+          label={t('admin.clientForm.redirectUrisLabel')}
           value={redirectUris}
           onChange={(e) => setRedirectUris(e.currentTarget.value)}
           disabled={busy}
         />
         <FieldHelp>
-          Where /authorize returns the authorization code after the user approves; the app
-          must redirect to one of these exact URIs. https is required (plain http is allowed
-          only for loopback native apps) and fragments are not permitted.
+          {t('admin.clientForm.redirectUrisHelp')}
         </FieldHelp>
       </div>
 
       <div>
         <MultiSelect
-          label="Grant types"
+          label={t('admin.clientForm.grantTypesLabel')}
           data={grantOptions}
           value={grantTypes}
           onChange={(v) => setGrantTypes(v ?? [])}
           clearable
-          placeholder="Select grant types"
+          placeholder={t('admin.clientForm.grantTypesPlaceholder')}
           disabled={busy}
         />
         <Stack gap={2} mt={4}>
           <Text size="xs" c="dimmed">
-            <b>authorization_code</b> — users sign in through Janux; the app redirects to
-            /authorize and receives a code. The standard web/app login flow.
+            <b>authorization_code</b> {t('admin.clientForm.grantAuthCodeHelp')}
           </Text>
           <Text size="xs" c="dimmed">
-            <b>refresh_token</b> — lets the app obtain a fresh access token when one expires;
-            pair it with authorization_code.
+            <b>refresh_token</b> {t('admin.clientForm.grantRefreshTokenHelp')}
           </Text>
           {publicClient ? null : (
             <Text size="xs" c="dimmed">
-              <b>client_credentials</b> — machine-to-machine access with no user; requires a
-              confidential client and the scim scope (SCIM provisioning / automation).
+              <b>client_credentials</b> {t('admin.clientForm.grantClientCredentialsHelp')}
             </Text>
           )}
           {publicClient ? (
             <Text size="xs" c="dimmed">
-              <b>client_credentials</b> — unavailable for public clients: there is no secret to
-              authenticate a machine flow with, and the token endpoint refuses it.
+              <b>client_credentials</b> {t('admin.clientForm.grantClientCredentialsPublicHelp')}
             </Text>
           ) : null}
           <Text size="xs" c="dimmed">
-            <b>device_code</b> — devices without a good browser (TV, CLI); the user enters a
-            code on the device-login page.
+            <b>device_code</b> {t('admin.clientForm.grantDeviceCodeHelp')}
           </Text>
         </Stack>
       </div>
@@ -347,29 +338,27 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
       {publicClient ? (
         <div>
           <Text size="sm">
-            Token endpoint auth: <b>none</b> (fixed for public clients)
+            {t('admin.clientForm.tokenAuthNoneLabel')} <b>none</b> {t('admin.clientForm.tokenAuthNoneFixed')}
           </Text>
           <FieldHelp>
-            /token takes no secret for public clients — the client_id alone identifies the app,
-            and PKCE (S256) proves the caller is the app that started the flow.
+            {t('admin.clientForm.tokenAuthNoneHelp')}
           </FieldHelp>
         </div>
       ) : (
         <div>
           <Select
-            label="Secret delivery at /token"
-            data={AUTH_METHOD_OPTIONS}
+            label={t('admin.clientForm.secretDeliveryLabel')}
+            data={authMethodOptions}
             value={authMethod}
             onChange={(v) => setAuthMethod(v ?? 'client_secret_basic')}
             disabled={busy}
           />
           <Stack gap={2} mt={4}>
             <Text size="xs" c="dimmed">
-              <b>client_secret_post</b> — the app sends client_id and secret in the request body.
+              <b>client_secret_post</b> {t('admin.clientForm.authMethodPostHelp')}
             </Text>
             <Text size="xs" c="dimmed">
-              <b>client_secret_basic</b> — the app sends them in the Authorization: Basic header
-              (the usual choice for confidential clients).
+              <b>client_secret_basic</b> {t('admin.clientForm.authMethodBasicHelp')}
             </Text>
           </Stack>
         </div>
@@ -377,63 +366,63 @@ function ClientForm({ busy, scopeOptions, onSubmit, onCancel }: ClientFormProps)
 
       <div>
         <TagsInput
-          label="Default scopes"
+          label={t('admin.clientForm.defaultScopesLabel')}
           value={scopes}
           onChange={setScopes}
           data={scopeOptions}
           clearable
-          placeholder="Add a scope"
+          placeholder={t('admin.clientForm.addScopePlaceholder')}
           disabled={busy}
         />
         <FieldHelp>
-          Scopes requested when the app does not specify any. openid, email and profile
-          describe the user&rsquo;s identity; scim is a machine scope used by
-          client_credentials{publicClient ? ' — unavailable for public clients' : ''}.
+          {publicClient
+            ? t('admin.clientForm.scopesHelpPublic')
+            : t('admin.clientForm.scopesHelp')}
         </FieldHelp>
       </div>
 
       <div>
         <TextInput
-          label="Back-channel logout URI (https, optional)"
+          label={t('admin.clientForm.backchannelLogoutLabel')}
           value={backchannelLogoutUri}
           onChange={(e) => setBackchannelLogoutUri(e.currentTarget.value)}
           disabled={busy}
         />
         <FieldHelp>
-          Where Janux posts a signed logout token when the user signs out, so this client can
-          end its own session (Back-Channel Logout). Must be https.
+          {t('admin.clientForm.backchannelLogoutHelp')}
         </FieldHelp>
       </div>
 
       <div>
         <TextInput
-          label="Post-logout redirect URIs (space-separated, optional)"
+          label={t('admin.clientForm.postLogoutLabel')}
           value={postLogoutRedirectUris}
           onChange={(e) => setPostLogoutRedirectUris(e.currentTarget.value)}
           disabled={busy}
         />
         <FieldHelp>
-          Where the user&rsquo;s browser is sent after a logout (RP-Initiated Logout).
+          {t('admin.clientForm.postLogoutHelp')}
         </FieldHelp>
       </div>
 
       <Group>
         <Button onClick={submit} loading={busy} disabled={!canSubmit}>
-          Create {publicClient ? 'public' : 'confidential'} client
+          {publicClient
+            ? t('admin.clientForm.createPublicClient')
+            : t('admin.clientForm.createConfidentialClient')}
         </Button>
         <Button variant="default" onClick={onCancel} disabled={busy}>
-          Cancel
+          {t('admin.common.cancel')}
         </Button>
       </Group>
       {snippet && canSubmit ? (
         <Stack gap="xs">
           <Group justify="space-between">
             <Text size="xs" c="dimmed">
-              janux.toml seed snippet — add it inside the [seed] table of your config to
-              persist this client across restarts
+              {t('admin.clientForm.snippetHelp')}
             </Text>
             <Button size="xs" variant="subtle" onClick={copySnippet}>
-              {snippetCopied ? 'Copied' : 'Copy'}
+              {snippetCopied ? t('admin.clientForm.copied') : t('admin.clientForm.copy')}
             </Button>
           </Group>
           <Code block>{snippet}</Code>

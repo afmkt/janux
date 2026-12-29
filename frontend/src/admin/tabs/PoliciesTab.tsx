@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Badge,
   Button,
@@ -38,6 +39,7 @@ interface PolicyRow {
 }
 
 function PoliciesTab() {
+  const { t } = useTranslation()
   const { busy, error, run, setError } = useApi()
   const [policies, setPolicies] = useState<PolicyRow[]>([])
   const [roleNames, setRoleNames] = useState<string[]>([])
@@ -83,7 +85,7 @@ function PoliciesTab() {
     try {
       parsedTarget = JSON.parse(target) as OpenapiPolicyResolverTargetResolver
     } catch {
-      setError('Target must be valid JSON, e.g. "Nothing"')
+      setError(t('admin.policies.invalidTarget'))
       return
     }
     const { ok } = await run(() =>
@@ -126,7 +128,7 @@ function PoliciesTab() {
       return
     }
     const id = ++snippetReq.current
-    const t = window.setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
       const { data, response } = await openapiPolicySnippet({
         body: {
           resource: resource.trim(),
@@ -142,7 +144,7 @@ function PoliciesTab() {
       if (id !== snippetReq.current || !response?.ok) return
       setSnippet(envelope<string>(data).data ?? null)
     }, 300)
-    return () => window.clearTimeout(t)
+    return () => window.clearTimeout(timer)
   }, [resource, role, action, source, target, mfa, allowed])
 
   // The snippet is paste-ready janux.toml; clipboard failures (non-secure
@@ -160,7 +162,7 @@ function PoliciesTab() {
 
   const remove = async (p: PolicyRow) => {
     // G-156: destructive admin actions confirm first.
-    if (!window.confirm(`Delete policy ${p.resource} → ${p.role}?`)) return
+    if (!window.confirm(t('admin.policies.deleteConfirm', { resource: p.resource, role: p.role }))) return
     const { ok } = await run(() =>
       openapiPolicyDeletePolicy({
         body: { resource: p.resource, action: p.action ?? null, role: p.role },
@@ -175,14 +177,14 @@ function PoliciesTab() {
       <ErrorAlert error={error} />
       <Group align="flex-end">
         <TextInput
-          label="Resource"
+          label={t('admin.policies.resource')}
           placeholder="/api/v1/..."
           value={resource}
           onChange={(e) => setResource(e.currentTarget.value)}
           disabled={busy}
         />
         <Select
-          label="Role"
+          label={t('admin.policies.role')}
           data={roleNames}
           value={role}
           onChange={setRole}
@@ -190,7 +192,7 @@ function PoliciesTab() {
           searchable
         />
         <Select
-          label="Method"
+          label={t('admin.policies.method')}
           data={[
             'GET',
             'HEAD',
@@ -207,17 +209,17 @@ function PoliciesTab() {
           disabled={busy}
           clearable
           searchable
-          placeholder="all"
+          placeholder={t('admin.policies.methodAll')}
         />
         <Select
-          label="Source"
+          label={t('admin.policies.source')}
           data={['Nothing', 'User', 'Domain', 'Role']}
           value={source}
           onChange={(v) => setSource((v ?? 'Nothing') as OpenapiPolicyResolverSourceResolver)}
           disabled={busy}
         />
         <TextInput
-          label="Target (JSON)"
+          label={t('admin.policies.targetJson')}
           placeholder='"Nothing"'
           value={target}
           onChange={(e) => setTarget(e.currentTarget.value)}
@@ -230,10 +232,10 @@ function PoliciesTab() {
           disabled={busy}
         />
         <Select
-          label="Effect"
+          label={t('admin.policies.effect')}
           data={[
-            { value: 'allow', label: 'Allow' },
-            { value: 'deny', label: 'Deny' },
+            { value: 'allow', label: t('admin.policies.allow') },
+            { value: 'deny', label: t('admin.policies.deny') },
           ]}
           value={allowed ? 'allow' : 'deny'}
           onChange={(v) => setAllowed(v !== 'deny')}
@@ -241,18 +243,17 @@ function PoliciesTab() {
           allowDeselect={false}
         />
         <Button onClick={create} loading={busy}>
-          Create
+          {t('admin.common.create')}
         </Button>
       </Group>
       {snippet && role && targetValid ? (
         <Stack gap="xs">
           <Group justify="space-between">
             <Text size="xs" c="dimmed">
-              janux.toml seed snippet — add it to your config to persist this
-              policy across restarts
+              {t('admin.policies.snippetDescription')}
             </Text>
             <Button size="xs" variant="subtle" onClick={copySnippet}>
-              {snippetCopied ? 'Copied' : 'Copy'}
+              {snippetCopied ? t('admin.policies.copied') : t('admin.policies.copy')}
             </Button>
           </Group>
           <Code block>{snippet}</Code>
@@ -261,13 +262,13 @@ function PoliciesTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Resource</Table.Th>
-            <Table.Th>Role</Table.Th>
-            <Table.Th>Method</Table.Th>
-            <Table.Th>Source</Table.Th>
+            <Table.Th>{t('admin.policies.resource')}</Table.Th>
+            <Table.Th>{t('admin.policies.role')}</Table.Th>
+            <Table.Th>{t('admin.policies.method')}</Table.Th>
+            <Table.Th>{t('admin.policies.source')}</Table.Th>
             <Table.Th>MFA</Table.Th>
-            <Table.Th>Effect</Table.Th>
-            <Table.Th>Actions</Table.Th>
+            <Table.Th>{t('admin.policies.effect')}</Table.Th>
+            <Table.Th>{t('admin.common.actions')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -275,17 +276,17 @@ function PoliciesTab() {
             <Table.Tr key={p.id ?? `${p.resource}-${p.role}-${i}`}>
               <Table.Td>{p.resource}</Table.Td>
               <Table.Td>{p.role}</Table.Td>
-              <Table.Td>{p.action ?? 'all'}</Table.Td>
+              <Table.Td>{p.action ?? t('admin.policies.methodAll')}</Table.Td>
               <Table.Td>{p.source}</Table.Td>
-              <Table.Td>{p.mfa ? 'yes' : ''}</Table.Td>
+              <Table.Td>{p.mfa ? t('admin.policies.mfaYes') : ''}</Table.Td>
               <Table.Td>
                 <Badge color={p.allowed ? 'green' : 'red'} variant="light">
-                  {p.allowed ? 'Allow' : 'Deny'}
+                  {p.allowed ? t('admin.policies.allow') : t('admin.policies.deny')}
                 </Badge>
               </Table.Td>
               <Table.Td>
                 <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(p)}>
-                  Delete
+                  {t('admin.common.delete')}
                 </Button>
               </Table.Td>
             </Table.Tr>

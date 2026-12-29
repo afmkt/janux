@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Alert,
   Badge,
@@ -47,6 +48,7 @@ interface UserDetailTabProps {
  * API-key mint). The Users list is only a directory into this page.
  */
 function UserDetailTab({ username, onBack }: UserDetailTabProps) {
+  const { t } = useTranslation()
   const { me } = useWhoami()
   const { busy, error, run } = useApi()
   const [roles, setRoles] = useState<string[]>([])
@@ -95,7 +97,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     setNotice(null)
     const { ok } = await run(() => openapiUserActivateUser({ body: { identifier: username, active } }))
     if (!ok) return
-    setNotice(active ? 'User activated.' : 'User deactivated.')
+    setNotice(active ? t('admin.userDetail.activated') : t('admin.userDetail.deactivated'))
   }
 
   const addRole = async () => {
@@ -110,7 +112,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   }
 
   const removeRole = async (role: string) => {
-    if (!window.confirm(`Revoke role "${role}" from "${username}"?`)) return
+    if (!window.confirm(t('admin.userDetail.removeRoleConfirm', { role, username }))) return
     setNotice(null)
     const { ok } = await run(() => openapiUserRemoveRole({ body: { identifier: username, role } }))
     if (!ok) return
@@ -118,7 +120,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
   }
 
   const removeUser = async () => {
-    if (!window.confirm(`Delete user "${username}"? The account and its role grants are removed.`))
+    if (!window.confirm(t('admin.userDetail.deleteUserConfirm', { username })))
       return
     const { ok } = await run(() => openapiUserDeleteUser({ body: { identifier: username } }))
     if (!ok) return
@@ -131,10 +133,10 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
     <Stack gap="lg">
       <Group gap="sm">
         <Button variant="subtle" color="gray" onClick={onBack} size="compact">
-          ← Users
+          ← {t('admin.userDetail.users')}
         </Button>
         <Text size="sm" c="dimmed">
-          Identity / Users / {username}
+          {t('admin.userDetail.breadcrumb', { username })}
         </Text>
       </Group>
 
@@ -143,16 +145,16 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
           <Title order={3}>{username}</Title>
           {isSelf && (
             <Badge mt="xs" variant="light" color="grape">
-              You
+              {t('admin.userDetail.you')}
             </Badge>
           )}
         </div>
         <Group gap="xs">
           <Button size="sm" variant="default" disabled={busy} onClick={() => activate(true)}>
-            Activate
+            {t('admin.userDetail.activate')}
           </Button>
           <Button size="sm" variant="default" disabled={busy} onClick={() => activate(false)}>
-            Deactivate
+            {t('admin.userDetail.deactivate')}
           </Button>
         </Group>
       </Group>
@@ -167,12 +169,12 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
       {/* ── Roles ───────────────────────────────────────────────────────── */}
       <Card withBorder padding="md" radius="md">
         <Title order={4} mb="sm">
-          Roles
+          {t('admin.userDetail.roles')}
         </Title>
         <Group gap="xs" mb="md" wrap="wrap">
           {roles.length === 0 && (
             <Text size="sm" c="dimmed">
-              (none)
+              {t('admin.common.none')}
             </Text>
           )}
           {roles.map((r) => (
@@ -187,7 +189,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
                   px={4}
                   disabled={busy}
                   onClick={() => removeRole(r)}
-                  aria-label={`Revoke ${r}`}
+                  aria-label={t('admin.userDetail.revokeRole', { role: r })}
                 >
                   ×
                 </Button>
@@ -199,8 +201,8 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
         </Group>
         <Group align="flex-end">
           <Select
-            label="Grant role"
-            placeholder="Pick a role"
+            label={t('admin.userDetail.grantRole')}
+            placeholder={t('admin.userDetail.pickRole')}
             data={roleOptions.filter((o) => !roles.includes(o.value))}
             value={roleToAdd}
             onChange={setRoleToAdd}
@@ -210,7 +212,7 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
             className="field-grow-180"
           />
           <Button onClick={addRole} loading={busy} disabled={!roleToAdd}>
-            Add
+            {t('admin.common.add')}
           </Button>
         </Group>
       </Card>
@@ -230,11 +232,10 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
       ) : (
         <Card withBorder padding="md" radius="md">
           <Title order={4} mb="sm">
-            API keys
+            {t('admin.userDetail.apiKeys')}
           </Title>
           <Text size="sm" c="dimmed">
-            API keys are minted by the account holder. Only an admin can manage another user&rsquo;s
-            keys — sign in as {username} to mint your own.
+            {t('admin.userDetail.apiKeysLocked', { username })}
           </Text>
         </Card>
       )}
@@ -247,13 +248,13 @@ function UserDetailTab({ username, onBack }: UserDetailTabProps) {
         className="danger-card"
       >
         <Title order={4} mb="sm" c="red">
-          Danger zone
+          {t('admin.userDetail.dangerZone')}
         </Title>
         <Text size="sm" c="dimmed" mb="md">
-          Permanently delete the account and its role grants. Credentials are removed with the user.
+          {t('admin.userDetail.dangerDescription')}
         </Text>
         <Button color="red" variant="light" disabled={busy} onClick={removeUser}>
-          Delete user
+          {t('admin.userDetail.deleteUser')}
         </Button>
       </Card>
     </Stack>

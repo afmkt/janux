@@ -69,8 +69,8 @@ interface NavEntry {
 }
 
 // Labels/groups are i18n keys (admin.nav.* / admin.group.*) so the shell
-// chrome follows the LanguageSwitcher; the tab panels themselves are still
-// English-only (phase 1 i18n covered the ceremony pages).
+// chrome follows the LanguageSwitcher; the tab panels are translated too
+// (each panel owns an `admin.<panel>.*` key namespace in the locale files).
 const NAV: NavEntry[] = [
   { section: 'users', labelKey: 'admin.nav.users', groupKey: 'admin.group.identity' },
   { section: 'roles', labelKey: 'admin.nav.roles', groupKey: 'admin.group.identity' },

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Accordion,
   Alert,
@@ -52,6 +53,7 @@ interface CreatedCreds {
 }
 
 function ClientsTab() {
+  const { t } = useTranslation()
   const { items: clients, error, busy, run, load } = useCrud<ClientRow>((query) =>
     openapiIdpListOauth2Clients({ query }),
   )
@@ -103,7 +105,11 @@ function ClientsTab() {
     )
     if (!ok) return
     setDcrEnabled(dcr_enabled)
-    setOidcNotice(`Dynamic client registration is now ${dcr_enabled ? 'enabled' : 'disabled'}.`)
+    setOidcNotice(
+      dcr_enabled
+        ? t('admin.clients.noticeDcrEnabled')
+        : t('admin.clients.noticeDcrDisabled'),
+    )
   }
 
   const saveSelfService = async (self_service_clients_enabled: boolean) => {
@@ -117,7 +123,9 @@ function ClientsTab() {
     if (!ok) return
     setSelfServiceEnabled(self_service_clients_enabled)
     setOidcNotice(
-      `Self-service client registration is now ${self_service_clients_enabled ? 'enabled' : 'disabled'}.`,
+      self_service_clients_enabled
+        ? t('admin.clients.noticeSelfServiceEnabled')
+        : t('admin.clients.noticeSelfServiceDisabled'),
     )
   }
 
@@ -168,8 +176,7 @@ function ClientsTab() {
     if (Object.keys(meta).length > 1) {
       const { ok: metaOk } = await run(() => openapiOidcExtSetClientMeta({ body: meta }))
       if (!metaOk)
-        metaWarning =
-          'The client was created, but its extended metadata was not saved — re-set it from the form below.'
+        metaWarning = t('admin.clients.metaWarning')
     }
     setCreatedCreds({ id, secret: sec, metaWarning })
     setCreateOpen(false)
@@ -177,7 +184,7 @@ function ClientsTab() {
   }
 
   const remove = async (id: string) => {
-    if (!window.confirm(`Delete OAuth2 client "${id}"? Its outstanding machine tokens are revoked.`)) return
+    if (!window.confirm(t('admin.clients.confirmDelete', { id }))) return
     const { ok } = await run(() => openapiIdpDeleteOauth2Client({ body: { client_id: id } }))
     if (!ok) return
     void load()
@@ -240,7 +247,7 @@ function ClientsTab() {
       >
         <Accordion.Item value="create">
           <Accordion.Control>
-            <Text fw={600} c="grape">Create client</Text>
+            <Text fw={600} c="grape">{t('admin.clients.createClient')}</Text>
           </Accordion.Control>
           <Accordion.Panel>
             <ClientForm
@@ -255,14 +262,14 @@ function ClientsTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Name</Table.Th>
-            <Table.Th>Client</Table.Th>
-            <Table.Th>Owner</Table.Th>
-            <Table.Th>Scopes</Table.Th>
-            <Table.Th>Grants</Table.Th>
-            <Table.Th>Auth</Table.Th>
-            <Table.Th>Active</Table.Th>
-            <Table.Th>Actions</Table.Th>
+            <Table.Th>{t('admin.common.name')}</Table.Th>
+            <Table.Th>{t('admin.clients.colClient')}</Table.Th>
+            <Table.Th>{t('admin.clients.colOwner')}</Table.Th>
+            <Table.Th>{t('admin.clients.colScopes')}</Table.Th>
+            <Table.Th>{t('admin.clients.colGrants')}</Table.Th>
+            <Table.Th>{t('admin.clients.colAuth')}</Table.Th>
+            <Table.Th>{t('admin.clients.colActive')}</Table.Th>
+            <Table.Th>{t('admin.common.actions')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -270,8 +277,7 @@ function ClientsTab() {
             <Table.Tr>
               <Table.Td colSpan={8}>
                 <Text c="dimmed" size="sm" ta="center" py="lg">
-                  No registered clients yet &mdash; open the &ldquo;Create client&rdquo;
-                  section above to register one.
+                  {t('admin.clients.emptyState')}
                 </Text>
               </Table.Td>
             </Table.Tr>
@@ -285,7 +291,7 @@ function ClientsTab() {
                   c.owner
                 ) : (
                   <Text c="dimmed" size="xs">
-                    tenant
+                    {t('admin.clients.ownerTenant')}
                   </Text>
                 )}
               </Table.Td>
@@ -293,11 +299,11 @@ function ClientsTab() {
               <Table.Td>{c.grant_types}</Table.Td>
               <Table.Td>{c.token_endpoint_auth_method}</Table.Td>
               <Table.Td>
-                {c.active ? <Badge color="green">active</Badge> : <Badge>inactive</Badge>}
+                {c.active ? <Badge color="green">{t('admin.clients.badgeActive')}</Badge> : <Badge>{t('admin.clients.badgeInactive')}</Badge>}
               </Table.Td>
               <Table.Td>
                 <Button size="xs" color="red" variant="default" disabled={busy} onClick={() => remove(c.id)}>
-                  Delete
+                  {t('admin.common.delete')}
                 </Button>
               </Table.Td>
             </Table.Tr>
@@ -305,15 +311,13 @@ function ClientsTab() {
         </Table.Tbody>
       </Table>
 
-      <Title order={4}>Set extended metadata</Title>
+      <Title order={4}>{t('admin.clients.setMetadataTitle')}</Title>
       <Text size="xs" c="dimmed">
-        Merges the supplied fields onto a client's stored metadata (client name,
-        back-channel logout, post-logout redirects). Empty fields leave the stored
-        value intact.
+        {t('admin.clients.setMetadataHelp')}
       </Text>
       <Group align="flex-end">
         <Select
-          label="Client"
+          label={t('admin.clients.colClient')}
           data={clients.map((c) => c.id)}
           value={metaClientId}
           onChange={(v) => setMetaClientId(v ?? '')}
@@ -323,51 +327,46 @@ function ClientsTab() {
           placeholder="client_id"
         />
         <TextInput
-          label="Client name"
+          label={t('admin.clients.clientName')}
           value={metaClientName}
           onChange={(e) => setMetaClientName(e.currentTarget.value)}
           disabled={busy}
         />
         <TextInput
-          label="Back-channel logout URI (https)"
+          label={t('admin.clients.logoutUri')}
           value={metaLogoutUri}
           onChange={(e) => setMetaLogoutUri(e.currentTarget.value)}
           disabled={busy}
         />
         <TextInput
-          label="Post-logout redirect URIs (space-separated)"
+          label={t('admin.clients.postLogoutUris')}
           value={metaPostLogoutUris}
           onChange={(e) => setMetaPostLogoutUris(e.currentTarget.value)}
           disabled={busy}
         />
         <Button onClick={submitMeta} loading={busy} disabled={!metaClientId.trim()}>
-          Save metadata
+          {t('admin.clients.saveMetadata')}
         </Button>
       </Group>
 
-      <Title order={4}>Client registration</Title>
+      <Title order={4}>{t('admin.clients.registrationTitle')}</Title>
       <Text size="xs" c="dimmed">
-        Two independent surfaces, default closed. DCR (RFC 7591/7592) is the
-        open protocol surface: any caller, no session required. Self-service
-        clients is the Account-page surface: signed-in users registering and
-        managing their OWN public clients.
+        {t('admin.clients.registrationHelp')}
       </Text>
       {oidcNotice && <Alert color="green" withCloseButton onClose={() => setOidcNotice(null)}>{oidcNotice}</Alert>}
       <Stack gap="xs">
         <Switch
-          label="Dynamic Client Registration (RFC 7591)"
+          label={t('admin.clients.dcrLabel')}
           labelPosition="left"
           checked={dcrEnabled ?? false}
           onChange={(e) => void saveDcr(e.currentTarget.checked)}
           disabled={busy || dcrEnabled === null}
         />
         <Text size="xs" c="dimmed">
-          {dcrEnabled
-            ? 'Enabled -- unauthenticated protocol registration is open for this tenant; enable only for trusted networks.'
-            : 'Disabled -- protocol registration is closed.'}
+          {dcrEnabled ? t('admin.clients.dcrOnHelp') : t('admin.clients.dcrOffHelp')}
         </Text>
         <Switch
-          label="Self-service clients (Account page)"
+          label={t('admin.clients.selfServiceLabel')}
           labelPosition="left"
           checked={selfServiceEnabled ?? false}
           onChange={(e) => void saveSelfService(e.currentTarget.checked)}
@@ -375,50 +374,49 @@ function ClientsTab() {
         />
         <Text size="xs" c="dimmed">
           {selfServiceEnabled
-            ? 'Enabled -- signed-in users may register and manage their own public OAuth2 clients (quota-capped per user) from My account.'
-            : 'Disabled -- users cannot register their own clients.'}
+            ? t('admin.clients.selfServiceOnHelp')
+            : t('admin.clients.selfServiceOffHelp')}
         </Text>
       </Stack>
 
       <Modal
         opened={!!createdCreds}
         onClose={closeCreated}
-        title="OAuth2 client created"
+        title={t('admin.clients.createdTitle')}
         size="lg"
       >
         {createdCreds && (
           <Stack gap="md">
             <Alert color="yellow">
-              Copy these now — the secret is stored only as a hash and cannot be
-              shown again. Treat it like a password.
+              {t('admin.clients.createdWarning')}
             </Alert>
             {createdCreds.metaWarning && (
               <Alert color="orange">{createdCreds.metaWarning}</Alert>
             )}
             <div>
               <Text size="xs" fw={500} mb={4}>
-                Client ID
+                {t('admin.clients.clientIdLabel')}
               </Text>
               <Code block className="code-block">
                 {createdCreds.id}
               </Code>
               <Button size="xs" variant="subtle" mt={4} onClick={() => copyCred('id')}>
-                {copied === 'id' ? 'Copied' : 'Copy client ID'}
+                {copied === 'id' ? t('admin.clients.copied') : t('admin.clients.copyClientId')}
               </Button>
             </div>
             <div>
               <Text size="xs" fw={500} mb={4}>
-                Secret
+                {t('admin.clients.secretLabel')}
               </Text>
               <Code block className="code-block">
                 {createdCreds.secret}
               </Code>
               <Button size="xs" variant="subtle" mt={4} onClick={() => copyCred('secret')}>
-                {copied === 'secret' ? 'Copied' : 'Copy secret'}
+                {copied === 'secret' ? t('admin.clients.copied') : t('admin.clients.copySecret')}
               </Button>
             </div>
             <Group>
-              <Button onClick={closeCreated}>Done</Button>
+              <Button onClick={closeCreated}>{t('admin.clients.done')}</Button>
             </Group>
           </Stack>
         )}

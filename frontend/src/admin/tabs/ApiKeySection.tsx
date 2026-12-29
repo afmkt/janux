@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Alert,
   Badge,
@@ -25,11 +26,11 @@ import { apikeySurface, type ApikeyMintRequest } from './apikeyApi'
 
 /** Lifetime presets for API-key mint (seconds). Clamped server-side to [1h, 1y]. */
 const LIFETIME_OPTIONS = [
-  { value: '3600', label: '1 hour' },
-  { value: '86400', label: '1 day' },
-  { value: '604800', label: '7 days' },
-  { value: '2592000', label: '30 days' },
-  { value: '31536000', label: '1 year' },
+  { value: '3600', labelKey: 'admin.apikeys.lifetime1h' },
+  { value: '86400', labelKey: 'admin.apikeys.lifetime1d' },
+  { value: '604800', labelKey: 'admin.apikeys.lifetime7d' },
+  { value: '2592000', labelKey: 'admin.apikeys.lifetime30d' },
+  { value: '31536000', labelKey: 'admin.apikeys.lifetime1y' },
 ]
 
 /** Render an ISO timestamp for a table cell; fall back to the raw string. */
@@ -61,6 +62,7 @@ interface ApiKeySectionProps {
  * the *target* user's roles, so it can act no wider than that user.
  */
 export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
+  const { t } = useTranslation()
   const { me } = useWhoami()
   const { busy, error, run, setError } = useApi()
   const admin = isAdmin(me)
@@ -88,6 +90,10 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
   const isSelfTarget = !admin || target === me?.username
   const roleSource = isSelfTarget ? (me?.roles ?? []) : targetRoles
   const keyRoleOptions = roleSource.map((r) => ({ value: r, label: r }))
+  const lifetimeOptions = LIFETIME_OPTIONS.map((o) => ({
+    value: o.value,
+    label: t(o.labelKey),
+  }))
 
   const load = useCallback(async () => {
     const { ok, data } = await run(() => apikeySurface(admin, target ?? '').list())
@@ -129,7 +135,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
       typ: string
     }>(data).data
     if (!payload?.access_token) {
-      setError('Mint succeeded but no token was returned')
+      setError(t('admin.apikeys.mintNoToken'))
       return
     }
     setMintedToken(payload.access_token)
@@ -142,20 +148,20 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
     if (!mintedToken) return
     try {
       await navigator.clipboard.writeText(mintedToken)
-      setNotice('API key copied to clipboard.')
+      setNotice(t('admin.apikeys.copiedNotice'))
     } catch {
-      setError('Could not copy — select the token and copy manually.')
+      setError(t('admin.apikeys.copyFailed'))
     }
   }
 
   const revokeKey = async (key: OpenapiApikeyApiKeyEntry) => {
     const keyLabel = key.label.trim() || key.id.slice(0, 8)
-    if (!window.confirm(`Revoke API key "${keyLabel}"? It stops working at once and cannot be undone.`))
+    if (!window.confirm(t('admin.apikeys.revokeConfirm', { keyLabel })))
       return
     setNotice(null)
     const { ok } = await run(() => apikeySurface(admin, target ?? '').revoke(key.id))
     if (!ok) return
-    setNotice(`Revoked API key "${keyLabel}".`)
+    setNotice(t('admin.apikeys.revokedNotice', { keyLabel }))
     void load()
   }
 
@@ -168,35 +174,41 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
         </Alert>
       )}
 
-      <Title order={4}>API keys{!isSelfTarget && target ? ` for ${target}` : ''}</Title>
+      <Title order={4}>
+        {!isSelfTarget && target
+          ? t('admin.apikeys.titleFor', { user: target })
+          : t('admin.apikeys.title')}
+      </Title>
       <Text size="sm" c="dimmed">
-        {admin && !isSelfTarget
-          ? 'You are managing this user\u2019s API keys as an admin. '
-          : ''}
-        Mint a long-lived <Code>api_key+jwt</Code> for automation. The token is shown once; store it
-        securely. Keys cannot refresh or mint further keys.
+        {admin && !isSelfTarget ? `${t('admin.apikeys.adminNote')} ` : ''}
+        {t('admin.apikeys.mintIntro')} <Code>api_key+jwt</Code>{' '}
+        {t('admin.apikeys.mintOutro')}
       </Text>
       <Group align="flex-end" wrap="wrap">
         <TextInput
-          label="Label"
+          label={t('admin.apikeys.label')}
           placeholder="ci-bot"
-          description="Required — unique per tenant. Referenced by mail configs via api_key_label."
+          description={t('admin.apikeys.labelDescription')}
           value={label}
           onChange={(e) => setLabel(e.currentTarget.value)}
           disabled={busy}
           className="field-min-140"
         />
         <Select
-          label="Lifetime"
-          data={LIFETIME_OPTIONS}
+          label={t('admin.apikeys.lifetime')}
+          data={lifetimeOptions}
           value={lifetime}
           onChange={setLifetime}
           disabled={busy}
           className="field-min-140"
         />
         <MultiSelect
-          label="Roles (optional subset)"
-          placeholder={isSelfTarget ? 'All session roles' : 'All of the user\u2019s roles'}
+          label={t('admin.apikeys.rolesLabel')}
+          placeholder={
+            isSelfTarget
+              ? t('admin.apikeys.rolesPlaceholderSelf')
+              : t('admin.apikeys.rolesPlaceholderTarget')
+          }
           data={keyRoleOptions}
           value={keyRoles}
           onChange={setKeyRoles}
@@ -209,32 +221,32 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
           loading={busy}
           disabled={!target || !label.trim()}
         >
-          Mint API key
+          {t('admin.apikeys.mint')}
         </Button>
       </Group>
       <Text size="xs" c="dimmed">
         {isSelfTarget
-          ? 'Leaving roles empty copies your full session role set. Requested roles must be a subset — escalation is rejected.'
-          : 'Leaving roles empty copies the target\u2019s full role set. Requested roles must be a subset of the target\u2019s roles — escalation is rejected.'}
+          ? t('admin.apikeys.rolesHintSelf')
+          : t('admin.apikeys.rolesHintTarget')}
       </Text>
 
       <Title order={4} mt="lg">
-        Existing keys
+        {t('admin.apikeys.existingKeys')}
       </Title>
       {keys.length === 0 ? (
         <Text size="sm" c="dimmed">
-          No API keys yet.
+          {t('admin.apikeys.noKeys')}
         </Text>
       ) : (
         <Table>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Label</Table.Th>
-              <Table.Th>Roles</Table.Th>
-              <Table.Th>Created</Table.Th>
-              <Table.Th>Expires</Table.Th>
-              <Table.Th>Status</Table.Th>
-              <Table.Th>Actions</Table.Th>
+              <Table.Th>{t('admin.apikeys.label')}</Table.Th>
+              <Table.Th>{t('admin.apikeys.roles')}</Table.Th>
+              <Table.Th>{t('admin.apikeys.created')}</Table.Th>
+              <Table.Th>{t('admin.apikeys.expires')}</Table.Th>
+              <Table.Th>{t('admin.common.status')}</Table.Th>
+              <Table.Th>{t('admin.common.actions')}</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -245,7 +257,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
                     k.label
                   ) : (
                     <Text c="dimmed" size="xs">
-                      (unnamed)
+                      {t('admin.apikeys.unnamed')}
                     </Text>
                   )}
                 </Table.Td>
@@ -253,7 +265,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
                   <Group gap="xs" wrap="wrap">
                     {k.roles.length === 0 ? (
                       <Text size="xs" c="dimmed">
-                        (full session set)
+                        {t('admin.apikeys.fullSessionSet')}
                       </Text>
                     ) : (
                       k.roles.map((r) => (
@@ -269,11 +281,11 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
                 <Table.Td>
                   {k.revoked ? (
                     <Badge color="red" variant="light">
-                      revoked
+                      {t('admin.apikeys.revoked')}
                     </Badge>
                   ) : (
                     <Badge color="green" variant="light">
-                      active
+                      {t('admin.apikeys.active')}
                     </Badge>
                   )}
                 </Table.Td>
@@ -286,7 +298,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
                       disabled={busy}
                       onClick={() => revokeKey(k)}
                     >
-                      Revoke
+                      {t('admin.apikeys.revoke')}
                     </Button>
                   )}
                 </Table.Td>
@@ -302,23 +314,23 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
           setMintedToken(null)
           setMintedExpires(null)
         }}
-        title="API key minted"
+        title={t('admin.apikeys.mintedTitle')}
         size="lg"
       >
         <Stack gap="md">
           <Alert color="yellow">
-            Copy this token now — it will not be shown again. Treat it like a password.
+            {t('admin.apikeys.copyWarning')}
           </Alert>
           {mintedExpires != null && (
             <Text size="sm" c="dimmed">
-              Effective lifetime: {mintedExpires} seconds
+              {t('admin.apikeys.effectiveLifetime', { seconds: mintedExpires })}
             </Text>
           )}
           <Code block className="code-block">
             {mintedToken}
           </Code>
           <Group>
-            <Button onClick={copyToken}>Copy to clipboard</Button>
+            <Button onClick={copyToken}>{t('admin.apikeys.copyToClipboard')}</Button>
             <Button
               variant="default"
               onClick={() => {
@@ -326,7 +338,7 @@ export function ApiKeySection({ user }: ApiKeySectionProps = {}) {
                 setMintedExpires(null)
               }}
             >
-              Done
+              {t('admin.apikeys.done')}
             </Button>
           </Group>
         </Stack>

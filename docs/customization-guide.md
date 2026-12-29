@@ -34,8 +34,8 @@ root file by name).
 
 **Not in v1:** runtime/admin-API branding (everything is file-based),
 database-backed per-organization themes, CID/base64 logo attachments in email,
-persisted per-user language choice, translated admin console or editor
-(language phase 1 covers the login/consent/device ceremony pages only).
+persisted per-user language choice, translated editor (the login/consent/device
+ceremony pages and the admin console are translated).
 
 ## Mental model
 
@@ -364,8 +364,8 @@ German body; a domain shipping neither gets the English defaults.
 
 ## Languages: i18n
 
-Phase 1 covers the **ceremony pages** (login, consent, device). The admin
-console and editor stay English.
+The **ceremony pages** (login, consent, device) and the **admin console**
+(every tab panel) are translated. The editor stays English.
 
 ### Adding a language = dropping a file
 
