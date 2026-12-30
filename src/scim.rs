@@ -1528,6 +1528,7 @@ mod tests {
     /// and a userName replace is a no-op.
     #[tokio::test]
     async fn scim_user_lifecycle_end_to_end() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = scim_test_env().await;
         let probe = state.clone();
         let service = scim_service(state);

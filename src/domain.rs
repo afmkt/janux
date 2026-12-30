@@ -424,18 +424,26 @@ mod tests {
                 .expect("t2 parent");
         }
 
-        let mut t = storage.tenant_by_id("t1").expect("t1");
-        // True subdomains of the verified parent join for free.
-        assert!(t.may_add_without_challenge("app.example.com").await);
-        assert!(t.may_add_without_challenge("a.b.example.com").await);
-        // Substring / suffix traps (RFC 6265 label-aligned matching).
-        assert!(!t.may_add_without_challenge("notexample.com").await);
-        assert!(!t.may_add_without_challenge("example.com.evil.com").await);
-        assert!(!t.may_add_without_challenge("example.org").await);
-        // Unrelated names need the challenge.
-        assert!(!t.may_add_without_challenge("evil.com").await);
-        // A PENDING parent lends nothing: only proven ownership does.
-        assert!(!t.may_add_without_challenge("sub.pendingroot.com").await);
+        // Guard scoping matters here: `t` and `t2` are DashMap `RefMut`s
+        // (shard WRITE guards), and the tenants hasher is randomly seeded
+        // per process — should "t1" and "t2" land on the SAME shard, holding
+        // `t` across `tenant_by_id("t2")` deadlocks the test forever (it did,
+        // ~1 run in N, until this block was scoped). Drop `t` before taking
+        // any other tenant guard.
+        {
+            let mut t = storage.tenant_by_id("t1").expect("t1");
+            // True subdomains of the verified parent join for free.
+            assert!(t.may_add_without_challenge("app.example.com").await);
+            assert!(t.may_add_without_challenge("a.b.example.com").await);
+            // Substring / suffix traps (RFC 6265 label-aligned matching).
+            assert!(!t.may_add_without_challenge("notexample.com").await);
+            assert!(!t.may_add_without_challenge("example.com.evil.com").await);
+            assert!(!t.may_add_without_challenge("example.org").await);
+            // Unrelated names need the challenge.
+            assert!(!t.may_add_without_challenge("evil.com").await);
+            // A PENDING parent lends nothing: only proven ownership does.
+            assert!(!t.may_add_without_challenge("sub.pendingroot.com").await);
+        }
 
         // Another tenant's verified domain is not THIS tenant's parent
         // (all_domains is tenant-scoped).

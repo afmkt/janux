@@ -1317,6 +1317,20 @@ pub async fn open_toasty_db(
 ) -> toasty::Result<toasty::Db> {
     let mut builder = toasty::Db::builder();
     builder.models(models);
+    // Test-only resilience (parallel suites): deadpool opens pooled
+    // connections lazily on whatever runtime first checks one out — under
+    // parallel tests that can be a per-`#[tokio::test]` runtime which dies
+    // at test end, taking the connection's worker task with it. A later
+    // checkout of that pooled connection then fails with toasty's RecvError
+    // (connection.rs:65) — the process-wide revocation-store pool is the
+    // usual victim, since it grows on demand across every test's runtimes.
+    // Pre-ping evicts a dead connection at checkout and the pool opens a
+    // fresh one on the caller's live runtime, so tests never observe it.
+    // Production keeps the default: one extra round-trip per checkout is a
+    // real cost against remote databases, and a process-lifetime runtime
+    // rarely orphans workers there.
+    #[cfg(all(test, janux_internal_tests))]
+    builder.pool_pre_ping(true);
     let db = match local_file_path(database_url) {
         Some(path) => {
             // Local turso file with MVCC concurrent writes. Retry on
@@ -2376,6 +2390,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_of_live_token_issues_a_new_one() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant
@@ -2392,6 +2407,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rejects_a_revoked_token() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant
@@ -2417,6 +2433,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rotation_revokes_the_presented_token() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let alice = tenant.user("alice").await.expect("alice");
@@ -2453,6 +2470,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rejects_reuse_of_a_rotated_token() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant
@@ -2473,6 +2491,7 @@ mod tests {
     /// family instead of extending the stolen session indefinitely.
     #[tokio::test]
     async fn refresh_reuse_poisons_the_whole_session_chain() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant
@@ -2493,6 +2512,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rotates_an_expired_within_leeway_token() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let key = tenant.current_key(DOMAIN).expect("signing key");
@@ -2538,6 +2558,7 @@ mod tests {
     /// which the token can still rotate.
     #[tokio::test]
     async fn refresh_rejects_reuse_of_an_expired_rotated_token_after_gc() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let key = tenant.current_key(DOMAIN).expect("signing key");
@@ -2896,6 +2917,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_is_symmetric_to_grant() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = role_gate_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let alice = jwt_caller("alice", &["admin"]);
@@ -3544,6 +3566,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rejects_a_deactivated_user() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant
@@ -3573,6 +3596,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_reloads_roles_so_revocation_propagates() {
+        let _gate = crate::test_gate::store().await;
         // G-128: refresh is the only extension point for internal sessions,
         // so it must re-mint roles from the DB — not copy them from the
         // presented token — or a demoted admin keeps rotating a stale role
@@ -3633,6 +3657,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rejects_chain_past_absolute_cap() {
+        let _gate = crate::test_gate::store().await;
         // G-151: rotation preserves the original `auth_time`, so without
         // the absolute cap a session refreshed every 15 minutes would
         // never re-authenticate. Past the cap the chain must die; inside
@@ -3686,6 +3711,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_preserves_client_shortened_lifetime() {
+        let _gate = crate::test_gate::store().await;
         // G-90: a session minted with a client-shortened lifetime keeps
         // it across rotation instead of silently jumping back to the
         // 15-minute default.
@@ -4341,6 +4367,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_rejects_a_deleted_user() {
+        let _gate = crate::test_gate::store().await;
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
         let token = tenant

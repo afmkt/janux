@@ -11,6 +11,15 @@ pub mod tenant;
 #[path = "../db.rs"]
 pub mod db;
 
+// Serialization gates for the src/ tests that mutate process-global state
+// (see the module docs). This bin re-includes the whole tree and
+// `cargo clippy --all-targets` compiles it in test mode with
+// JANUX_INTERNAL_TESTS=1, so the gated src/ test modules (db, otp, …)
+// compile here too and need `crate::test_gate` to resolve.
+#[cfg(all(test, janux_internal_tests))]
+#[path = "../test_gate.rs"]
+mod test_gate;
+
 #[path = "../captcha.rs"]
 pub mod captcha;
 

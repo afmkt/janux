@@ -78,6 +78,13 @@ mod user;
 mod utils;
 #[path = "../src/verify.rs"]
 mod verify;
+// Serialization gates for src/ tests that mutate process-global state (see
+// the module docs). Declared here so the src/ in-module test suites
+// (db, otp, provision, dns, social, scim, oidc_ext) still COMPILE under
+// JANUX_INTERNAL_TESTS=1 (e.g. `cargo clippy --all-targets`).
+#[cfg(all(test, janux_internal_tests))]
+#[path = "../src/test_gate.rs"]
+mod test_gate;
 
 // Integration tests for Janux auth.
 //

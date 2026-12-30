@@ -2431,6 +2431,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_runs_full_lifecycle_create_update_delete() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         let (user_id, target_id) = {
@@ -2491,6 +2492,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_create_conflict_binds_via_filter_lookup() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         let (user_id, target_id) = {
@@ -2524,6 +2526,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_patch_404_repairs_by_rebinding() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         let (user_id, target_id) = {
@@ -2566,6 +2569,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_cancelled_pair_makes_no_http() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         {
@@ -2591,6 +2595,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_coalesces_superseded_updates() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         let user_id = {
@@ -2629,6 +2634,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_backs_off_then_pauses_after_repeated_failures() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(500).await; // every POST fails
         let (storage, _tmp) = provision_env().await;
         let (user_id, target_id) = {
@@ -2665,6 +2671,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_fans_out_one_event_per_enabled_target() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(201).await;
         let (storage, _tmp) = provision_env().await;
         let (user_id, t1, t2, t_off) = {
@@ -2762,6 +2769,7 @@ mod tests {
     /// failure state on success.
     #[tokio::test]
     async fn worker_uses_rotated_secret_and_clears_breaker() {
+        let _gate = crate::test_gate::provision().await;
         let base = spawn_mock_scim(500).await; // every POST fails at first
         let (storage, _tmp) = provision_env().await;
         let (user_id, target_id) = {

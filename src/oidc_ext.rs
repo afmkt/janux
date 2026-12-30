@@ -2973,6 +2973,7 @@ mod tests {
     /// is recorded, superseding every older credential.
     #[tokio::test]
     async fn legacy_client_without_recorded_jti_still_verifies_until_rotation() {
+        let _gate = crate::test_gate::store().await;
         use salvo::test::ResponseExt;
         let (state, _tmp) = http_env().await;
         {

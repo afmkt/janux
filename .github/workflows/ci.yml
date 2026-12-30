@@ -11,15 +11,30 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   NODE_VERSION: "22"
+  # Pinned so the cached cargo-audit binary's key changes exactly when the
+  # tool version changes (see the security-audit job).
+  CARGO_AUDIT_VERSION: "0.23.0"
   # No debug info in CI: full debuginfo for this dependency tree exceeds
   # the ~14GB disk of standard GitHub runners ("No space left on device").
   CARGO_PROFILE_DEV_DEBUG: 0
 
-jobs:
-  # ═══════════════ UNIT TESTS ═══════════════
+# One run per branch/PR: superseded pushes and PR updates cancel their
+# in-progress run instead of burning runner minutes to completion (the
+# newest run tests the newest commit, so the older result is moot).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
-  unit-tests:
-    name: Unit Tests (Rust + Clippy)
+jobs:
+  # ═══════════════ LINT ═══════════════
+  #
+  # CI-speedup: Clippy ran serially inside the unit-tests job (~2 min on the
+  # critical path). It needs no frontend build, no npm, and no test run —
+  # only the empty `frontend/dist` placeholder that rust-embed checks for
+  # EXISTENCE at compile time. Its own job runs fully parallel with tests.
+
+  lint:
+    name: Clippy (lint)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -29,6 +44,37 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies (libsqlite3, openssl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
+
+      # rust-embed checks frontend/dist's EXISTENCE at compile time — even
+      # for `cargo clippy --all-targets` (the openapi bin embeds the assets).
+      # An empty placeholder satisfies the check; Clippy never reads it.
+      - name: Ensure frontend/dist placeholder (rust-embed compile-time check)
+        run: mkdir -p frontend/dist
+
+      # - name: Check formatting
+      #   run: cargo fmt -- --check
+
+      - name: Clippy lint check
+        run: JANUX_INTERNAL_TESTS=1 cargo clippy --all-targets --all-features -- -D warnings
+
+  # ═══════════════ UNIT TESTS ═══════════════
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
@@ -90,22 +136,18 @@ jobs:
         working-directory: frontend
         run: npm run test
 
-      # - name: Check formatting
-      #   run: cargo fmt -- --check
-
-      - name: Clippy lint check
-        run: JANUX_INTERNAL_TESTS=1 cargo clippy --all-targets --all-features -- -D warnings
-
+      # The in-module suite + tests/unit in ONE target: tests/unit_tests.rs
+      # re-includes every src/ module via #[path], so `--test unit_tests`
+      # covers the whole suite — the old `--bin janux` target re-ran ~609 of
+      # the same tests a second time (tenancy_isolation is now included in
+      # the harness too). Parallel: the ~60 tests mutating process-global
+      # state hold per-family gates (src/test_gate.rs); the rest run
+      # concurrent. The explicit flag overrides the RUST_TEST_THREADS=1
+      # safety default in .cargo/config.toml (kept serial for the
+      # integration/e2e targets below — their fixed base port races).
       - name:
-          Run unit tests (single-threaded)
-          # The in-module suite is largely parallel-safe, but two subsystems are process-global
-          # by design and make full parallel test execution flaky: the in-memory
-          # rate-limit / verify-gate / client-map caches (no TTL; shared by tests that
-          # collide on a key) and the single shared revocation store (one shared
-          # database, write contention under concurrency). Isolating them needs
-          # per-process cache/DB injection (a larger DI effort), deferred at G-127.
-          # Until then, run single-threaded like the integration and e2e jobs.
-        run: JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests --no-fail-fast -- --test-threads=1
+          Run unit tests
+        run: JANUX_INTERNAL_TESTS=1 cargo test --test unit_tests --no-fail-fast -- --test-threads=4
       # Build the single janux debug binary + embedded frontend that every
       # downstream job (integration/e2e/ui/compliance) reuses as the
       # `janux-build` artifact. Deps are rust-cache'd, so this is a quick
@@ -343,8 +385,20 @@ jobs:
       # fixed or explicitly ignored in audit.toml with a justification.
       # cachetaurus/cargo-audit is gone; install + run the tool directly
       # from crates.io so the check doesn't depend on a third-party action.
+      # CI-speedup: rustsec publishes no pre-built binaries, so `cargo
+      # install` compiles from source every run (~2-3 min). Cache the
+      # compiled tool keyed on the pinned version — official actions/cache,
+      # no third-party action; first run pays the compile, the rest restore.
+      - name: Cache cargo-audit binary
+        uses: actions/cache@v4
+        id: audit-cache
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}
+
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version ${{ env.CARGO_AUDIT_VERSION }}
 
       - name: cargo-audit
         run: cargo audit

@@ -45,6 +45,11 @@ mod verify;
 #[cfg(all(test, janux_internal_tests))]
 mod tenancy_isolation;
 
+// Serialization gates for tests that mutate process-global state (see the
+// module docs); same test-only gating as tenancy_isolation above.
+#[cfg(all(test, janux_internal_tests))]
+mod test_gate;
+
 use crate::server::JanuxConfig;
 use crate::server::ServerState;
 use clap::Parser;

@@ -70,6 +70,14 @@ mod server;
 mod social;
 #[path = "../src/tenant.rs"]
 mod tenant;
+// Same gating as main.rs: test-only regression suite, compiled into the
+// in-module suite when JANUX_INTERNAL_TESTS=1 is set.
+#[cfg(all(test, janux_internal_tests))]
+#[path = "../src/tenancy_isolation.rs"]
+mod tenancy_isolation;
+#[cfg(all(test, janux_internal_tests))]
+#[path = "../src/test_gate.rs"]
+mod test_gate;
 #[path = "../src/totp.rs"]
 mod totp;
 #[path = "../src/user.rs"]

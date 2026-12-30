@@ -20,16 +20,20 @@ openapi:
 
 # ─── Test commands ─────────────────────────────────────────────
 #
-# G-159: `unit` used to run only the tests/unit_tests target and skip
-# the in-module suite (~300 tests, the bulk of coverage) that CI runs.
-# Both tiers now match the CI command exactly. The suites share
-# process-wide singletons (revocation store, throttle caches), hence
-# --test-threads=1. (No lib target: the in-module suite runs via
-# --bin janux, and tests/unit includes src/ via #[path].)
-
+# CI-speedup: the in-module suite ran TWICE per CI run — tests/unit_tests.rs
+# re-includes every src/ module via #[path], so `--test unit_tests` already
+# covers what `--bin janux` runs (tenancy_isolation is included there too
+# now). The single unit_tests target runs instead.
+#
+# Parallelism: the ~60 tests that mutate process-global state hold
+# per-family gates (src/test_gate.rs); the rest run concurrent. The explicit
+# --test-threads flag overrides the RUST_TEST_THREADS=1 safety default in
+# .cargo/config.toml (kept for the integration/e2e targets, whose fixed
+# base port + pick_port allocation races under parallel runs). 4 matches the
+# ubuntu-latest CI runner; bump locally if you have more cores to burn.
 unit:
     @echo "Running unit tests (in-module suite + tests/unit)..."
-    JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests -- --test-threads=1
+    JANUX_INTERNAL_TESTS=1 cargo test --test unit_tests --no-fail-fast -- --test-threads=4
 
 
 integration:

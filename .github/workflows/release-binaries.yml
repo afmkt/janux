@@ -56,8 +56,14 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run test suite (single-threaded, matches CI)
-        run: JANUX_INTERNAL_TESTS=1 cargo test --bin janux --test unit_tests --no-fail-fast -- --test-threads=1
+      # Matches ci.yml's unit-tests step: the single unit_tests target covers
+      # the whole suite (it re-includes every src/ module via #[path]); the
+      # old `--bin janux --test unit_tests` pair ran ~609 tests twice. Global
+      # state is serialized per family by src/test_gate.rs, so the explicit
+      # thread flag (overriding the RUST_TEST_THREADS=1 config default) is
+      # safe — same as CI.
+      - name: Run test suite (parallel, matches CI)
+        run: JANUX_INTERNAL_TESTS=1 cargo test --test unit_tests --no-fail-fast -- --test-threads=4
 
   # ═══════════════ Native binaries ═══════════════
 

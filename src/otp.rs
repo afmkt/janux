@@ -2031,6 +2031,7 @@ mod tests {
     /// minted by `request` (now returned in its `jwt` response field).
     #[tokio::test]
     async fn verify_with_issued_token_and_correct_code_succeeds() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
@@ -2058,6 +2059,7 @@ mod tests {
     /// every attempt burned the one-shot code.
     #[tokio::test]
     async fn verify_accepts_a_differently_spelled_mobile() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         // The ceremony is issued under the canonical form — what `request`
@@ -2087,6 +2089,7 @@ mod tests {
     /// legitimate user's code) and records no lockout entry.
     #[tokio::test]
     async fn verify_garbage_mobile_is_uniform_401_and_spares_the_code() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
@@ -2134,6 +2137,7 @@ mod tests {
     /// sibling-cookie clobber, and a host-only-vs-scoped divergence source.
     #[tokio::test]
     async fn verify_sets_canonical_cookie_not_the_client_chosen_name() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
@@ -2181,6 +2185,7 @@ mod tests {
     /// structure, no base64 `sub` leaking the resolved username.
     #[tokio::test]
     async fn ceremony_handle_is_opaque_not_a_jwt() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let flow = issue_ceremony(&state, "123456").await;
 
@@ -2204,6 +2209,7 @@ mod tests {
     /// so a JWT obtained by any other means cannot drive the ceremony.
     #[tokio::test]
     async fn verify_with_raw_ceremony_jwt_is_rejected() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         // Mint the ceremony JWT directly (the pre-H1 client-visible token)
@@ -2246,6 +2252,7 @@ mod tests {
     /// the token; that must be refused, not silently pass.
     #[tokio::test]
     async fn verify_with_empty_token_is_rejected() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
 
@@ -2265,6 +2272,7 @@ mod tests {
 
     #[tokio::test]
     async fn verify_with_wrong_code_is_rejected() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
@@ -2289,6 +2297,7 @@ mod tests {
     /// not consume the one-shot code.
     #[tokio::test]
     async fn verify_locks_the_account_after_repeated_failures() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
 
@@ -2349,6 +2358,7 @@ mod tests {
     /// token+code pair must not mint a second session.
     #[tokio::test]
     async fn verify_token_is_single_use() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony(&state, "123456").await;
@@ -2375,6 +2385,7 @@ mod tests {
     /// the mobile IS the account.
     #[tokio::test]
     async fn signup_with_claimed_mobile_is_rejected_and_attaches_nothing() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         // MOBILE already belongs to alice — a "signup" ceremony for it is a
@@ -2412,6 +2423,7 @@ mod tests {
     /// mobile attached within the same ceremony.
     #[tokio::test]
     async fn signup_creates_nameless_user_and_attaches_mobile() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony_for(&state, "carol", "+8613777777777", true, "123456").await;
@@ -2445,6 +2457,7 @@ mod tests {
     /// stays available instead of being burned by an orphan row.
     #[tokio::test]
     async fn signup_rolls_back_user_when_mobile_is_already_claimed() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
 
@@ -2463,6 +2476,7 @@ mod tests {
     /// instead of provisioning.
     #[tokio::test]
     async fn signin_with_unknown_mobile_is_rejected_and_attaches_nothing() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_service(state.clone());
         let token = issue_ceremony_for(&state, "alice", "+8613666666666", false, "123456").await;
@@ -2637,6 +2651,7 @@ mod tests {
     /// the lenient lookup path.
     #[tokio::test]
     async fn mobile_identity_canonicalizes() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
         tenant.user_create("mobileuser").await.expect("user");
@@ -2743,6 +2758,7 @@ mod tests {
     /// AUTHENTICATED session — a stale one gets 403 and no SMS leaves.
     #[tokio::test]
     async fn add_mobile_refuses_stale_session() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = Service::new(
             Router::new()
@@ -2782,6 +2798,7 @@ mod tests {
     /// its factors to bob's new JWT.
     #[tokio::test]
     async fn verify_does_not_inherit_factors_from_another_users_session() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         create_bob(&state).await;
         let service = otp_service_with_session(state.clone(), inject_alice_totp_session);
@@ -2820,6 +2837,7 @@ mod tests {
     /// its factors forward.
     #[tokio::test]
     async fn verify_inherits_factors_from_the_same_users_session() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         create_bob(&state).await;
         let service = otp_service_with_session(state.clone(), inject_bob_totp_session);
@@ -2915,6 +2933,7 @@ endpoint = "127.0.0.1:9"
     /// dispatch.
     #[tokio::test]
     async fn request_throttles_per_mobile() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_throttle_env().await;
         let service = Service::new(
             Router::new()
@@ -2962,6 +2981,7 @@ endpoint = "127.0.0.1:9"
     /// config unwrap.
     #[tokio::test]
     async fn request_without_sms_config_fails_closed() {
+        let _gate = crate::test_gate::otp().await;
         // otp_test_env seeds no otp.* config values.
         let (state, _tmp) = otp_test_env().await;
         let service = Service::new(
@@ -2991,6 +3011,7 @@ endpoint = "127.0.0.1:9"
     /// backward-compat proof: a stray `name` is now ignored, not required.)
     #[tokio::test]
     async fn request_accepts_the_spa_payload_without_a_name() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = Service::new(
             Router::new()
@@ -3121,6 +3142,7 @@ endpoint = "127.0.0.1:9"
     /// whoever asks (class).
     #[tokio::test]
     async fn add_refuses_an_owned_mobile() {
+        let _gate = crate::test_gate::otp().await;
         use salvo::test::ResponseExt;
         let (state, _tmp) = otp_test_env().await;
         {
@@ -3180,6 +3202,7 @@ endpoint = "127.0.0.1:9"
     /// user.
     #[tokio::test]
     async fn add_verify_attaches_mobile_to_the_session_user() {
+        let _gate = crate::test_gate::otp().await;
         use salvo::test::ResponseExt;
         let (state, _tmp) = otp_test_env().await;
         let service = otp_add_service(state.clone(), inject_alice_session);
@@ -3215,6 +3238,7 @@ endpoint = "127.0.0.1:9"
     /// A DIFFERENT session cannot complete someone else's add ceremony.
     #[tokio::test]
     async fn add_verify_refuses_a_foreign_session() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
@@ -3243,6 +3267,7 @@ endpoint = "127.0.0.1:9"
     /// OTP_CODE_CACHE.
     #[tokio::test]
     async fn add_token_is_not_a_login_token() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = Service::new(
             Router::new()
@@ -3275,6 +3300,7 @@ endpoint = "127.0.0.1:9"
     /// provider); the gate runs *before* the hop, so the denials are decisive.
     #[tokio::test]
     async fn mobile_attach_enforces_the_level_gate() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain(DOMAIN).expect("tenant");
@@ -3339,6 +3365,7 @@ endpoint = "127.0.0.1:9"
     /// would lock the holder out (G-101).
     #[tokio::test]
     async fn remove_self_refuses_last_factor() {
+        let _gate = crate::test_gate::otp().await;
         let (state, _tmp) = otp_test_env().await;
         let service = remove_self_service(state.clone(), inject_alice_totp_session);
         let res = salvo::test::TestClient::post("http://localhost/otp/remove")

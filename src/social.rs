@@ -3607,6 +3607,7 @@ mod tests {
     /// requires.
     #[tokio::test]
     async fn dcr_register_returns_credentials_and_requests_post_auth() {
+        let _gate = crate::test_gate::dcr().await;
         set_dcr_register_reply(
             201,
             serde_json::json!({
@@ -3638,6 +3639,7 @@ mod tests {
     /// generic error.
     #[tokio::test]
     async fn dcr_unsupported_issuer_fails_cleanly() {
+        let _gate = crate::test_gate::dcr().await;
         let issuer = spawn_mock_issuer().await; // no registration_endpoint
         let err = dcr_register_with_idp(
             &issuer,
@@ -3662,6 +3664,7 @@ mod tests {
     /// An IdP rejection (non-2xx) surfaces the status and a body snippet.
     #[tokio::test]
     async fn dcr_idp_rejection_surfaces_status_and_body() {
+        let _gate = crate::test_gate::dcr().await;
         set_dcr_register_reply(400, serde_json::json!({ "error": "invalid_client_metadata" }));
         let issuer = spawn_mock_dcr_issuer().await;
         let err = dcr_register_with_idp(
@@ -3689,6 +3692,7 @@ mod tests {
     /// every provider with client_secret_post.
     #[tokio::test]
     async fn dcr_public_client_response_is_rejected() {
+        let _gate = crate::test_gate::dcr().await;
         set_dcr_register_reply(201, serde_json::json!({ "client_id": "dcr-pub" }));
         let issuer = spawn_mock_dcr_issuer().await;
         let err = dcr_register_with_idp(
@@ -3706,6 +3710,7 @@ mod tests {
     /// failing mysteriously at the first login's token exchange.
     #[tokio::test]
     async fn dcr_foreign_auth_method_is_rejected() {
+        let _gate = crate::test_gate::dcr().await;
         set_dcr_register_reply(
             201,
             serde_json::json!({
@@ -3732,6 +3737,7 @@ mod tests {
     /// discovery reads through the cache.
     #[tokio::test]
     async fn dcr_registration_feeds_provider_create() {
+        let _gate = crate::test_gate::dcr().await;
         set_dcr_register_reply(
             201,
             serde_json::json!({

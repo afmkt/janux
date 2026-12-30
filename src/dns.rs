@@ -287,6 +287,7 @@ mod tests {
 
     #[tokio::test]
     async fn matching_record_verifies() {
+        let _gate = crate::test_gate::dns().await;
         let t = token();
         mock(Ok(vec![challenge_value(&t)]));
         assert_eq!(
@@ -297,6 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn comparison_is_case_and_whitespace_tolerant() {
+        let _gate = crate::test_gate::dns().await;
         let t = token();
         mock(Ok(vec![format!("  JANUX-VERIFY={t}  ")]));
         assert_eq!(
@@ -307,6 +309,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_records_and_wrong_value_are_distinct_outcomes() {
+        let _gate = crate::test_gate::dns().await;
         let t = token();
         mock(Ok(vec![]));
         assert_eq!(
@@ -325,6 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn lookup_errors_propagate() {
+        let _gate = crate::test_gate::dns().await;
         let t = token();
         mock(Err("SERVFAIL"));
         assert!(verify_challenge("example.com", &t).await.is_err());
@@ -332,6 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_domain_never_matches_without_looking_up() {
+        let _gate = crate::test_gate::dns().await;
         // A poisoned lookup would still not turn an unformable name into a match.
         mock(Ok(vec!["janux-verify=anything".to_string()]));
         assert_eq!(

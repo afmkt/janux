@@ -5064,6 +5064,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_access_token_invalidates_it() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = revoke_service(state.clone());
         let access_token = {
@@ -5092,6 +5093,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_refresh_token_poisons_its_family() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = revoke_service(state.clone());
         let family = uuid::Uuid::new_v4().to_string();
@@ -5137,6 +5139,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_foreign_client_token_is_a_silent_noop() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = revoke_service(state.clone());
         let access_token = {
@@ -5163,6 +5166,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_unknown_token_returns_200_empty() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = revoke_service(state.clone());
 
@@ -5237,6 +5241,7 @@ mod tests {
     /// client's revocation must be recorded and enforced.
     #[tokio::test]
     async fn revoke_machine_token_by_its_own_client_kills_it() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let (machine, _uuid) = mint_scim_machine_token(&state).await;
         let service = revoke_service(state.clone());
@@ -5273,6 +5278,7 @@ mod tests {
     /// client — a different client's revocation attempt stays a no-op.
     #[tokio::test]
     async fn revoke_machine_token_by_foreign_client_is_a_noop() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let (machine, _uuid) = mint_scim_machine_token(&state).await;
         let service = revoke_service(state.clone());
@@ -5294,6 +5300,7 @@ mod tests {
     /// sees nothing (RFC 7662 §2.1 audience rule).
     #[tokio::test]
     async fn introspect_machine_token_binds_to_its_client() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let (machine, uuid) = mint_scim_machine_token(&state).await;
         let service = introspect_service(state.clone());
@@ -5467,6 +5474,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_active_access_token() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let access_token = {
@@ -5494,6 +5502,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_active_refresh_token() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let now = Timestamp::now().as_second();
@@ -5532,6 +5541,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_requires_client_authentication() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let access_token = {
@@ -5556,6 +5566,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_foreign_client_token_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let access_token = {
@@ -5580,6 +5591,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_revoked_token_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let access_token = {
@@ -5605,6 +5617,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_expired_refresh_family_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         let now = Timestamp::now().as_second();
@@ -5642,6 +5655,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_unknown_token_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
 
@@ -5660,6 +5674,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_cached_opaque_access_token_is_active() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         // An opaque token known only to the oidc_tokens cache (never a JWT),
@@ -5700,6 +5715,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_cached_token_from_another_tenant_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         // The token cache is process-wide and the same client_id can exist
@@ -5739,6 +5755,7 @@ mod tests {
 
     #[tokio::test]
     async fn introspect_cached_token_without_issuer_is_inactive() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         let service = introspect_service(state.clone());
         // Fail closed: an entry that does not record its issuer cannot be
@@ -5895,6 +5912,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_grant_rejects_deactivated_user() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         // revoke_test_env has no users; create user1 and then deactivate.
         {
@@ -5929,6 +5947,7 @@ mod tests {
     /// extending the deleted user's session.
     #[tokio::test]
     async fn refresh_grant_rejects_deleted_user() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
@@ -5967,6 +5986,7 @@ mod tests {
     /// token rotate.
     #[tokio::test]
     async fn refresh_reject_for_deactivated_user_does_not_consume_token() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
@@ -6013,6 +6033,7 @@ mod tests {
     /// against the active check rejecting legitimate users).
     #[tokio::test]
     async fn refresh_grant_works_for_active_user() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
@@ -7132,6 +7153,7 @@ mod tests {
     /// poisoning a refresh family.
     #[tokio::test]
     async fn introspect_and_revoke_refuse_public_clients() {
+        let _gate = crate::test_gate::store().await;
         let (state, _tmp) = revoke_test_env().await;
         {
             let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");

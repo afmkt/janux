@@ -243,6 +243,14 @@ static INVALID_JWT: tokio::sync::OnceCell<InvalidJwt> = tokio::sync::OnceCell::c
 #[cfg(all(test, janux_internal_tests))]
 static TEST_STORE_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
+/// Process-lifetime scratch dir for the revocation store under internal
+/// tests: `init_global_with_db` binds the store HERE instead of to the
+/// first caller's test database (see that function's test branch), so the
+/// store's toasty worker never dies with a per-`#[tokio::test]` runtime.
+#[cfg(all(test, janux_internal_tests))]
+static TEST_SCRATCH_DIR: std::sync::LazyLock<tempfile::TempDir> =
+    std::sync::LazyLock::new(|| tempfile::tempdir().expect("scratch store tempdir"));
+
 #[cfg(all(test, janux_internal_tests))]
 #[allow(dead_code)] // fixture: not exercised by every target's tests
 fn test_store_runtime() -> &'static tokio::runtime::Runtime {
@@ -273,11 +281,29 @@ impl InvalidJwt {
     /// This is the production path: `Storage::init_with_database` opens the one
     /// database and hands its handle here, so tenant data and revocations live
     /// in a single instance/file and share a single pool.
+    ///
+    /// Under `janux_internal_tests` the sharing is deliberately NOT done: the
+    /// first test to open a `Storage` would otherwise bind the process-wide
+    /// store to ITS temp-dir database and its short-lived `#[tokio::test]`
+    /// runtime — toasty's connection worker dies with that runtime, and every
+    /// later store reader fails with `RecvError` (connection.rs:65). Tests
+    /// instead always bind the store to [`TEST_SCRATCH_DIR`] on the
+    /// process-lifetime runtime (same first-call-wins as [`init_global`]);
+    /// the caller's handle is unused. Tests assert store BEHAVIOR through the
+    /// API — none reads `invalid_jwts` rows in its own tenant database.
     pub async fn init_global_with_db(db: toasty::Db) -> Result<()> {
-        INVALID_JWT
-            .get_or_try_init(|| async { InvalidJwt::build(db).await })
-            .await
-            .map(|_| ())
+        #[cfg(all(test, janux_internal_tests))]
+        {
+            let _ = db;
+            InvalidJwt::init_global(TEST_SCRATCH_DIR.path()).await
+        }
+        #[cfg(not(all(test, janux_internal_tests)))]
+        {
+            INVALID_JWT
+                .get_or_try_init(|| async { InvalidJwt::build(db).await })
+                .await
+                .map(|_| ())
+        }
     }
 
     /// Standalone / test initialization: opens the shared `janux.db` under
