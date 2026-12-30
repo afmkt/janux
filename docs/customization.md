@@ -137,7 +137,7 @@ Everything else in this document serves this test.
 
 | Fact | Where |
 |---|---|
-| `pages_dir` is per-domain on `domains = [...]` entries, file-based, never stored | `src/domain.rs:23-27`, `docs/config.md:53-55`, `examples/oauth2-provider-client/config/janux.toml:19` |
+| `pages_dir` is per-domain on `domains = [...]` entries, file-based, never stored | `src/domain.rs:23-27`, `docs/config.md` (§ Configuration (file-based)), `examples/oauth2-provider-client/config/janux.toml:19` |
 | Boot map `domain → PathBuf`, canonicalized, drift-checked | `src/server.rs:462,509-528` |
 | Two-tier per-file serve: disk (confined) → embedded → 404; per-request reads = hot reload | `src/pages.rs:133`, `:98` |
 | `Cache-Control: no-cache` only for `.html`; everything else gets no directive | `src/pages.rs:124-127` |
@@ -794,7 +794,7 @@ react-i18next).
 | Static catch-all + override resolution at request time | `src/router.rs:10-42` |
 | Email render, template resolution, magic-link origin, domain in scope, hardcoded subjects | `src/email.rs:311-331,349-384,411-420,434,1142` |
 | Shipped email template (hardcoded indigo, "Janux Auth", VML branch) | `template/email/verify.html:45,49,72,78,98` |
-| `pages_dir` config field (currently per-domain) | `src/domain.rs:23-27`, `docs/config.md:53-55` |
+| `pages_dir` config field (currently per-domain) | `src/domain.rs:23-27`, `docs/config.md` (§ Configuration (file-based)) |
 | Brand theme (grape, single knob) + shipped default theme slot | `frontend/src/shared/theme.ts:10`, `frontend/public/brand.css` (replaced the former `src/shared/theme.css`) |
 | Shared SPA seam (ThemeProvider) | `frontend/src/shared/providers.tsx` |
 | Hardcoded strings / "Janux" in admin shell | `frontend/src/login/App.tsx:27-42`, `frontend/src/admin/App.tsx:395` |
