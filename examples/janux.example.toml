@@ -254,7 +254,7 @@ tls = "plain"
 # the tenant's driver rows on first boot (and follow `on_conflict` on later
 # boots — `warning` keeps the row and logs drift, `update` re-converges it).
 # Runtime mutation is the admin API: POST /api/v1/admin/email-driver/set
-# (+ get / delete; same trio for sms-driver). `janux dump` reads the rows.
+# (+ get / delete; same trio for sms-driver).
 #
 # Instance-level DEFAULTS (Q5) — the same shapes as the per-tenant sections,
 # at the TOP level of this file — apply to any tenant with no driver row of

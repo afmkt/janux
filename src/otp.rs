@@ -81,9 +81,9 @@ impl Tenant {
         Ok(user)
     }
     /// Test fixture: list by external join key (or every number in the
-    /// tenant with `None`). Production callers hold the user and call
-    /// [`all_mobiles_for_user`](Self::all_mobiles_for_user) — credential-first
-    /// (D1): there is no name-keyed listing in the product.
+    /// tenant with `None`). Production callers hold the user and list by
+    /// user id — credential-first (D1): there is no name-keyed listing in
+    /// the product.
     #[cfg(all(test, janux_internal_tests))]
     #[allow(dead_code)] // fixture: not exercised by every target's tests
     pub async fn all_mobiles(&mut self, username: Option<&str>) -> Result<Vec<OTP>> {
@@ -160,15 +160,6 @@ impl Tenant {
         // Test fixture: resolve by external join key, then attach by id.
         let user = self.user(user_name).await?;
         self.mobile_create_for_user(user.id, mobile).await
-    }
-
-    /// UUID-keyed core (credential-first): lists one user's numbers by id —
-    /// no name resolution, so a nameless account lists too.
-    pub async fn all_mobiles_for_user(&mut self, user_id: uuid::Uuid) -> Result<Vec<OTP>> {
-        OTP::filter(OTP::fields().user_id().eq(user_id))
-            .exec(&mut self.database)
-            .await
-            .map_err(Into::into)
     }
 
     /// UUID-keyed core (credential-first): attaches a mobile to the user with

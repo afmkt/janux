@@ -54,7 +54,6 @@ logs go to stderr so stdout stays machine-readable.
 | Command | Purpose |
 |---|---|
 | `janux rekey <new-key>` | Re-encrypt every at-rest secret under a new encryption key. |
-| `janux dump [--domain d] [--secrets --yes] [--output f]` | Export a `janux-dump/1` migration bundle. |
 | `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold. Branding/theming workflow: [`docs/frontend-customization.md`](docs/frontend-customization.md). |
 
 Deleting a user revokes their API keys: the tokens are poisoned in the

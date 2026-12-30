@@ -29,8 +29,9 @@
 //! 4. Rows undecryptable under the old key are skipped and reported loudly,
 //!    never double-encrypted.
 //! 5. The data dir still boots after rotation (server healthy under the
-//!    new key), and `janux dump --secrets` proves decryption through the
-//!    real binary under both keys (new key succeeds, old key fails loudly).
+//!    new key), and a re-run of `janux rekey` under the OLD key proves
+//!    through the real binary that no row decrypts anymore (every row is
+//!    skipped and warned about, never double-encrypted).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -138,9 +139,10 @@ async fn rekey_covers_every_encrypted_table_end_to_end() {
         tenant
             .set_sms_driver(
                 crate::driver::DRIVER_ALISMS,
-                // A FULL OTPDTO-shaped blob: `janux dump --secrets` parses
-                // the settings per backend (rekey itself treats the blob as
-                // opaque ciphertext), so the fixture must be valid.
+                // A FULL OTPDTO-shaped blob: the runtime SMS driver parses
+                // the settings per backend (`otp_config_from_row`; rekey
+                // itself treats the blob as opaque ciphertext), so the
+                // fixture must be valid.
                 r#"{"api_key":"e2e-sms-key","api_secret":"e2e-sms-token","template_code":"E2E_TPL","sign_name":"E2E","region_id":"cn-shanghai","endpoint":"dysmsapi.aliyuncs.com"}"#,
             )
             .await
@@ -363,31 +365,24 @@ async fn rekey_covers_every_encrypted_table_end_to_end() {
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     // ── 4. Functional proof through the real binary ─────────────────────
-    // `janux dump --secrets` decrypts the signing private + TOTP secret
-    // through the process-wide key from the config: it must succeed under
-    // the NEW key and fail loudly under the OLD one.
-    let dump_new = run_janux(&cfg_new, &["dump", "--secrets", "--yes"]);
+    // Re-running `janux rekey` with the OLD config proves the rotation took
+    // effect end-to-end: every row is now under the NEW key, so the old key
+    // decrypts NOTHING — rekey skips every row and warns loudly instead of
+    // re-encrypting ciphertext as if it were plaintext. (The rows stay
+    // untouched, so step 5's boot under the new key still proves the data
+    // survived.)
+    let third_key = "cd".repeat(32);
+    let rekey_old = run_janux(&cfg_old, &["rekey", &third_key]);
     assert!(
-        dump_new.status.success(),
-        "dump with the new key failed: {}",
-        String::from_utf8_lossy(&dump_new.stderr)
+        rekey_old.status.success(),
+        "rekey with the old key failed unexpectedly: {}",
+        String::from_utf8_lossy(&rekey_old.stderr)
     );
-    let dump_out = String::from_utf8_lossy(&dump_new.stdout).to_string();
+    let rekey_old_err = String::from_utf8_lossy(&rekey_old.stderr).to_string();
     assert!(
-        dump_out.contains("PRIVATE KEY"),
-        "the signing private must be emitted"
+        rekey_old_err.contains("NOT decryptable under the old key"),
+        "the old key must skip every rekeyed row loudly, got: {rekey_old_err}"
     );
-    assert!(
-        dump_out.contains("JBSWY3DPEHPK3PXP"),
-        "the TOTP secret must be emitted"
-    );
-
-    let dump_old = run_janux(&cfg_old, &["dump", "--secrets", "--yes"]);
-    assert!(
-        !dump_old.status.success(),
-        "dump with the OLD key MUST fail loudly after rotation"
-    );
-    assert!(String::from_utf8_lossy(&dump_old.stderr).contains("Dump failed"));
 
     // ── 5. The rotated data dir still boots ─────────────────────────────
     let mut child = common::spawn_server(&cfg_new).expect("spawn server with the new key");

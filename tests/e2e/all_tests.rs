@@ -28,8 +28,6 @@ mod domain;
 mod dns;
 #[path = "../../src/driver.rs"]
 mod driver;
-#[path = "../../src/dump.rs"]
-mod dump;
 #[path = "../../src/email.rs"]
 mod email;
 #[path = "../../src/idp.rs"]

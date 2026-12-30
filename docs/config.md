@@ -486,9 +486,6 @@ Driver-row secrets are encrypted at rest under the `encryption_key` and are
 re-encrypted by `janux rekey` like every other secret. No backend configured
 anywhere = that factor is unavailable (email requests fail with "No mail
 backend configured"; discovery omits `otp` and the login page hides it).
-`janux dump` reads the driver rows (the source of truth), falling back to the
-seed file for tenants that never bootstrapped a row; `--secrets` gating is
-unchanged.
 
 ### Mail backends
 
