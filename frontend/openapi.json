@@ -22,7 +22,7 @@
           "challenge": {
             "allOf": [
               {
-                "oneOf": [
+                "anyOf": [
                   {
                     "type": "null"
                   },
@@ -415,7 +415,7 @@
           "oauth2": {
             "allOf": [
               {
-                "oneOf": [
+                "anyOf": [
                   {
                     "type": "null"
                   },
@@ -1285,7 +1285,7 @@
         "description": "Request body for [`delete_policy`] — identifies a policy by its\nresource template, HTTP method, and role. The domain is always the one\nresolved from the request `Host`; a `domain` field present in\nthe body is ignored.",
         "properties": {
           "action": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "null"
               },
@@ -1311,7 +1311,7 @@
         "description": "Wire-format representation of a [`Policy`] for HTTP responses and request\nbodies. `resource` is a slash-joined path template (e.g. `\"users/{id}\"`);\nthe model stores it as the same string.",
         "properties": {
           "action": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "null"
               },
@@ -1700,7 +1700,7 @@
           "oauth2": {
             "allOf": [
               {
-                "oneOf": [
+                "anyOf": [
                   {
                     "type": "null"
                   },
@@ -2219,22 +2219,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<()>": {
-        "properties": {
-          "data": {
-            "default": null
-          },
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok",
-          "data"
-        ],
-        "type": "object"
-      },
-      "openapi.utils.ApiResponse<String>": {
+      "openapi.utils.ApiResponse_3CString_3E": {
         "properties": {
           "data": {
             "type": "string"
@@ -2249,10 +2234,23 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<Value>": {
+      "openapi.utils.ApiResponse_3CValue_3E": {
+        "properties": {
+          "data": {},
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.ApiResponse_3C_28_29_3E": {
         "properties": {
           "data": {
-            "type": "object"
+            "type": "null"
           },
           "ok": {
             "type": "boolean"
@@ -2264,7 +2262,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<alloc.vec.Vec<String>>": {
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3CString_3E_3E": {
         "properties": {
           "data": {
             "items": {
@@ -2282,7 +2280,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.config.ProviderPreset>>": {
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.config.ProviderPreset_3E_3E": {
         "properties": {
           "data": {
             "items": {
@@ -2300,7 +2298,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetEntry>>": {
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.provision.ScimTargetEntry_3E_3E": {
         "properties": {
           "data": {
             "items": {
@@ -2318,7 +2316,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetStatus>>": {
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.provision.ScimTargetStatus_3E_3E": {
         "properties": {
           "data": {
             "items": {
@@ -2336,7 +2334,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<alloc.vec.Vec<openapi.social.IdentityEntry>>": {
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.social.IdentityEntry_3E_3E": {
         "properties": {
           "data": {
             "items": {
@@ -2354,7 +2352,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.admin.AddDomainResponse>": {
+      "openapi.utils.ApiResponse_3Copenapi.admin.AddDomainResponse_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.admin.AddDomainResponse"
@@ -2369,7 +2367,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.admin.ChallengeRecord>": {
+      "openapi.utils.ApiResponse_3Copenapi.admin.ChallengeRecord_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.admin.ChallengeRecord"
@@ -2384,7 +2382,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.admin.DomainStateResponse>": {
+      "openapi.utils.ApiResponse_3Copenapi.admin.DomainStateResponse_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.admin.DomainStateResponse"
@@ -2399,7 +2397,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.apikey.ApiKeyData>": {
+      "openapi.utils.ApiResponse_3Copenapi.apikey.ApiKeyData_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.apikey.ApiKeyData"
@@ -2414,7 +2412,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.captcha.CaptchaTenantConfig>": {
+      "openapi.utils.ApiResponse_3Copenapi.captcha.CaptchaTenantConfig_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.captcha.CaptchaTenantConfig"
@@ -2429,7 +2427,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.driver.EmailDriverData>": {
+      "openapi.utils.ApiResponse_3Copenapi.driver.EmailDriverData_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.driver.EmailDriverData"
@@ -2444,7 +2442,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.driver.SmsDriverData>": {
+      "openapi.utils.ApiResponse_3Copenapi.driver.SmsDriverData_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.driver.SmsDriverData"
@@ -2459,7 +2457,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.oidc_ext.OidcTenantConfig>": {
+      "openapi.utils.ApiResponse_3Copenapi.oidc_ext.OidcTenantConfig_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.oidc_ext.OidcTenantConfig"
@@ -2474,7 +2472,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.oidc_ext.SelfServiceRegistered>": {
+      "openapi.utils.ApiResponse_3Copenapi.oidc_ext.SelfServiceRegistered_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.oidc_ext.SelfServiceRegistered"
@@ -2489,7 +2487,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.provision.ScimTargetEntry>": {
+      "openapi.utils.ApiResponse_3Copenapi.provision.ScimTargetEntry_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.provision.ScimTargetEntry"
@@ -2504,10 +2502,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<String>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3CString_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<String>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3CString_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2519,10 +2517,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.admin.DomainEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.admin.DomainEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.admin.DomainEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.admin.DomainEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2534,10 +2532,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.apikey.ApiKeyEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.apikey.ApiKeyEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.apikey.ApiKeyEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2549,10 +2547,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.email.EmailEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.email.EmailEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.email.EmailEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.email.EmailEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2564,10 +2562,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.idp.OAuth2ClientDto>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.idp.OAuth2ClientDto>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2579,10 +2577,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.key.KeyEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.key.KeyEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.key.KeyEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.key.KeyEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2594,10 +2592,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.otp.MobileEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.otp.MobileEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.otp.MobileEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.otp.MobileEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2609,10 +2607,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.policy.PolicyEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.policy.PolicyEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.policy.PolicyEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.policy.PolicyEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2624,10 +2622,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.role.RoleEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.role.RoleEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.role.RoleEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.role.RoleEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2639,10 +2637,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.social.ProviderEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.social.ProviderEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.social.ProviderEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.social.ProviderEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2654,10 +2652,10 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.utils.Page<openapi.totp.TotpEntry>>": {
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.totp.TotpEntry_3E_3E": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/openapi.utils.Page<openapi.totp.TotpEntry>"
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.totp.TotpEntry_3E"
           },
           "ok": {
             "type": "boolean"
@@ -2669,7 +2667,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.ApiResponse<openapi.verify.SessionInfo>": {
+      "openapi.utils.ApiResponse_3Copenapi.verify.SessionInfo_3E": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/openapi.verify.SessionInfo"
@@ -2684,7 +2682,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<String>": {
+      "openapi.utils.Page_3CString_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2716,7 +2714,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.admin.DomainEntry>": {
+      "openapi.utils.Page_3Copenapi.admin.DomainEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2748,7 +2746,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.apikey.ApiKeyEntry>": {
+      "openapi.utils.Page_3Copenapi.apikey.ApiKeyEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2780,7 +2778,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.email.EmailEntry>": {
+      "openapi.utils.Page_3Copenapi.email.EmailEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2812,7 +2810,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.idp.OAuth2ClientDto>": {
+      "openapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2844,7 +2842,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.key.KeyEntry>": {
+      "openapi.utils.Page_3Copenapi.key.KeyEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2876,7 +2874,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.otp.MobileEntry>": {
+      "openapi.utils.Page_3Copenapi.otp.MobileEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2908,7 +2906,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.policy.PolicyEntry>": {
+      "openapi.utils.Page_3Copenapi.policy.PolicyEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2940,7 +2938,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.role.RoleEntry>": {
+      "openapi.utils.Page_3Copenapi.role.RoleEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -2972,7 +2970,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.social.ProviderEntry>": {
+      "openapi.utils.Page_3Copenapi.social.ProviderEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -3004,7 +3002,7 @@
         ],
         "type": "object"
       },
-      "openapi.utils.Page<openapi.totp.TotpEntry>": {
+      "openapi.utils.Page_3Copenapi.totp.TotpEntry_3E": {
         "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
         "properties": {
           "items": {
@@ -3115,7 +3113,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -3185,7 +3183,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.idp.OAuth2ClientDto>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E_3E"
                 }
               }
             },
@@ -3233,7 +3231,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.oidc_ext.SelfServiceRegistered>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.oidc_ext.SelfServiceRegistered_3E"
                 }
               }
             },
@@ -3291,7 +3289,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -3371,7 +3369,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.apikey.ApiKeyEntry_3E_3E"
                 }
               }
             },
@@ -3449,7 +3447,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.apikey.ApiKeyData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.apikey.ApiKeyData_3E"
                 }
               }
             },
@@ -3537,7 +3535,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -3605,7 +3603,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.captcha.CaptchaTenantConfig>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.captcha.CaptchaTenantConfig_3E"
                 }
               }
             },
@@ -3641,7 +3639,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -3680,7 +3678,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.ChallengeRecord>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.admin.ChallengeRecord_3E"
                 }
               }
             },
@@ -3719,7 +3717,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.AddDomainResponse>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.admin.AddDomainResponse_3E"
                 }
               }
             },
@@ -3757,7 +3755,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -3807,7 +3805,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.admin.DomainEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.admin.DomainEntry_3E_3E"
                 }
               }
             },
@@ -3846,7 +3844,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.admin.DomainStateResponse>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.admin.DomainStateResponse_3E"
                 }
               }
             },
@@ -3874,7 +3872,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -3932,7 +3930,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.EmailDriverData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.driver.EmailDriverData_3E"
                 }
               }
             },
@@ -3990,7 +3988,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.EmailDriverData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.driver.EmailDriverData_3E"
                 }
               }
             },
@@ -4139,7 +4137,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.email.EmailEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.email.EmailEntry_3E_3E"
                 }
               }
             },
@@ -4265,7 +4263,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -4313,7 +4311,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -4351,7 +4349,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<Value>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CValue_3E"
                 }
               }
             },
@@ -4401,7 +4399,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.key.KeyEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.key.KeyEntry_3E_3E"
                 }
               }
             },
@@ -4439,7 +4437,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -4654,7 +4652,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.otp.MobileEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.otp.MobileEntry_3E_3E"
                 }
               }
             },
@@ -4780,7 +4778,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -4818,7 +4816,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -4868,7 +4866,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.idp.OAuth2ClientDto>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E_3E"
                 }
               }
             },
@@ -4906,7 +4904,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -4944,7 +4942,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -4982,7 +4980,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -5021,7 +5019,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -5049,7 +5047,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.oidc_ext.OidcTenantConfig>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.oidc_ext.OidcTenantConfig_3E"
                 }
               }
             },
@@ -5085,7 +5083,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5124,7 +5122,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5183,7 +5181,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5232,7 +5230,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5293,7 +5291,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.policy.PolicyEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.policy.PolicyEntry_3E_3E"
                 }
               }
             },
@@ -5332,7 +5330,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -5370,7 +5368,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5409,7 +5407,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5447,7 +5445,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5497,7 +5495,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.social.ProviderEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.social.ProviderEntry_3E_3E"
                 }
               }
             },
@@ -5525,7 +5523,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.config.ProviderPreset>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.config.ProviderPreset_3E_3E"
                 }
               }
             },
@@ -5564,7 +5562,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -5602,7 +5600,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5660,7 +5658,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5720,7 +5718,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.role.RoleEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.role.RoleEntry_3E_3E"
                 }
               }
             },
@@ -5749,7 +5747,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetStatus>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.provision.ScimTargetStatus_3E_3E"
                 }
               }
             },
@@ -5788,7 +5786,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5827,7 +5825,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.provision.ScimTargetEntry>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.provision.ScimTargetEntry_3E"
                 }
               }
             },
@@ -5866,7 +5864,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5894,7 +5892,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.provision.ScimTargetEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.provision.ScimTargetEntry_3E_3E"
                 }
               }
             },
@@ -5933,7 +5931,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -5972,7 +5970,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6011,7 +6009,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6049,7 +6047,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6107,7 +6105,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.SmsDriverData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.driver.SmsDriverData_3E"
                 }
               }
             },
@@ -6165,7 +6163,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.driver.SmsDriverData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.driver.SmsDriverData_3E"
                 }
               }
             },
@@ -6233,7 +6231,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<openapi.social.IdentityEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.social.IdentityEntry_3E_3E"
                 }
               }
             },
@@ -6325,7 +6323,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6363,7 +6361,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -6413,7 +6411,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<String>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3CString_3E_3E"
                 }
               }
             },
@@ -6473,7 +6471,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.totp.TotpEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.totp.TotpEntry_3E_3E"
                 }
               }
             },
@@ -6531,7 +6529,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6589,7 +6587,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6647,7 +6645,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6685,7 +6683,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6733,7 +6731,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6761,7 +6759,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<String>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3CString_3E_3E"
                 }
               }
             },
@@ -6797,7 +6795,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6845,7 +6843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6893,7 +6891,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -6943,7 +6941,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<String>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3CString_3E_3E"
                 }
               }
             },
@@ -6981,7 +6979,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -7030,7 +7028,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<alloc.vec.Vec<String>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3CString_3E_3E"
                 }
               }
             },
@@ -7080,7 +7078,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.utils.Page<openapi.apikey.ApiKeyEntry>>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.apikey.ApiKeyEntry_3E_3E"
                 }
               }
             },
@@ -7126,7 +7124,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.apikey.ApiKeyData>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.apikey.ApiKeyData_3E"
                 }
               }
             },
@@ -7204,7 +7202,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -7411,7 +7409,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -7546,7 +7544,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -7681,7 +7679,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -7845,7 +7843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -7909,7 +7907,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -7930,7 +7928,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -7958,7 +7956,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<openapi.verify.SessionInfo>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.verify.SessionInfo_3E"
                 }
               }
             },
@@ -8021,7 +8019,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -8093,7 +8091,7 @@
         "summary": "Link an IdP identity to the session's own account"
       },
       "post": {
-        "operationId": "openapi.social.link",
+        "operationId": "openapi.social.link__506f73743a2f6170692f76312f617574682f736f6369616c2f7b69647d2f6c696e6b",
         "parameters": [
           {
             "description": "Provider id, e.g. `github`",
@@ -8147,7 +8145,7 @@
       },
       "post": {
         "description": "The single social entry: starts the OAuth dance and the callback (`verify`) decides sign-in vs sign-up from the credential — an `(provider, subject)` binding that already exists signs in as its owner, an unbound subject provisions a nameless account and attaches the binding. There is no name input.",
-        "operationId": "openapi.social.request",
+        "operationId": "openapi.social.request__506f73743a2f6170692f76312f617574682f736f6369616c2f7b69647d2f72657175657374",
         "parameters": [
           {
             "description": "Provider id, e.g. `github`",
@@ -8194,7 +8192,7 @@
         "summary": "Handle OAuth2/OIDC authorization callback from an IdP"
       },
       "post": {
-        "operationId": "openapi.social.verify",
+        "operationId": "openapi.social.verify__506f73743a2f6170692f76312f617574682f736f6369616c2f7b69647d2f766572696679",
         "parameters": [
           {
             "in": "path",
@@ -8325,7 +8323,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<()>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
                 }
               }
             },
@@ -8383,7 +8381,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<String>"
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3CString_3E"
                 }
               }
             },
@@ -8427,7 +8425,7 @@
         "summary": "Verify JWT, entry for forward-auth"
       },
       "post": {
-        "operationId": "openapi.verify.verify",
+        "operationId": "openapi.verify.verify__506f73743a2f6170692f76312f617574682f766572696679",
         "responses": {
           "200": {
             "description": "Authorized"

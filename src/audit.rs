@@ -479,7 +479,10 @@ mod tests {
         struct SharedBuf(Arc<Mutex<Vec<u8>>>);
         impl Write for SharedBuf {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().write(b)
+                // Qualified: salvo's `Writer::write(self, req, depot, res)` ( blanket
+                // over `Scribe`, in scope via the prelude) would otherwise win
+                // method resolution over `std::io::Write::write`.
+                std::io::Write::write(&mut *self.0.lock().unwrap(), b)
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -539,7 +542,10 @@ mod tests {
         struct SharedBuf(Arc<Mutex<Vec<u8>>>);
         impl Write for SharedBuf {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().write(b)
+                // Qualified: salvo's `Writer::write(self, req, depot, res)` ( blanket
+                // over `Scribe`, in scope via the prelude) would otherwise win
+                // method resolution over `std::io::Write::write`.
+                std::io::Write::write(&mut *self.0.lock().unwrap(), b)
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())

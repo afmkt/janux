@@ -1148,154 +1148,152 @@ export type OpenapiUtilsApiProblem = {
     type: string;
 };
 
-export type OpenapiUtilsApiResponse____ = {
-    data: unknown;
-    ok: boolean;
-};
-
-export type OpenapiUtilsApiResponse_String_ = {
+export type OpenapiUtilsApiResponse3cString3e = {
     data: string;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_Value_ = {
-    data: {
-        [key: string]: unknown;
-    };
+export type OpenapiUtilsApiResponse3cValue3e = {
+    data: unknown;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_allocVecVec_String__ = {
+export type OpenapiUtilsApiResponse3c28293e = {
+    data: null;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse3CallocVecVec3cString3e3e = {
     data: Array<string>;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__ = {
+export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiConfigProviderPreset3e3e = {
     data: Array<OpenapiConfigProviderPreset>;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetEntry__ = {
+export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiProvisionScimTargetEntry3e3e = {
     data: Array<OpenapiProvisionScimTargetEntry>;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetStatus__ = {
+export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiProvisionScimTargetStatus3e3e = {
     data: Array<OpenapiProvisionScimTargetStatus>;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__ = {
+export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiSocialIdentityEntry3e3e = {
     data: Array<OpenapiSocialIdentityEntry>;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiAdminAddDomainResponse_ = {
+export type OpenapiUtilsApiResponse3CopenapiAdminAddDomainResponse3e = {
     data: OpenapiAdminAddDomainResponse;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiAdminChallengeRecord_ = {
+export type OpenapiUtilsApiResponse3CopenapiAdminChallengeRecord3e = {
     data: OpenapiAdminChallengeRecord;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiAdminDomainStateResponse_ = {
+export type OpenapiUtilsApiResponse3CopenapiAdminDomainStateResponse3e = {
     data: OpenapiAdminDomainStateResponse;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiApikeyApiKeyData_ = {
+export type OpenapiUtilsApiResponse3CopenapiApikeyApiKeyData3e = {
     data: OpenapiApikeyApiKeyData;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_ = {
+export type OpenapiUtilsApiResponse3CopenapiCaptchaCaptchaTenantConfig3e = {
     data: OpenapiCaptchaCaptchaTenantConfig;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiDriverEmailDriverData_ = {
+export type OpenapiUtilsApiResponse3CopenapiDriverEmailDriverData3e = {
     data: OpenapiDriverEmailDriverData;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiDriverSmsDriverData_ = {
+export type OpenapiUtilsApiResponse3CopenapiDriverSmsDriverData3e = {
     data: OpenapiDriverSmsDriverData;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_ = {
+export type OpenapiUtilsApiResponse3CopenapiOidcExtOidcTenantConfig3e = {
     data: OpenapiOidcExtOidcTenantConfig;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiOidcExtSelfServiceRegistered_ = {
+export type OpenapiUtilsApiResponse3CopenapiOidcExtSelfServiceRegistered3e = {
     data: OpenapiOidcExtSelfServiceRegistered;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiProvisionScimTargetEntry_ = {
+export type OpenapiUtilsApiResponse3CopenapiProvisionScimTargetEntry3e = {
     data: OpenapiProvisionScimTargetEntry;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_String__ = {
-    data: OpenapiUtilsPage_String_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3cString3e3e = {
+    data: OpenapiUtilsPage3cString3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiAdminDomainEntry__ = {
-    data: OpenapiUtilsPage_openapiAdminDomainEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiAdminDomainEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiAdminDomainEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__ = {
-    data: OpenapiUtilsPage_openapiApikeyApiKeyEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiApikeyApiKeyEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiApikeyApiKeyEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiEmailEmailEntry__ = {
-    data: OpenapiUtilsPage_openapiEmailEmailEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiEmailEmailEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiEmailEmailEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__ = {
-    data: OpenapiUtilsPage_openapiIdpOAuth2ClientDto_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e3e = {
+    data: OpenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiKeyKeyEntry__ = {
-    data: OpenapiUtilsPage_openapiKeyKeyEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiKeyKeyEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiKeyKeyEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiOtpMobileEntry__ = {
-    data: OpenapiUtilsPage_openapiOtpMobileEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiOtpMobileEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiOtpMobileEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiPolicyPolicyEntry__ = {
-    data: OpenapiUtilsPage_openapiPolicyPolicyEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiPolicyPolicyEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiPolicyPolicyEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiRoleRoleEntry__ = {
-    data: OpenapiUtilsPage_openapiRoleRoleEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiRoleRoleEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiRoleRoleEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiSocialProviderEntry__ = {
-    data: OpenapiUtilsPage_openapiSocialProviderEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiSocialProviderEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiSocialProviderEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiUtilsPage_openapiTotpTotpEntry__ = {
-    data: OpenapiUtilsPage_openapiTotpTotpEntry_;
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiTotpTotpEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiTotpTotpEntry3e;
     ok: boolean;
 };
 
-export type OpenapiUtilsApiResponse_openapiVerifySessionInfo_ = {
+export type OpenapiUtilsApiResponse3CopenapiVerifySessionInfo3e = {
     data: OpenapiVerifySessionInfo;
     ok: boolean;
 };
@@ -1304,7 +1302,7 @@ export type OpenapiUtilsApiResponse_openapiVerifySessionInfo_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_String_ = {
+export type OpenapiUtilsPage3cString3e = {
     items: Array<string>;
     limit: number;
     next_offset?: number | null;
@@ -1315,7 +1313,7 @@ export type OpenapiUtilsPage_String_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiAdminDomainEntry_ = {
+export type OpenapiUtilsPage3CopenapiAdminDomainEntry3e = {
     items: Array<OpenapiAdminDomainEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1326,7 +1324,7 @@ export type OpenapiUtilsPage_openapiAdminDomainEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiApikeyApiKeyEntry_ = {
+export type OpenapiUtilsPage3CopenapiApikeyApiKeyEntry3e = {
     items: Array<OpenapiApikeyApiKeyEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1337,7 +1335,7 @@ export type OpenapiUtilsPage_openapiApikeyApiKeyEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiEmailEmailEntry_ = {
+export type OpenapiUtilsPage3CopenapiEmailEmailEntry3e = {
     items: Array<OpenapiEmailEmailEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1348,7 +1346,7 @@ export type OpenapiUtilsPage_openapiEmailEmailEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiIdpOAuth2ClientDto_ = {
+export type OpenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e = {
     items: Array<OpenapiIdpOAuth2ClientDto>;
     limit: number;
     next_offset?: number | null;
@@ -1359,7 +1357,7 @@ export type OpenapiUtilsPage_openapiIdpOAuth2ClientDto_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiKeyKeyEntry_ = {
+export type OpenapiUtilsPage3CopenapiKeyKeyEntry3e = {
     items: Array<OpenapiKeyKeyEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1370,7 +1368,7 @@ export type OpenapiUtilsPage_openapiKeyKeyEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiOtpMobileEntry_ = {
+export type OpenapiUtilsPage3CopenapiOtpMobileEntry3e = {
     items: Array<OpenapiOtpMobileEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1381,7 +1379,7 @@ export type OpenapiUtilsPage_openapiOtpMobileEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiPolicyPolicyEntry_ = {
+export type OpenapiUtilsPage3CopenapiPolicyPolicyEntry3e = {
     items: Array<OpenapiPolicyPolicyEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1392,7 +1390,7 @@ export type OpenapiUtilsPage_openapiPolicyPolicyEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiRoleRoleEntry_ = {
+export type OpenapiUtilsPage3CopenapiRoleRoleEntry3e = {
     items: Array<OpenapiRoleRoleEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1403,7 +1401,7 @@ export type OpenapiUtilsPage_openapiRoleRoleEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiSocialProviderEntry_ = {
+export type OpenapiUtilsPage3CopenapiSocialProviderEntry3e = {
     items: Array<OpenapiSocialProviderEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1414,7 +1412,7 @@ export type OpenapiUtilsPage_openapiSocialProviderEntry_ = {
  * Pagination envelope for list endpoints. `next_offset` is `Some` only when
  * more rows follow this page, so clients can loop without a total count.
  */
-export type OpenapiUtilsPage_openapiTotpTotpEntry_ = {
+export type OpenapiUtilsPage3CopenapiTotpTotpEntry3e = {
     items: Array<OpenapiTotpTotpEntry>;
     limit: number;
     next_offset?: number | null;
@@ -1480,7 +1478,7 @@ export type OpenapiOidcExtSelfDeleteClientResponses = {
     /**
      * Client deactivated
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiOidcExtSelfDeleteClientResponse = OpenapiOidcExtSelfDeleteClientResponses[keyof OpenapiOidcExtSelfDeleteClientResponses];
@@ -1518,7 +1516,7 @@ export type OpenapiOidcExtSelfListClientsResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e3e;
 };
 
 export type OpenapiOidcExtSelfListClientsResponse = OpenapiOidcExtSelfListClientsResponses[keyof OpenapiOidcExtSelfListClientsResponses];
@@ -1551,7 +1549,7 @@ export type OpenapiOidcExtSelfRegisterClientResponses = {
     /**
      * Client registered; data carries the new client_id and, for confidential clients only, the plaintext secret ONCE
      */
-    200: OpenapiUtilsApiResponse_openapiOidcExtSelfServiceRegistered_;
+    200: OpenapiUtilsApiResponse3CopenapiOidcExtSelfServiceRegistered3e;
 };
 
 export type OpenapiOidcExtSelfRegisterClientResponse = OpenapiOidcExtSelfRegisterClientResponses[keyof OpenapiOidcExtSelfRegisterClientResponses];
@@ -1584,7 +1582,7 @@ export type OpenapiOidcExtSelfUpdateClientResponses = {
     /**
      * Client updated
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiOidcExtSelfUpdateClientResponse = OpenapiOidcExtSelfUpdateClientResponses[keyof OpenapiOidcExtSelfUpdateClientResponses];
@@ -1634,7 +1632,7 @@ export type OpenapiApikeyAdminListResponses = {
     /**
      * The target user's API keys
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiApikeyApiKeyEntry3e3e;
 };
 
 export type OpenapiApikeyAdminListResponse = OpenapiApikeyAdminListResponses[keyof OpenapiApikeyAdminListResponses];
@@ -1679,7 +1677,7 @@ export type OpenapiApikeyAdminMintResponses = {
     /**
      * API key minted
      */
-    200: OpenapiUtilsApiResponse_openapiApikeyApiKeyData_;
+    200: OpenapiUtilsApiResponse3CopenapiApikeyApiKeyData3e;
 };
 
 export type OpenapiApikeyAdminMintResponse = OpenapiApikeyAdminMintResponses[keyof OpenapiApikeyAdminMintResponses];
@@ -1720,7 +1718,7 @@ export type OpenapiApikeyAdminRevokeResponses = {
     /**
      * API key revoked
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiApikeyAdminRevokeResponse = OpenapiApikeyAdminRevokeResponses[keyof OpenapiApikeyAdminRevokeResponses];
@@ -1745,7 +1743,7 @@ export type OpenapiCaptchaConfigResponses = {
     /**
      * Current configuration
      */
-    200: OpenapiUtilsApiResponse_openapiCaptchaCaptchaTenantConfig_;
+    200: OpenapiUtilsApiResponse3CopenapiCaptchaCaptchaTenantConfig3e;
 };
 
 export type OpenapiCaptchaConfigResponse = OpenapiCaptchaConfigResponses[keyof OpenapiCaptchaConfigResponses];
@@ -1770,7 +1768,7 @@ export type OpenapiCaptchaSetConfigResponses = {
     /**
      * Configuration updated
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiCaptchaSetConfigResponse = OpenapiCaptchaSetConfigResponses[keyof OpenapiCaptchaSetConfigResponses];
@@ -1795,7 +1793,7 @@ export type OpenapiAdminDomainChallengeResponses = {
     /**
      * The challenge record
      */
-    200: OpenapiUtilsApiResponse_openapiAdminChallengeRecord_;
+    200: OpenapiUtilsApiResponse3CopenapiAdminChallengeRecord3e;
 };
 
 export type OpenapiAdminDomainChallengeResponse = OpenapiAdminDomainChallengeResponses[keyof OpenapiAdminDomainChallengeResponses];
@@ -1820,7 +1818,7 @@ export type OpenapiAdminAddDomainResponses = {
     /**
      * Domain created (verified or pending)
      */
-    200: OpenapiUtilsApiResponse_openapiAdminAddDomainResponse_;
+    200: OpenapiUtilsApiResponse3CopenapiAdminAddDomainResponse3e;
 };
 
 export type OpenapiAdminAddDomainResponse2 = OpenapiAdminAddDomainResponses[keyof OpenapiAdminAddDomainResponses];
@@ -1845,7 +1843,7 @@ export type OpenapiAdminDeleteDomainResponses = {
     /**
      * Domain removed successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiAdminDeleteDomainResponse = OpenapiAdminDeleteDomainResponses[keyof OpenapiAdminDeleteDomainResponses];
@@ -1879,7 +1877,7 @@ export type OpenapiAdminAllDomainsResponses = {
     /**
      * All domains of the tenant with their verification state
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiAdminDomainEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiAdminDomainEntry3e3e;
 };
 
 export type OpenapiAdminAllDomainsResponse = OpenapiAdminAllDomainsResponses[keyof OpenapiAdminAllDomainsResponses];
@@ -1904,7 +1902,7 @@ export type OpenapiAdminDomainVerifyResponses = {
     /**
      * Domain verified and routed
      */
-    200: OpenapiUtilsApiResponse_openapiAdminDomainStateResponse_;
+    200: OpenapiUtilsApiResponse3CopenapiAdminDomainStateResponse3e;
 };
 
 export type OpenapiAdminDomainVerifyResponse = OpenapiAdminDomainVerifyResponses[keyof OpenapiAdminDomainVerifyResponses];
@@ -1941,7 +1939,7 @@ export type OpenapiDriverAdminEmailDriverDeleteResponses = {
     /**
      * Mail driver deleted
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiDriverAdminEmailDriverDeleteResponse = OpenapiDriverAdminEmailDriverDeleteResponses[keyof OpenapiDriverAdminEmailDriverDeleteResponses];
@@ -1978,7 +1976,7 @@ export type OpenapiDriverAdminEmailDriverGetResponses = {
     /**
      * The stored driver config
      */
-    200: OpenapiUtilsApiResponse_openapiDriverEmailDriverData_;
+    200: OpenapiUtilsApiResponse3CopenapiDriverEmailDriverData3e;
 };
 
 export type OpenapiDriverAdminEmailDriverGetResponse = OpenapiDriverAdminEmailDriverGetResponses[keyof OpenapiDriverAdminEmailDriverGetResponses];
@@ -2015,7 +2013,7 @@ export type OpenapiDriverAdminEmailDriverSetResponses = {
     /**
      * Mail driver stored
      */
-    200: OpenapiUtilsApiResponse_openapiDriverEmailDriverData_;
+    200: OpenapiUtilsApiResponse3CopenapiDriverEmailDriverData3e;
 };
 
 export type OpenapiDriverAdminEmailDriverSetResponse = OpenapiDriverAdminEmailDriverSetResponses[keyof OpenapiDriverAdminEmailDriverSetResponses];
@@ -2090,7 +2088,7 @@ export type OpenapiEmailListEmailsResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiEmailEmailEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiEmailEmailEntry3e3e;
 };
 
 export type OpenapiEmailListEmailsResponse = OpenapiEmailListEmailsResponses[keyof OpenapiEmailListEmailsResponses];
@@ -2161,7 +2159,7 @@ export type OpenapiKeyAddKeyResponses = {
     /**
      * Scope created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiKeyAddKeyResponse = OpenapiKeyAddKeyResponses[keyof OpenapiKeyAddKeyResponses];
@@ -2190,7 +2188,7 @@ export type OpenapiKeyDeleteKeyResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiKeyDeleteKeyResponse = OpenapiKeyDeleteKeyResponses[keyof OpenapiKeyDeleteKeyResponses];
@@ -2215,7 +2213,7 @@ export type OpenapiKeyJwksResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_Value_;
+    200: OpenapiUtilsApiResponse3cValue3e;
 };
 
 export type OpenapiKeyJwksResponse = OpenapiKeyJwksResponses[keyof OpenapiKeyJwksResponses];
@@ -2249,7 +2247,7 @@ export type OpenapiKeyAllKeysResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiKeyKeyEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiKeyKeyEntry3e3e;
 };
 
 export type OpenapiKeyAllKeysResponse = OpenapiKeyAllKeysResponses[keyof OpenapiKeyAllKeysResponses];
@@ -2278,7 +2276,7 @@ export type OpenapiKeyRetireKeyResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiKeyRetireKeyResponse = OpenapiKeyRetireKeyResponses[keyof OpenapiKeyRetireKeyResponses];
@@ -2406,7 +2404,7 @@ export type OpenapiOtpListMobilesResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiOtpMobileEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiOtpMobileEntry3e3e;
 };
 
 export type OpenapiOtpListMobilesResponse = OpenapiOtpListMobilesResponses[keyof OpenapiOtpListMobilesResponses];
@@ -2473,7 +2471,7 @@ export type OpenapiIdpNewOauth2ClientResponses = {
     /**
      * Client created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiIdpNewOauth2ClientResponse = OpenapiIdpNewOauth2ClientResponses[keyof OpenapiIdpNewOauth2ClientResponses];
@@ -2498,7 +2496,7 @@ export type OpenapiIdpDeleteOauth2ClientResponses = {
     /**
      * Client deactivated
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiIdpDeleteOauth2ClientResponse = OpenapiIdpDeleteOauth2ClientResponses[keyof OpenapiIdpDeleteOauth2ClientResponses];
@@ -2532,7 +2530,7 @@ export type OpenapiIdpListOauth2ClientsResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiIdpOAuth2ClientDto__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e3e;
 };
 
 export type OpenapiIdpListOauth2ClientsResponse = OpenapiIdpListOauth2ClientsResponses[keyof OpenapiIdpListOauth2ClientsResponses];
@@ -2557,7 +2555,7 @@ export type OpenapiOidcExtSetClientMetaResponses = {
     /**
      * Metadata saved
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiOidcExtSetClientMetaResponse = OpenapiOidcExtSetClientMetaResponses[keyof OpenapiOidcExtSetClientMetaResponses];
@@ -2582,7 +2580,7 @@ export type OpenapiIdpReactivateOauth2ClientResponses = {
     /**
      * Client re-activated
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiIdpReactivateOauth2ClientResponse = OpenapiIdpReactivateOauth2ClientResponses[keyof OpenapiIdpReactivateOauth2ClientResponses];
@@ -2607,7 +2605,7 @@ export type OpenapiIdpRotateOauth2ClientSecretResponses = {
     /**
      * Secret rotated
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiIdpRotateOauth2ClientSecretResponse = OpenapiIdpRotateOauth2ClientSecretResponses[keyof OpenapiIdpRotateOauth2ClientSecretResponses];
@@ -2632,7 +2630,7 @@ export type OpenapiIdpOauth2ClientSnippetResponses = {
     /**
      * Success — `oauth2_clients = [...]` TOML snippet
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiIdpOauth2ClientSnippetResponse = OpenapiIdpOauth2ClientSnippetResponses[keyof OpenapiIdpOauth2ClientSnippetResponses];
@@ -2657,7 +2655,7 @@ export type OpenapiOidcExtOidcConfigResponses = {
     /**
      * Current configuration
      */
-    200: OpenapiUtilsApiResponse_openapiOidcExtOidcTenantConfig_;
+    200: OpenapiUtilsApiResponse3CopenapiOidcExtOidcTenantConfig3e;
 };
 
 export type OpenapiOidcExtOidcConfigResponse = OpenapiOidcExtOidcConfigResponses[keyof OpenapiOidcExtOidcConfigResponses];
@@ -2682,7 +2680,7 @@ export type OpenapiOidcExtSetOidcConfigResponses = {
     /**
      * Configuration updated
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiOidcExtSetOidcConfigResponse = OpenapiOidcExtSetOidcConfigResponses[keyof OpenapiOidcExtSetOidcConfigResponses];
@@ -2715,7 +2713,7 @@ export type OpenapiPasskeyDeactivateResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiPasskeyDeactivateResponse = OpenapiPasskeyDeactivateResponses[keyof OpenapiPasskeyDeactivateResponses];
@@ -2744,7 +2742,7 @@ export type OpenapiPolicyAddPolicyResponses = {
     /**
      * Policy created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiPolicyAddPolicyResponse = OpenapiPolicyAddPolicyResponses[keyof OpenapiPolicyAddPolicyResponses];
@@ -2773,7 +2771,7 @@ export type OpenapiPolicyDeletePolicyResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiPolicyDeletePolicyResponse = OpenapiPolicyDeletePolicyResponses[keyof OpenapiPolicyDeletePolicyResponses];
@@ -2807,7 +2805,7 @@ export type OpenapiPolicyAllPoliciesResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiPolicyPolicyEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiPolicyPolicyEntry3e3e;
 };
 
 export type OpenapiPolicyAllPoliciesResponse = OpenapiPolicyAllPoliciesResponses[keyof OpenapiPolicyAllPoliciesResponses];
@@ -2832,7 +2830,7 @@ export type OpenapiPolicySnippetResponses = {
     /**
      * Success — `policies = [...]` TOML snippet
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiPolicySnippetResponse = OpenapiPolicySnippetResponses[keyof OpenapiPolicySnippetResponses];
@@ -2857,7 +2855,7 @@ export type OpenapiSocialAddProviderResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiSocialAddProviderResponse = OpenapiSocialAddProviderResponses[keyof OpenapiSocialAddProviderResponses];
@@ -2882,7 +2880,7 @@ export type OpenapiSocialDcrRegisterResponses = {
     /**
      * Success — provider created
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiSocialDcrRegisterResponse = OpenapiSocialDcrRegisterResponses[keyof OpenapiSocialDcrRegisterResponses];
@@ -2907,7 +2905,7 @@ export type OpenapiSocialRemoveProviderResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiSocialRemoveProviderResponse = OpenapiSocialRemoveProviderResponses[keyof OpenapiSocialRemoveProviderResponses];
@@ -2941,7 +2939,7 @@ export type OpenapiSocialAllProvidersResponses = {
     /**
      * Success — client_secret is write-only and never returned (G-147)
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiSocialProviderEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiSocialProviderEntry3e3e;
 };
 
 export type OpenapiSocialAllProvidersResponse = OpenapiSocialAllProvidersResponses[keyof OpenapiSocialAllProvidersResponses];
@@ -2966,7 +2964,7 @@ export type OpenapiSocialSocialPresetsResponses = {
     /**
      * Preset IdPs
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_openapiConfigProviderPreset__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3CopenapiConfigProviderPreset3e3e;
 };
 
 export type OpenapiSocialSocialPresetsResponse = OpenapiSocialSocialPresetsResponses[keyof OpenapiSocialSocialPresetsResponses];
@@ -2991,7 +2989,7 @@ export type OpenapiSocialProviderSnippetResponses = {
     /**
      * Success — `providers = [...]` TOML snippet
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiSocialProviderSnippetResponse = OpenapiSocialProviderSnippetResponses[keyof OpenapiSocialProviderSnippetResponses];
@@ -3024,7 +3022,7 @@ export type OpenapiRoleAddRoleResponses = {
     /**
      * Role created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiRoleAddRoleResponse = OpenapiRoleAddRoleResponses[keyof OpenapiRoleAddRoleResponses];
@@ -3053,7 +3051,7 @@ export type OpenapiRoleDeleteRoleResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiRoleDeleteRoleResponse = OpenapiRoleDeleteRoleResponses[keyof OpenapiRoleDeleteRoleResponses];
@@ -3087,7 +3085,7 @@ export type OpenapiRoleAllRolesResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiRoleRoleEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiRoleRoleEntry3e3e;
 };
 
 export type OpenapiRoleAllRolesResponse = OpenapiRoleAllRolesResponses[keyof OpenapiRoleAllRolesResponses];
@@ -3112,7 +3110,7 @@ export type OpenapiProvisionProvisioningStatusResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetStatus__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3CopenapiProvisionScimTargetStatus3e3e;
 };
 
 export type OpenapiProvisionProvisioningStatusResponse = OpenapiProvisionProvisioningStatusResponses[keyof OpenapiProvisionProvisioningStatusResponses];
@@ -3137,7 +3135,7 @@ export type OpenapiProvisionSyncProvisioningResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiProvisionSyncProvisioningResponse = OpenapiProvisionSyncProvisioningResponses[keyof OpenapiProvisionSyncProvisioningResponses];
@@ -3162,7 +3160,7 @@ export type OpenapiProvisionCreateTargetResponses = {
     /**
      * Success — target created
      */
-    200: OpenapiUtilsApiResponse_openapiProvisionScimTargetEntry_;
+    200: OpenapiUtilsApiResponse3CopenapiProvisionScimTargetEntry3e;
 };
 
 export type OpenapiProvisionCreateTargetResponse = OpenapiProvisionCreateTargetResponses[keyof OpenapiProvisionCreateTargetResponses];
@@ -3187,7 +3185,7 @@ export type OpenapiProvisionDeleteTargetResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiProvisionDeleteTargetResponse = OpenapiProvisionDeleteTargetResponses[keyof OpenapiProvisionDeleteTargetResponses];
@@ -3212,7 +3210,7 @@ export type OpenapiProvisionListTargetsResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_openapiProvisionScimTargetEntry__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3CopenapiProvisionScimTargetEntry3e3e;
 };
 
 export type OpenapiProvisionListTargetsResponse = OpenapiProvisionListTargetsResponses[keyof OpenapiProvisionListTargetsResponses];
@@ -3237,7 +3235,7 @@ export type OpenapiProvisionSetTargetEnabledResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiProvisionSetTargetEnabledResponse = OpenapiProvisionSetTargetEnabledResponses[keyof OpenapiProvisionSetTargetEnabledResponses];
@@ -3262,7 +3260,7 @@ export type OpenapiProvisionTestTargetResponses = {
     /**
      * Success — reachable
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiProvisionTestTargetResponse = OpenapiProvisionTestTargetResponses[keyof OpenapiProvisionTestTargetResponses];
@@ -3291,7 +3289,7 @@ export type OpenapiProvisionUpdateTargetSecretResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiProvisionUpdateTargetSecretResponse = OpenapiProvisionUpdateTargetSecretResponses[keyof OpenapiProvisionUpdateTargetSecretResponses];
@@ -3328,7 +3326,7 @@ export type OpenapiDriverAdminSmsDriverDeleteResponses = {
     /**
      * SMS driver deleted
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiDriverAdminSmsDriverDeleteResponse = OpenapiDriverAdminSmsDriverDeleteResponses[keyof OpenapiDriverAdminSmsDriverDeleteResponses];
@@ -3365,7 +3363,7 @@ export type OpenapiDriverAdminSmsDriverGetResponses = {
     /**
      * The stored driver config
      */
-    200: OpenapiUtilsApiResponse_openapiDriverSmsDriverData_;
+    200: OpenapiUtilsApiResponse3CopenapiDriverSmsDriverData3e;
 };
 
 export type OpenapiDriverAdminSmsDriverGetResponse = OpenapiDriverAdminSmsDriverGetResponses[keyof OpenapiDriverAdminSmsDriverGetResponses];
@@ -3402,7 +3400,7 @@ export type OpenapiDriverAdminSmsDriverSetResponses = {
     /**
      * SMS driver stored
      */
-    200: OpenapiUtilsApiResponse_openapiDriverSmsDriverData_;
+    200: OpenapiUtilsApiResponse3CopenapiDriverSmsDriverData3e;
 };
 
 export type OpenapiDriverAdminSmsDriverSetResponse = OpenapiDriverAdminSmsDriverSetResponses[keyof OpenapiDriverAdminSmsDriverSetResponses];
@@ -3435,7 +3433,7 @@ export type OpenapiSocialAllOauth2Responses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_openapiSocialIdentityEntry__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3CopenapiSocialIdentityEntry3e3e;
 };
 
 export type OpenapiSocialAllOauth2Response = OpenapiSocialAllOauth2Responses[keyof OpenapiSocialAllOauth2Responses];
@@ -3491,7 +3489,7 @@ export type OpenapiAdminNewTenantResponses = {
     /**
      * Tenant created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiAdminNewTenantResponse = OpenapiAdminNewTenantResponses[keyof OpenapiAdminNewTenantResponses];
@@ -3516,7 +3514,7 @@ export type OpenapiAdminRemoveTenantResponses = {
     /**
      * Tenant deleted successfully
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiAdminRemoveTenantResponse = OpenapiAdminRemoveTenantResponses[keyof OpenapiAdminRemoveTenantResponses];
@@ -3550,7 +3548,7 @@ export type OpenapiAdminAllTenantsResponses = {
     /**
      * All tenant names
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_String__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3cString3e3e;
 };
 
 export type OpenapiAdminAllTenantsResponse = OpenapiAdminAllTenantsResponses[keyof OpenapiAdminAllTenantsResponses];
@@ -3592,7 +3590,7 @@ export type OpenapiTotpListTotpResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiTotpTotpEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiTotpTotpEntry3e3e;
 };
 
 export type OpenapiTotpListTotpResponse = OpenapiTotpListTotpResponses[keyof OpenapiTotpListTotpResponses];
@@ -3625,7 +3623,7 @@ export type OpenapiTotpRemoveTotpResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiTotpRemoveTotpResponse = OpenapiTotpRemoveTotpResponses[keyof OpenapiTotpRemoveTotpResponses];
@@ -3658,7 +3656,7 @@ export type OpenapiUserActivateUserResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserActivateUserResponse = OpenapiUserActivateUserResponses[keyof OpenapiUserActivateUserResponses];
@@ -3683,7 +3681,7 @@ export type OpenapiUserActivateSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserActivateSelfResponse = OpenapiUserActivateSelfResponses[keyof OpenapiUserActivateSelfResponses];
@@ -3712,7 +3710,7 @@ export type OpenapiUserAddRoleResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserAddRoleResponse = OpenapiUserAddRoleResponses[keyof OpenapiUserAddRoleResponses];
@@ -3737,7 +3735,7 @@ export type OpenapiUserAddUserResponses = {
     /**
      * User created successfully
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserAddUserResponse = OpenapiUserAddUserResponses[keyof OpenapiUserAddUserResponses];
@@ -3762,7 +3760,7 @@ export type OpenapiUserDefaultRolesResponses = {
     /**
      * Current default-role set
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_String__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3cString3e3e;
 };
 
 export type OpenapiUserDefaultRolesResponse = OpenapiUserDefaultRolesResponses[keyof OpenapiUserDefaultRolesResponses];
@@ -3791,7 +3789,7 @@ export type OpenapiUserSetDefaultRolesResponses = {
     /**
      * Default-role set updated
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserSetDefaultRolesResponse = OpenapiUserSetDefaultRolesResponses[keyof OpenapiUserSetDefaultRolesResponses];
@@ -3824,7 +3822,7 @@ export type OpenapiUserDeleteUserResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserDeleteUserResponse = OpenapiUserDeleteUserResponses[keyof OpenapiUserDeleteUserResponses];
@@ -3849,7 +3847,7 @@ export type OpenapiUserDeleteSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserDeleteSelfResponse = OpenapiUserDeleteSelfResponses[keyof OpenapiUserDeleteSelfResponses];
@@ -3883,7 +3881,7 @@ export type OpenapiUserAllUsersResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_String__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3cString3e3e;
 };
 
 export type OpenapiUserAllUsersResponse = OpenapiUserAllUsersResponses[keyof OpenapiUserAllUsersResponses];
@@ -3912,7 +3910,7 @@ export type OpenapiUserRemoveRoleResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiUserRemoveRoleResponse = OpenapiUserRemoveRoleResponses[keyof OpenapiUserRemoveRoleResponses];
@@ -3942,7 +3940,7 @@ export type OpenapiUserUserRolesResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_allocVecVec_String__;
+    200: OpenapiUtilsApiResponse3CallocVecVec3cString3e3e;
 };
 
 export type OpenapiUserUserRolesResponse = OpenapiUserUserRolesResponses[keyof OpenapiUserUserRolesResponses];
@@ -3980,7 +3978,7 @@ export type OpenapiApikeyListResponses = {
     /**
      * The session owner's API keys
      */
-    200: OpenapiUtilsApiResponse_openapiUtilsPage_openapiApikeyApiKeyEntry__;
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiApikeyApiKeyEntry3e3e;
 };
 
 export type OpenapiApikeyListResponse = OpenapiApikeyListResponses[keyof OpenapiApikeyListResponses];
@@ -4021,7 +4019,7 @@ export type OpenapiApikeyMintResponses = {
     /**
      * API key minted
      */
-    200: OpenapiUtilsApiResponse_openapiApikeyApiKeyData_;
+    200: OpenapiUtilsApiResponse3CopenapiApikeyApiKeyData3e;
 };
 
 export type OpenapiApikeyMintResponse = OpenapiApikeyMintResponses[keyof OpenapiApikeyMintResponses];
@@ -4062,7 +4060,7 @@ export type OpenapiApikeyRevokeResponses = {
     /**
      * API key revoked
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiApikeyRevokeResponse = OpenapiApikeyRevokeResponses[keyof OpenapiApikeyRevokeResponses];
@@ -4180,7 +4178,7 @@ export type OpenapiEmailRemoveSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiEmailRemoveSelfResponse = OpenapiEmailRemoveSelfResponses[keyof OpenapiEmailRemoveSelfResponses];
@@ -4264,7 +4262,7 @@ export type OpenapiVerifyLogoutResponses = {
     /**
      * Authorized
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiVerifyLogoutResponse = OpenapiVerifyLogoutResponses[keyof OpenapiVerifyLogoutResponses];
@@ -4355,7 +4353,7 @@ export type OpenapiOtpRemoveSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiOtpRemoveSelfResponse = OpenapiOtpRemoveSelfResponses[keyof OpenapiOtpRemoveSelfResponses];
@@ -4449,7 +4447,7 @@ export type OpenapiPasskeyRemoveResponses = {
     /**
      * Passkeys deactivated
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiPasskeyRemoveResponse = OpenapiPasskeyRemoveResponses[keyof OpenapiPasskeyRemoveResponses];
@@ -4495,7 +4493,7 @@ export type OpenapiPasskeyVerifyResponses = {
     /**
      * Login successful
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiPasskeyVerifyResponse = OpenapiPasskeyVerifyResponses[keyof OpenapiPasskeyVerifyResponses];
@@ -4520,7 +4518,7 @@ export type OpenapiVerifyRefreshResponses = {
     /**
      * Authorized
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiVerifyRefreshResponse = OpenapiVerifyRefreshResponses[keyof OpenapiVerifyRefreshResponses];
@@ -4545,7 +4543,7 @@ export type OpenapiVerifySessionInfoResponses = {
     /**
      * Session info
      */
-    200: OpenapiUtilsApiResponse_openapiVerifySessionInfo_;
+    200: OpenapiUtilsApiResponse3CopenapiVerifySessionInfo3e;
 };
 
 export type OpenapiVerifySessionInfoResponse = OpenapiVerifySessionInfoResponses[keyof OpenapiVerifySessionInfoResponses];
@@ -4599,7 +4597,7 @@ export type OpenapiSocialUnlinkSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiSocialUnlinkSelfResponse = OpenapiSocialUnlinkSelfResponses[keyof OpenapiSocialUnlinkSelfResponses];
@@ -4625,7 +4623,7 @@ export type OpenapiSocialLinkErrors = {
 
 export type OpenapiSocialLinkError = OpenapiSocialLinkErrors[keyof OpenapiSocialLinkErrors];
 
-export type OpenapiSocialLink2Data = {
+export type OpenapiSocialLink506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F6C696E6bData = {
     body?: never;
     path: {
         /**
@@ -4637,14 +4635,14 @@ export type OpenapiSocialLink2Data = {
     url: '/api/v1/auth/social/{id}/link';
 };
 
-export type OpenapiSocialLink2Errors = {
+export type OpenapiSocialLink506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F6C696E6bErrors = {
     /**
      * No valid session
      */
     401: OpenapiUtilsApiProblem;
 };
 
-export type OpenapiSocialLink2Error = OpenapiSocialLink2Errors[keyof OpenapiSocialLink2Errors];
+export type OpenapiSocialLink506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F6C696E6bError = OpenapiSocialLink506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F6C696E6bErrors[keyof OpenapiSocialLink506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F6C696E6bErrors];
 
 export type OpenapiSocialRequestData = {
     body?: never;
@@ -4658,7 +4656,7 @@ export type OpenapiSocialRequestData = {
     url: '/api/v1/auth/social/{id}/request';
 };
 
-export type OpenapiSocialRequest2Data = {
+export type OpenapiSocialRequest506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F72657175657374Data = {
     body?: never;
     path: {
         /**
@@ -4690,7 +4688,7 @@ export type OpenapiSocialVerifyErrors = {
     401: unknown;
 };
 
-export type OpenapiSocialVerify2Data = {
+export type OpenapiSocialVerify506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F766572696679Data = {
     body?: never;
     path: {
         id: string;
@@ -4699,7 +4697,7 @@ export type OpenapiSocialVerify2Data = {
     url: '/api/v1/auth/social/{id}/verify';
 };
 
-export type OpenapiSocialVerify2Errors = {
+export type OpenapiSocialVerify506F73743A2F6170692F76312F617574682F736F6369616C2F7B69647D2F766572696679Errors = {
     /**
      * Missing code/state, invalid or expired state, or exchange/user failure
      */
@@ -4792,7 +4790,7 @@ export type OpenapiTotpRemoveSelfResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse____;
+    200: OpenapiUtilsApiResponse3c28293e;
 };
 
 export type OpenapiTotpRemoveSelfResponse = OpenapiTotpRemoveSelfResponses[keyof OpenapiTotpRemoveSelfResponses];
@@ -4821,7 +4819,7 @@ export type OpenapiTotpVerifyResponses = {
     /**
      * Success
      */
-    200: OpenapiUtilsApiResponse_String_;
+    200: OpenapiUtilsApiResponse3cString3e;
 };
 
 export type OpenapiTotpVerifyResponse = OpenapiTotpVerifyResponses[keyof OpenapiTotpVerifyResponses];
@@ -4847,21 +4845,21 @@ export type OpenapiVerifyVerifyResponses = {
     200: unknown;
 };
 
-export type OpenapiVerifyVerify2Data = {
+export type OpenapiVerifyVerify506F73743A2F6170692F76312F617574682F766572696679Data = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/auth/verify';
 };
 
-export type OpenapiVerifyVerify2Errors = {
+export type OpenapiVerifyVerify506F73743A2F6170692F76312F617574682F766572696679Errors = {
     /**
      * Unauthorized
      */
     401: unknown;
 };
 
-export type OpenapiVerifyVerify2Responses = {
+export type OpenapiVerifyVerify506F73743A2F6170692F76312F617574682F766572696679Responses = {
     /**
      * Authorized
      */
