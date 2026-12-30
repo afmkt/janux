@@ -13,7 +13,7 @@ import type { MantineThemeOverride } from '@mantine/core'
 // `brand.css` defines. The fields below are Mantine's JS-side runtime config
 // (radius, the default color NAME components resolve through); retheming is
 // done by editing `--janux-primary` in the brand slot, not here. See
-// docs/customization.md (Build contract / Brand model).
+// docs/frontend-customization.md (Build contract / Brand model).
 export const mantineTheme: MantineThemeOverride = {
   primaryColor: 'grape',
   primaryShade: 6,

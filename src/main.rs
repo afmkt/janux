@@ -70,7 +70,7 @@ enum Commands {
     /// (the server does NOT start). DIR is the tenant-level `pages_dir` root:
     /// root-level files are inherited by every domain, `{DIR}/{domain-id}/`
     /// subdirs customize one (name equal to the domain id exactly — see
-    /// docs/customization.md). Prune to the files you want to override;
+    /// docs/frontend-customization.md). Prune to the files you want to override;
     /// serving is per-file with embedded fallback.
     DumpFrontend {
         /// Target directory (created if missing; existing files overwritten)

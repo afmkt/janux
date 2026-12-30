@@ -244,7 +244,7 @@ pub fn read_chain(pages: Option<&DomainPages>, rel: &str, embeds: &[Vec<u8>]) ->
 
 /// The locale tags an override chain (plus the shipped `i18n/*.json` embed)
 /// actually provides — the generated index behind `/i18n/index.json`. File
-/// presence IS the availability list (docs/customization.md, #9 resolved):
+/// presence IS the availability list (docs/frontend-customization.md, #9 resolved):
 /// dropping `i18n/de.json` into the tree adds German with no config and no
 /// restart. The domain tier and the root tier are unioned, plus every locale
 /// embedded in the frontend dist (`en` today).
@@ -434,7 +434,7 @@ pub fn check_drift(tenant: &str, dir: &Path) {
 /// insensitive ones the OS resolves the variant itself), or a leftover from
 /// a deleted domain, and its files will never be served. Surfacing them is
 /// a boot WARN, never a failure: janux is fully usable without any subdir
-/// (docs/customization.md, issue #11(b)) — and the inverse case (a domain
+/// (docs/frontend-customization.md, issue #11(b)) — and the inverse case (a domain
 /// with no subdir) is the normal state and stays silent. Hidden dirs
 /// (tooling, VCS) are skipped; root-level FILES are legitimate tenant-wide
 /// overrides, never orphans; RESERVED dirs (the locale slot, `i18n/`) are

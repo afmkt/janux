@@ -11,7 +11,7 @@
  * Customize: `janux dump-frontend <dir>`, edit a fork of this file, declare
  * the root with `pages_dir` on the tenant in janux.toml, restart. Serving is
  * per-file and read per request — edits land on reload, no rebuild. See
- * docs/customization.md.
+ * docs/frontend-customization.md.
  *
  * Why a linked stylesheet and not runtime injection: janux serves under a
  * strict CSP (`style-src 'self'`, no unsafe-inline), which blocks both

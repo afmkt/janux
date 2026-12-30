@@ -49,7 +49,7 @@ impl DomainDTO {
     /// maps and never stored — there is nothing here to conflict with, and
     /// `on_conflict` does not apply to them. (`pages_dir` used to sit on
     /// this DTO; it is TENANT-level now — `crate::pages`,
-    /// docs/customization.md.)
+    /// docs/frontend-customization.md.)
     pub async fn save(&self, tenant: &mut Tenant, on_conflict: OnConflict) -> Result<()> {
         if let Ok(existing) = tenant.domain(&self.id).await {
             // `Domain.id` is a GLOBAL primary key: an existing row under a

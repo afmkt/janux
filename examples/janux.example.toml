@@ -152,7 +152,7 @@ port = 8080
 [[seed]]
 name = "localhost"
 # pages_dir — TENANT-level frontend override root (file-based config: read
-# at boot, never stored; design in docs/customization.md). Scaffold with
+# at boot, never stored; design in docs/frontend-customization.md). Scaffold with
 # `janux dump-frontend <dir>`, prune/edit, declare the root here, restart.
 # The per-file chain is {root}/{domain-id}/{file} → {root}/{file} →
 # embedded: root-level files are inherited by every domain, and a

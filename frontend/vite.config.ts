@@ -11,7 +11,7 @@ export default defineConfig({
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     // The brand theme hook (/brand.css — the shipped default theme slot,
-    // docs/customization.md Build contract) must be the LAST stylesheet in
+    // docs/frontend-customization.md Build contract) must be the LAST stylesheet in
     // <head>: Vite injects the built bundle <link> tags at the end of head,
     // so a source-HTML brand.css link would otherwise land BEFORE the
     // component CSS. Cascade order is part of the contract: bundles first,

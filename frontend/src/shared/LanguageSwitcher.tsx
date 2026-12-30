@@ -7,7 +7,7 @@ import { availableLocales, switchLanguage } from './i18n'
  * index reported (file presence = availability), labelled with their native
  * names via `Intl.DisplayNames`. Hidden below two locales — nothing to
  * choose. The pick is transient by design: no persistence, the next load
- * re-negotiates from the browser (docs/customization.md, #9).
+ * re-negotiates from the browser (docs/frontend-customization.md, #9).
  */
 export function LanguageSwitcher() {
   const { i18n } = useTranslation()

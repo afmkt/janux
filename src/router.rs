@@ -29,7 +29,7 @@ pub fn frontend() -> Router {
 
 /// The generated locale index (`/i18n/index.json`): the locale tags the
 /// domain's override chain plus the shipped embed actually provide — file
-/// presence IS the availability list (docs/customization.md, #9 resolved).
+/// presence IS the availability list (docs/frontend-customization.md, #9 resolved).
 /// Unauthenticated and cheap like the discovery documents; `no-cache` because
 /// dropping a locale file changes it immediately. An unregistered host gets
 /// the embedded list (no `pages_dir` in play).

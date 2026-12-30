@@ -577,7 +577,7 @@ impl std::ops::Deref for ServerState {
 /// `..`-free root; a root that cannot be canonicalized (missing at boot) is
 /// kept as an absolute path — per-file lookups then miss and fall back to
 /// the embedded frontend. Runs the boot-time version drift check on the
-/// ROOT, and warns (never fails — docs/customization.md #11(b)) about
+/// ROOT, and warns (never fails — docs/frontend-customization.md #11(b)) about
 /// subdirs matching no registered domain id: their files would be silently
 /// inert. `registered` is the router table's domain set at boot (seeding has
 /// already run, so it carries every seeded domain plus any runtime-added

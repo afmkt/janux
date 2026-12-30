@@ -3,7 +3,7 @@ import { initReactI18next } from 'react-i18next'
 
 /**
  * i18n runtime for the ceremony SPAs (phase 1 surface: login / consent /
- * device — docs/customization.md).
+ * device — docs/frontend-customization.md).
  *
  * The settled contract (#9, #5 resolved):
  * - availability = file presence: `/i18n/index.json` (generated server-side)

@@ -14,7 +14,7 @@ for configuration. Two things ARE mutable while janux runs, and both are
 exceptions: the mail/SMS **driver rows** (they are seed data — mutable through
 the admin API; see [Mail & SMS](#mail--sms-d2q5)) and files *inside* a
 declared `pages_dir` tree (live per-request reads; see the
-[customization guide](customization-guide.md)).
+[customization guide](frontend-customization.md)).
 
 The defining question for every setting is: **can it change while janux is
 running?** That splits everything in `janux.toml` into exactly two buckets,
@@ -488,7 +488,7 @@ unchanged.
 Three backends, each a self-contained table on the `[[seed]]` entry. Every
 backend shares the same three render fields — `from`, `template` (the body
 template name, resolved through the `pages_dir` chain — see the
-[customization guide](customization-guide.md#email)), `verify_url`.
+[customization guide](frontend-customization.md#email)), `verify_url`.
 
 ```toml
 [seed.smtp]                                # built-in relay (lettre)
@@ -730,8 +730,8 @@ at boot, never stored, and invisible to `on_conflict`:
   `/login`). `cookie_scope` is validated at boot — a malformed or too-broad
   scope fails the boot, fail-closed, exactly as it always did.
 - **`pages_dir`** — the tenant's frontend override ROOT (scaffold:
-  `janux dump-frontend <dir>`; operations guide: `docs/customization-guide.md`;
-  design: `docs/customization.md`). The per-file
+  `janux dump-frontend <dir>`; operations guide + design:
+  `docs/frontend-customization.md`, Part I / Part II). The per-file
   chain per request: `{root}/{domain-id}/{file}` → `{root}/{file}` → embedded
   frontend. Root-level files are inherited by every domain; per-domain subdirs
   must equal domain ids exactly (case-sensitive) — an unmatched subdir warns at
@@ -744,8 +744,8 @@ at boot, never stored, and invisible to `on_conflict`:
   `email-template.html` as the last-resort default. At render time the
   domain-resolved `brand.css` (`--janux-*` literal tokens, scanned generically)
   and `brand.json` (name; logo → absolute `logo_url`) are injected as the Tera
-  `brand` object, so email and pages re-brand from one place. Operations guide:
-  `docs/customization-guide.md`. Design: `docs/customization.md`.
+  `brand` object, so email and pages re-brand from one place. Operations
+  guide + design: `docs/frontend-customization.md`, Part I / Part II.
 
 The lifecycle for all of it is the same: **edit janux.toml, restart janux.**
 A tenant created at runtime (`admin/tenant/create`) has no file entry and
@@ -812,7 +812,7 @@ Order of operations, and what can stop it:
 Warnings you will see that are *not* failures: seed drift lines
 (`'<stored>' -> '<config>' (config)`), the example-key warning, and the
 `pages_dir` family (missing root, version drift, orphan subdirs — all covered
-in the [customization guide](customization-guide.md#troubleshooting)).
+in the [customization guide](frontend-customization.md#troubleshooting)).
 
 ## Day-2 operations
 
@@ -820,7 +820,7 @@ in the [customization guide](customization-guide.md#troubleshooting)).
   mail/SMS driver rows (D2), mutable at runtime through the admin
   `*-driver/*` endpoints, and files *inside* a declared `pages_dir` tree
   (live per-request reads; see the
-  [customization guide](customization-guide.md#mental-model)). Everything
+  [customization guide](frontend-customization.md#mental-model)). Everything
   else in the config is file-based; seed data is reconciled at the next boot
   per `on_conflict`.
 - **Drift is normal under `warning`.** Boot `WARN`s naming differing fields are
@@ -926,7 +926,7 @@ configuration has none (the file is the truth, read at boot):
 | `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rekey` if the database already exists |
 | panic `Can not seed data from configuraion file` | any seed error | read the error line above it: missing owner, unseeded role, bad tenant name, invalid `redirect_uri`, API-key violation |
 | Boot dies on `invalid cookie_scope at domain …` | malformed/too-broad/non-covering scope | rules: ≥2 valid DNS labels, no edge dots, must cover the domain, must not equal the host — or leave it unset |
-| Boot dies on `invalid email template at domain …` | Tera syntax error in the configured template | fix the template (see [customization guide](customization-guide.md#email)) |
+| Boot dies on `invalid email template at domain …` | Tera syntax error in the configured template | fix the template (see [customization guide](frontend-customization.md#email)) |
 | `WARN … '<stored>' -> '<config>' (config)` lines | seed drift under `warning` | intended behavior; choose `update`, delete the row, or accept |
 | `No mail backend configured` at login | no `[seed.*]` mail table (or `mail_backend` names an unconfigured one) | configure one backend; check priority vs `mail_backend` |
 | Seeded admin can't receive magic links | user seeded without `email`, or drift-not-applied | add `email`, restart under `on_conflict = "update"` |
@@ -964,7 +964,7 @@ configuration has none (the file is the truth, read at boot):
 
 | Thing | Where |
 |---|---|
-| Theming/branding/languages/email customization | [`customization-guide.md`](customization-guide.md) |
+| Theming/branding/languages/email customization | [`frontend-customization.md`](frontend-customization.md) — Part I operator guide, Part II design |
 | Annotated starting template | example template `janux.example.toml` |
 | Env vars | [`.env.example`](../.env.example) (documentation — not autoloaded) |
 | Config loading & merge | `src/server.rs` (`JanuxConfig::load_from`) |

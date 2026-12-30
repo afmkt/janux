@@ -330,7 +330,7 @@ struct EmailResponse {
 
 /// The brand context for one send: `--janux-*` literal tokens scanned from
 /// the domain-resolved `brand.css` (the generic scan that keeps pages and
-/// email on ONE knob — docs/customization.md, Brand model) plus identity
+/// email on ONE knob — docs/frontend-customization.md, Brand model) plus identity
 /// from the resolved `brand.json`. Seeded with the neutral defaults so the
 /// shipped template renders standalone with no brand files at all; scanned
 /// tokens override the seeds.
@@ -425,7 +425,7 @@ fn resolve_brand(pages: Option<&DomainPages>) -> BrandContext {
 /// the embedded `email-template.html` as the last-resort default. Language variants
 /// are whole-template forks: email copy is markup-bound
 /// ("…expire in `<strong>15 minutes</strong>`…"), so unlike UI strings it is
-/// not extracted into flat locale keys (docs/customization.md, #6). The old
+/// not extracted into flat locale keys (docs/frontend-customization.md, #6). The old
 /// disk-first read (cwd-relative or absolute path, ahead of the chain) is
 /// gone: one loading path for pages and templates, and a configured name is
 /// now either an override-tree file or the embedded default — never an

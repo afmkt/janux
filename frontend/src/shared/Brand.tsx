@@ -4,7 +4,7 @@ import { Group, Image, Text } from '@mantine/core'
 /**
  * Shell chrome for the brand identity: renders the `/brand.json` manifest
  * (the shipped default slot — it ALWAYS resolves, embedded default or the
- * operator's fork, see docs/customization.md) as logo + product name.
+ * operator's fork, see docs/frontend-customization.md) as logo + product name.
  *
  * Collapse-when-empty rule: a failed fetch, or a manifest declaring neither
  * `name` nor `logo`, renders NOTHING — the neutral UI is never broken, it is

@@ -19,7 +19,7 @@ use serde::Deserialize;
 pub struct TenantDTO {
     name: String,
     domains: Vec<DomainDTO>,
-    /// TENANT-level frontend override ROOT (docs/customization.md): the
+    /// TENANT-level frontend override ROOT (docs/frontend-customization.md): the
     /// per-file chain `{root}/{domain-id}/{file}` → `{root}/{file}` →
     /// embedded is resolved per request. File-based config: read at boot
     /// into `ServerState::pages_dirs`, never stored, `on_conflict` does not
