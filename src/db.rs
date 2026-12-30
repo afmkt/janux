@@ -1996,6 +1996,10 @@ pub struct RekeyReport {
     /// H-6: driver `settings` blobs (mail + SMS) — the whole JSON blob is
     /// the encrypted unit and carries the backend credentials.
     pub driver_settings: usize,
+    /// SCIM outbound target bearer tokens (`ScimTarget.auth_secret`) —
+    /// encrypted at rest with the same discipline as
+    /// `SocialProvider.client_secret`.
+    pub scim_targets: usize,
     /// Rows that were still LEGACY PLAINTEXT and got upgraded to
     /// ciphertext under the new key on the way through.
     pub legacy_upgraded: usize,
@@ -2009,11 +2013,12 @@ pub struct RekeyReport {
 
 /// Re-encrypt every at-rest secret in the data dir under a NEW AES-256
 /// key (G-150): signing-key privates, social provider secrets, TOTP
-/// secrets, API-key tokens, and the driver `settings` blobs (mail + SMS
-/// credentials — H-6 completed this coverage; the doc previously claimed
-/// config-stored mail/SMS credentials that no pass ever visited). COLD
-/// operation — the server must be stopped (`Storage::init` takes the same
-/// exclusive locks the backup probe checks for).
+/// secrets, API-key tokens, SCIM target bearer tokens, and the driver
+/// `settings` blobs (mail + SMS credentials — H-6 completed this coverage;
+/// the doc previously claimed config-stored mail/SMS credentials that no
+/// pass ever visited). COLD operation — the server must be stopped
+/// (`Storage::init` takes the same exclusive locks the backup probe checks
+/// for).
 ///
 /// The OLD key is the process-wide encryption key (the caller sets it up
 /// from config before calling); the NEW key is explicit because the
@@ -2225,6 +2230,47 @@ pub async fn rekey_data_dir(
             .exec(&mut tenant.database)
             .await?;
             report.driver_settings += 1;
+            if was_legacy {
+                report.legacy_upgraded += 1;
+            }
+        }
+
+        // SCIM outbound target bearer tokens (ScimTarget.auth_secret) —
+        // encrypted at rest with the same discipline as
+        // SocialProvider.client_secret, so the same skip-and-report /
+        // legacy-upgrade rules apply. Tenant-scoped by `tenant_id`.
+        let scim_rows: Vec<crate::provision::ScimTarget> =
+            crate::provision::ScimTarget::filter(
+                crate::provision::ScimTarget::fields()
+                    .tenant_id()
+                    .eq(&tenant_name),
+            )
+            .exec(&mut tenant.database)
+            .await?;
+        for row in scim_rows {
+            // M-8: skip-and-report undecryptable rows (see the signing-key
+            // pass above) — never double-encrypt.
+            let (plain, was_legacy) = match crate::crypto::decrypt_stored(&row.auth_secret) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.skipped_undecryptable += 1;
+                    tracing::warn!(
+                        target: "auth::rekey",
+                        error = %e,
+                        scim_target = %row.name,
+                        tenant = %tenant_name,
+                        "SCIM target auth_secret not decryptable under the old key — skipping (is the configured old key correct?)"
+                    );
+                    continue;
+                }
+            };
+            let ct = crate::crypto::encrypt_secret_with(&new_cipher, &plain)?;
+            toasty::update!(crate::provision::ScimTarget::filter(
+                crate::provision::ScimTarget::fields().id().eq(row.id)
+            ) { auth_secret: ct })
+            .exec(&mut tenant.database)
+            .await?;
+            report.scim_targets += 1;
             if was_legacy {
                 report.legacy_upgraded += 1;
             }
@@ -4605,6 +4651,7 @@ mod tests {
     /// driver settings survive intact.
     #[tokio::test]
     async fn rekey_reencrypts_every_secret_under_the_new_key() {
+        use crate::provision::ScimTarget;
         let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
         let tmp = tempfile::tempdir().expect("tempdir");
         let new_hex = "b7".repeat(32);
@@ -4660,6 +4707,22 @@ mod tests {
                 )
                 .await
                 .expect("sms driver");
+            // The SCIM outbound target secret (auth_secret) — the same
+            // encryption-at-rest discipline as SocialProvider.client_secret.
+            toasty::create!(ScimTarget {
+                tenant_id: "rk".to_string(),
+                name: "rk-scim".to_string(),
+                base_url: "https://scim.example.com".to_string(),
+                auth_secret: crate::crypto::encrypt_secret("scim-token").expect("encrypt"),
+                enabled: false,
+                paused: false,
+                consecutive_failures: 0,
+                last_error: None,
+                last_sync_at: None,
+            })
+            .exec(&mut tenant.database)
+            .await
+            .expect("scim target");
         }
 
         let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
@@ -4670,6 +4733,7 @@ mod tests {
         assert_eq!(report.provider_secrets, 1);
         assert_eq!(report.api_keys, 1, "H-6: the API-key pass ran");
         assert_eq!(report.driver_settings, 2, "H-6: mail + SMS driver rows");
+        assert_eq!(report.scim_targets, 1, "the SCIM target pass ran");
 
         let cipher = crate::crypto::parse_key_hex(&new_hex).expect("cipher");
         let storage = crate::db::Storage::init(tmp.path()).await.expect("reload");
@@ -4728,6 +4792,23 @@ mod tests {
             crate::crypto::decrypt_secret_with(&cipher, &sms.settings)
                 .expect("new key decrypts sms settings"),
             r#"{"access_key_secret":"sms-token"}"#
+        );
+
+        // The SCIM target secret rides along too — the bearer token decrypts
+        // under the new key, never under the old one.
+        let scim: Vec<crate::provision::ScimTarget> =
+            crate::provision::ScimTarget::filter(
+                crate::provision::ScimTarget::fields().tenant_id().eq("rk"),
+            )
+            .exec(&mut tenant.database)
+            .await
+            .expect("scim rows");
+        assert_eq!(scim.len(), 1);
+        assert!(crate::crypto::decrypt_secret(&scim[0].auth_secret).is_err());
+        assert_eq!(
+            crate::crypto::decrypt_secret_with(&cipher, &scim[0].auth_secret)
+                .expect("new key decrypts the SCIM secret"),
+            "scim-token"
         );
     }
 

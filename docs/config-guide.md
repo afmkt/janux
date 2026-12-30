@@ -40,19 +40,20 @@ and runs with an empty tenant table (then create tenants via the admin API).
 
 ## How janux loads config
 
-Sources, in the order they merge (later wins):
+The config FILE is always passed on the command line:
 
-| # | Source | Required? | Notes |
-|---|---|---|---|
-| 1 | `janux.toml` in the working dir | optional | name overridable via `JANUX_CONFIG_FILE` |
-| 2 | `--config <file>` (repeatable) | required-if-passed | layered in the order given; a typo'd path is a hard error, not a skip |
-| 3 | `config/<RUN_ENV>` (e.g. `config/production.toml`) | optional | `RUN_ENV` defaults to `development` |
-| 4 | `JANUX__*` env vars | — | override **every** file value |
+```console
+janux --config ./janux.toml        # default when --config is omitted
+```
 
-Merge semantics: **tables merge recursively; arrays and scalars replace
-wholesale.** A `--config` overlay that declares `users = [...]` *replaces* the
-base file's entire `users` array — it does not append. The same holds for
-`domains`, `policies`, and every other list.
+One file, no layering — a typo'd path is a hard error, not a skip. The only
+env vars janux reads are `JANUX__*` field overrides, which beat every value
+from the file:
+
+| Source | Required? | Notes |
+|---|---|---|
+| `--config <file>` (default `./janux.toml`) | required | the one config file; a missing file is a boot FATAL |
+| `JANUX__*` env vars | — | override **individual** file values (highest precedence) |
 
 Env overrides nest with `__`:
 
@@ -68,13 +69,15 @@ documentation only. Set variables in the real process environment (systemd
 
 **Gotchas:**
 
-- A config *parse* error is a clean `FATAL: failed to load configuration`
-  exit with guidance — fix the TOML, janux never half-boots.
-- Precedence runs env > `config/<RUN_ENV>` > later `--config` > earlier
-  `--config` > `janux.toml`. An `JANUX__*` variable left over in a service
-  unit silently beats whatever the files say.
-- The `config/<RUN_ENV>` layer is easy to forget exists: a stray
-  `config/development.toml` in the working dir participates in every dev boot.
+- A config *parse* error (or a missing file) is a clean
+  `FATAL: failed to load configuration` exit with guidance — fix the TOML,
+  janux never half-boots.
+- A `JANUX__*` variable left over in a service unit silently beats whatever
+  the file says — stale env overrides are the classic "why is it doing that"
+  surprise.
+- The deployment mode is declared IN the config file (`run_env = "production"`),
+  not as an env var — there is no `config/<mode>` overlay layer to forget
+  about anymore.
 
 ## Platform settings (top level)
 
@@ -82,12 +85,13 @@ documentation only. Set variables in the real process environment (systemd
 |---|---|---|
 | `data_dir` | string, **required** | data home: the turso DB (`<data_dir>/janux.db`) and the ACME cert cache (`<data_dir>/acme`) |
 | `database_url` | string, optional | run against one external DB instead (`postgresql://user:pass@host:5432/janux`, `turso:`…). Every table — tenant data *and* the JWT revocation table — lives in that one instance |
-| `encryption_key` | 64 hex chars, **fatal if absent** | AES-256-GCM key for everything at rest: signing-key privates, social provider secrets, TOTP secrets, mail/SMS keys, API-key tokens |
+| `encryption_key` | 64 hex chars, **fatal if absent** | AES-256-GCM key for everything at rest: signing-key privates, social provider secrets, TOTP secrets, mail/SMS keys, API-key tokens, SCIM target secrets |
+| `run_env` | string, optional | deployment environment name. `"production"` (any case) turns the well-known example `encryption_key` into a boot FATAL (loud WARN otherwise) — config, not an env var, so the gate is explicit and reviewable |
 | `bind.address` / `bind.port` | string / u16, **required** | the single listener |
 | `trust_forwarded_headers` | bool, default `false` | trust `X-Forwarded-Host/Uri/Method` for tenant + path resolution |
 | `forward_auth_redirect` | bool, default `false` | unauthenticated forward-auth probes get `303 → /login` instead of `401` |
 | `on_conflict` | `"warning"` (default) / `"update"` | platform-wide default for the seed contract (below) |
-| `debug` | bool, follows `RUN_ENV` | verbose 401/403 `detail` reasons in error responses |
+| `debug` | bool, default `false` (opt-in) | verbose 401/403 `detail` reasons in error responses |
 | `disable_rate_limits` | bool, default `false` | **test harness only** — widens every per-IP quota to absurdity |
 | `captcha_default_enabled` | bool, default `true` | the ALTCHA captcha posture for NEW tenants: the dispatch ceremonies (`email/request`, `otp/request`, `totp/onboard`) demand a solved proof-of-work by default (toll fraud is the #1 cost attack on self-hosters). Tenants created earlier keep their stored per-tenant switch; flip per tenant via `POST /api/v1/admin/captcha/config` or the admin console. Test harnesses opt out explicitly. |
 | `seed` | list of `[[seed]]`, optional | one entry per tenant (below) |
@@ -96,7 +100,8 @@ Notes that matter:
 
 - **`encryption_key`**: generate your own (`openssl rand -hex 32`). The
   example key from `janux.example.toml` boots with a loud `WARN` — it is
-  public knowledge, so at-rest encryption would protect nothing. Prefer
+  public knowledge, so at-rest encryption would protect nothing. A config
+  declaring `run_env = "production"` makes that key a boot **FATAL**. Prefer
   `JANUX__encryption_key` in production over the file. The key must be stable
   across restarts or the data dir stops decrypting; rotating it is
   `janux rekey <new-key>` (cold command — stop the server first, then put the
@@ -114,8 +119,8 @@ Notes that matter:
   does it. Harmless to leave on: only the forwarded, unauthenticated path
   changes; direct callers always see the 401.
 - **`debug`**: never leave on a reachable host — it tells a client exactly
-  which check failed and how to defeat a gate. Unset, it follows `RUN_ENV`
-  (development = on, production = off).
+  which check failed and how to defeat a gate. Opt-in (P2-15): OFF unless set
+  explicitly (`debug = true` or `JANUX__debug=true`).
 - **`disable_rate_limits`**: quotas (auth 6/min, OIDC public 12/min, admin
   12/min, SCIM 60/min per IP) are otherwise NOT configurable. This flag
   exists for the conformance suite; never enable it on a reachable host.
@@ -613,10 +618,9 @@ in the [customization guide](customization-guide.md#troubleshooting)).
 
 ## Top gotchas, consolidated
 
-1. **Arrays replace wholesale** across config layers — an overlay's `users =
-   [...]` replaces the base array, it does not append.
-2. **`JANUX__*` env vars beat every file**, including later `--config`
-   layers; a stale env var silently wins.
+1. **One config file, no layering** — `--config` REPLACES the default
+   `./janux.toml`; there is no overlay file to merge against.
+2. **`JANUX__*` env vars beat the file**; a stale env var silently wins.
 3. **No `.env` autoload** — set variables in the real environment.
 4. **Seeding never deletes**; removing an entry leaves the row alive.
 5. **Changed key fields create new rows** (old survives) — policies,

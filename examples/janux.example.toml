@@ -1,8 +1,9 @@
 # Janux example config — annotated field reference / starting template for
 # the compose `auth` service. The stack reads config/janux.toml (mounted at
-# /app/config and selected via JANUX_CONFIG_FILE — see compose.yml); that
-# file is committed, so for local experiments just edit it. To start fresh
-# from this template: `cp janux.example.toml config/janux.toml`, then:
+# /app/config and passed via `janux --config /app/config/janux.toml` — see
+# compose.yml); that file is committed, so for local experiments just edit
+# it. To start fresh from this template: `cp janux.example.toml
+# config/janux.toml`, then:
 #   docker compose up -d            # from this directory
 #
 # This host (`localhost`) runs the whole janux surface (hosted login UI,
@@ -17,9 +18,10 @@
 #   2. The [[seed]] section — first-boot bootstrap of tenant state
 #      (domains, roles, users, policies, provider config, oauth2 clients).
 #
-# `--config <file>` layers additional files on top (later files win);
-# `JANUX__*` env vars override every value. An empty or absent [[seed]]
-# section is allowed — the server just seeds nothing on boot.
+# The config file is ALWAYS passed via `--config <file>` (default
+# `./janux.toml` when omitted) — one file, no layering. `JANUX__*` env vars
+# override individual values. An empty or absent [[seed]] section is allowed
+# — the server just seeds nothing on boot.
 
 # ── Platform config ───────────────────────────────────────────────────────────
 # 64 hex chars (32 bytes) for AES-256-GCM. Generate your own, e.g.:
@@ -39,6 +41,13 @@ data_dir = "./data"
 # database_url = "postgresql://user:pass@host:5432/janux"
 
 encryption_key = "1234567812345678123456781234567812345678123456781234567812345678"
+
+# Deployment environment name — CONFIG, not an env var. "production" (any
+# case) turns the well-known example key above into a boot FATAL (otherwise a
+# loud WARN): a deployment that forgot the gate must not boot with
+# effectively-plaintext secrets at rest. Set it in the same file as the key
+# so the pair is explicit and reviewable:
+# run_env = "production"
 
 # Platform-wide default for the seed `on_conflict` policy (contract in the
 # seed section below): applied to every [[seed]] entry that does not declare
@@ -65,8 +74,8 @@ forward_auth_redirect = true
 # Verbose error diagnostics. When ON, 401/403 failure responses carry the full
 # reason in `detail` (which token check failed, which role is missing) — a big
 # help while developing, but it lets a client learn how to defeat a gate, so
-# NEVER leave it on a reachable host. Follows RUN_ENV when unset (ON for
-# development, the default; OFF for production); set explicitly to override:
+# NEVER leave it on a reachable host. Opt-in (P2-15): OFF unless set
+# explicitly — local development sets `debug = true`:
 # debug = false
 
 # Captcha posture for NEW tenants (default: true). The dispatch ceremonies

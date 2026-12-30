@@ -345,6 +345,15 @@ pub struct JanuxConfig {
     pub alisms: Option<crate::config::OTPDTO>,
     #[serde(default)]
     pub encryption_key: Option<String>,
+    /// Deployment environment name, declared in the config file — NOT an
+    /// env var. `"production"` (case-insensitive) turns the well-known
+    /// example `encryption_key` into a boot FATAL (otherwise a loud WARN):
+    /// a deployment that forgot the gate must not boot with
+    /// effectively-plaintext secrets at rest (P2-15). A field in
+    /// `janux.toml` is explicit and reviewable; an env var is easy to
+    /// forget to set.
+    #[serde(default)]
+    pub run_env: Option<String>,
     /// Whether `X-Forwarded-Host` / `X-Forwarded-Uri` / `X-Forwarded-Method`
     /// headers are trusted for tenant and path resolution.
     ///
@@ -406,38 +415,24 @@ fn default_captcha_enabled() -> bool {
 }
 
 impl JanuxConfig {
-    /// Load config from an optional default file plus a list of required
-    /// `--config` files.
+    /// Load config from the ONE file passed via the CLI `--config` argument
+    /// (default `./janux.toml`).
     ///
-    /// `default` (the `janux.toml` name or `JANUX_CONFIG_FILE`) is loaded FIRST
-    /// and is OPTIONAL: when it resolves to no file it is silently skipped, so a
-    /// harness or deployment that supplies config another way is not broken by a
-    /// missing default. `file_paths` are the explicit `--config` files and are
-    /// REQUIRED — a typo must surface, not vanish.
-    ///
-    /// Files merge in order, later overriding earlier (tables recursively;
-    /// arrays and scalars wholesale). Precedence: `JANUX__*` env vars override
-    /// every file.
-    pub fn load_from(default: Option<&str>, file_paths: &[String]) -> Result<Self, ConfigError> {
-        let run_mode = std::env::var("RUN_ENV").unwrap_or_else(|_| "development".into());
-        let mut builder = Config::builder();
-        if let Some(def) = default {
-            builder = builder.add_source(File::with_name(def).required(false));
-        }
-        for path in file_paths {
-            builder = builder.add_source(File::with_name(path));
-        }
-        let s = builder
-            .add_source(File::with_name(&format!("config/{}", run_mode)).required(false))
+    /// The file is REQUIRED — a typo or a missing mount must surface as a
+    /// boot error, not vanish into an empty config. `JANUX__*` env vars
+    /// override individual values from the file (highest precedence).
+    pub fn load_from(config_path: &str) -> Result<Self, ConfigError> {
+        let s = Config::builder()
+            .add_source(File::with_name(config_path))
             .add_source(Environment::with_prefix("JANUX").separator("__"))
             .build()?;
         let mut cfg: Self = s.try_deserialize()?;
         // An explicit `debug =` (TOML) or `JANUX__debug` wins; otherwise
         // rich diagnostics are OPT-IN (P2-15, the production-safe default):
-        // the old flag followed `RUN_ENV`, whose "development" default
-        // served full 401/403 reasons in a deployment that forgot
-        // `RUN_ENV=production`. Local development sets `debug = true` (or
-        // `JANUX__debug=true`) to keep the rich diagnostics.
+        // the old default leaked full 401/403 reasons into any deployment
+        // that forgot to declare production. Local development sets
+        // `debug = true` (or `JANUX__debug=true`) to keep the rich
+        // diagnostics.
         cfg.debug = Some(cfg.debug.unwrap_or(false));
         Ok(cfg)
     }
@@ -832,7 +827,6 @@ impl ServerState {
 #[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     /// `pages_dir` is TENANT-level file-based config: the boot map is built
     /// from the seed config — never from the database — and EVERY domain of
@@ -1165,9 +1159,9 @@ api_token = "pasted-token"
 
     #[test]
     fn debug_is_opt_in_and_explicit_true_still_wins() {
-        // P2-15: `load_from` no longer derives `debug` from `RUN_ENV` —
-        // the old "development" default leaked full 401/403 reasons into
-        // any deployment that forgot `RUN_ENV=production`.
+        // P2-15: `load_from` no longer derives `debug` from the run
+        // environment — the old "development" default leaked full 401/403
+        // reasons into any deployment that forgot to declare production.
         let dir = tempfile::tempdir().unwrap();
         let plain_path = dir.path().join("plain.toml");
         std::fs::write(
@@ -1176,8 +1170,12 @@ api_token = "pasted-token"
         )
         .unwrap();
         let plain = plain_path.with_extension("").to_string_lossy().to_string();
-        let config = JanuxConfig::load_from(None, &[plain]).unwrap();
+        let config = JanuxConfig::load_from(&plain).unwrap();
         assert_eq!(config.debug, Some(false), "debug must be opt-in");
+        assert_eq!(
+            config.run_env, None,
+            "run_env is unset unless the config declares it"
+        );
 
         let explicit_path = dir.path().join("explicit.toml");
         std::fs::write(
@@ -1186,8 +1184,25 @@ api_token = "pasted-token"
         )
         .unwrap();
         let explicit = explicit_path.with_extension("").to_string_lossy().to_string();
-        let config = JanuxConfig::load_from(None, &[explicit]).unwrap();
+        let config = JanuxConfig::load_from(&explicit).unwrap();
         assert_eq!(config.debug, Some(true), "an explicit debug = true wins");
+    }
+
+    /// The deployment environment is CONFIG, not an env var: `run_env`
+    /// parses from the file and defaults to unset (the example-key gate
+    /// in main.rs keys the production FATAL off it).
+    #[test]
+    fn run_env_parses_from_the_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prod.toml");
+        std::fs::write(
+            &path,
+            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\nrun_env = \"production\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+        )
+        .unwrap();
+        let stem = path.with_extension("").to_string_lossy().to_string();
+        let config = JanuxConfig::load_from(&stem).unwrap();
+        assert_eq!(config.run_env.as_deref(), Some("production"));
     }
 
     /// M-9: the captcha default for NEW tenants is ON unless the config
@@ -1203,7 +1218,7 @@ api_token = "pasted-token"
         )
         .unwrap();
         let default_p = default_path.with_extension("").to_string_lossy().to_string();
-        let config = JanuxConfig::load_from(None, &[default_p]).unwrap();
+        let config = JanuxConfig::load_from(&default_p).unwrap();
         assert!(
             config.captcha_default_enabled,
             "captcha must be ON by default for new tenants"
@@ -1216,57 +1231,28 @@ api_token = "pasted-token"
         )
         .unwrap();
         let optout = optout_path.with_extension("").to_string_lossy().to_string();
-        let config = JanuxConfig::load_from(None, &[optout]).unwrap();
+        let config = JanuxConfig::load_from(&optout).unwrap();
         assert!(
             !config.captcha_default_enabled,
             "an explicit opt-out must be respected"
         );
     }
 
+    /// The config file is REQUIRED: a missing path is a hard parse error,
+    /// never a silent empty config (a typo or a missing bind mount must
+    /// surface at boot).
     #[test]
-    fn load_from_merges_multiple_files() {
+    fn missing_config_file_is_a_hard_error() {
         let dir = tempfile::tempdir().unwrap();
-        let base_path = dir.path().join("base.toml");
-        let override_path = dir.path().join("override.toml");
-
-        let mut base = std::fs::File::create(&base_path).unwrap();
-        writeln!(
-            base,
-            r#"
-data_dir = "/tmp/base"
-encryption_key = "base-key"
-
-[bind]
-address = "127.0.0.1"
-port = 8080
-"#
-        )
-        .unwrap();
-
-        let mut ovr = std::fs::File::create(&override_path).unwrap();
-        writeln!(
-            ovr,
-            r#"
-trust_forwarded_headers = true
-
-[bind]
-port = 9090
-"#
-        )
-        .unwrap();
-
-        let base_stem = base_path.with_extension("").to_string_lossy().to_string();
-        let override_stem = override_path
-            .with_extension("")
+        let missing = dir
+            .path()
+            .join("does-not-exist.toml")
             .to_string_lossy()
             .to_string();
-        let config = JanuxConfig::load_from(None, &[base_stem, override_stem]).unwrap();
-
-        assert_eq!(config.data_dir, "/tmp/base");
-        assert_eq!(config.encryption_key.as_deref(), Some("base-key"));
-        assert_eq!(config.bind.address, "127.0.0.1");
-        assert_eq!(config.bind.port, 9090);
-        assert!(config.trust_forwarded_headers);
+        assert!(
+            JanuxConfig::load_from(&missing).is_err(),
+            "a missing config file must fail the load"
+        );
     }
 
     /// The platform-level `on_conflict` parses with the same enum as the

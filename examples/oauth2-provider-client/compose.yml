@@ -37,16 +37,15 @@ services:
     restart: unless-stopped
     networks:
       - default
-    # janux reads its config from JANUX_CONFIG_FILE, a path inside the mounted
-    # config/ DIRECTORY (not a single-file bind mount: a missing file no longer
-    # turns into an empty dir that hides a real config or breaks the mount on a
-    # dir<->file type change). config/janux.toml is committed — adjust its
-    # secrets directly; the annotated field reference is the example
-    # template `janux.example.toml`.
-    environment:
-      JANUX_CONFIG_FILE: /app/config/janux.toml
+    # janux reads its config from the file passed via `--config`, a path
+    # inside the mounted config/ DIRECTORY (not a single-file bind mount: a
+    # missing file no longer turns into an empty dir that hides a real config
+    # or breaks the mount on a dir<->file type change). config/janux.toml is
+    # committed — adjust its secrets directly; the annotated field reference
+    # is the example template `janux.example.toml`.
+    command: ["janux", "--config", "/app/config/janux.toml"]
     volumes:
-      # The config dir janux reads JANUX_CONFIG_FILE from; data_dir is ./data.
+      # The config dir janux reads its --config file from; data_dir is ./data.
       - ./config:/app/config:ro
       # Frontend UI override — the tenant-level `pages_dir` root declared in
       # config/janux.toml: serve the freshly built frontend from the host's
@@ -98,8 +97,8 @@ services:
     restart: unless-stopped
     networks:
       - default
+    command: ["janux", "--config", "/app/config/janux.toml"]
     environment:
-      JANUX_CONFIG_FILE: /app/config/janux.toml
       # janux uses vendored OpenSSL (rustls is off), which honors SSL_CERT_FILE.
       SSL_CERT_FILE: /caddy-ca/caddy/pki/authorities/local/root.crt
     volumes:

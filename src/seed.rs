@@ -635,7 +635,7 @@ mod tests {
             // branch above (File::with_name appends the extension).
             vec![name.strip_suffix(".toml").unwrap_or(name).to_string()]
         };
-        let cfg = JanuxConfig::load_from(None, &files)
+        let cfg = JanuxConfig::load_from(files.first().expect("a config template to load"))
             .expect("janux.toml must load through the production config path");
         let tenants = cfg.seed.expect("janux.toml must define [[seed]] tenants");
         let tenant = tenants

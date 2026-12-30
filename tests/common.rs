@@ -14,6 +14,23 @@ static PROVISION_STORE_DIR: LazyLock<TempDir> =
     LazyLock::new(|| tempfile::tempdir().expect("provision store tempdir"));
 static PROVISION_STORE_INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
+/// Occupy the process-wide revocation-store singleton with the scratch dir.
+/// MUST run before any test-local `Storage::init` on a temp data dir: the
+/// singleton holds a clone of the db handle for the PROCESS lifetime, and a
+/// store claimed by a temp data dir would pin that dir's file lock against
+/// every subprocess (cold commands, spawned servers) — the same race
+/// `provision_sessions` handles. Idempotent (OnceCell), shared with the
+/// suite's provisioning.
+pub async fn init_revocation_store_scratch() {
+    PROVISION_STORE_INIT
+        .get_or_init(|| async {
+            crate::jwt::InvalidJwt::init_global(PROVISION_STORE_DIR.path())
+                .await
+                .expect("scratch revocation store");
+        })
+        .await;
+}
+
 pub struct TestEnv {
     pub base_url: String,
     pub admin_token: Option<String>,
@@ -67,6 +84,24 @@ fn load_test_config() -> TestConfig {
         base_port: port,
         encryption_key,
     }
+}
+
+/// The encryption key every test env boots with (`tests/test_config.toml`).
+/// Tests that provision fixtures in-process must use the SAME key: the
+/// process-wide `setup_encryption_key` is first-call-wins, and a mismatched
+/// key would silently change which key the "old key" assertions exercise.
+pub fn test_encryption_key() -> String {
+    load_test_config().encryption_key
+}
+
+/// Allocate a free port for a TEST-OWNED server (the shared suite server
+/// uses `pick_port` off `base_port`; this is for standalone boots like the
+/// rekey e2e's post-rotation verification server).
+pub fn pick_free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    port
 }
 
 /// Minimal TOML value extractor — reads the first match for a given key.
@@ -276,8 +311,7 @@ async fn provision_sessions(
         .await;
 
     let cfg = crate::server::JanuxConfig::load_from(
-        None,
-        &[seed_config.to_str().expect("config path utf-8").to_string()],
+        seed_config.to_str().expect("config path utf-8"),
     )?;
     let mut storage = crate::db::Storage::init(data_dir).await?;
     storage = storage.seed(&cfg).await?;
@@ -334,24 +368,36 @@ fn pick_port(config: &TestConfig) -> u16 {
     panic!("No available port found in range");
 }
 
-fn spawn_server(config_path: &std::path::Path) -> Result<Child, String> {
-    println!("janux-test: using config at {}", config_path.display());
-
-    if !std::path::Path::new("./target/debug/janux").exists() {
+/// The janux binary path, building it on demand — every subprocess-based
+/// test (the shared suite server, cold subcommands like `rekey`) goes
+/// through here so a fresh checkout never fails on a missing binary.
+pub fn janux_binary() -> std::path::PathBuf {
+    let bin = std::path::PathBuf::from("./target/debug/janux");
+    if !bin.exists() {
         std::process::Command::new("cargo")
             .args(["build", "--bin", "janux"])
             .stderr(Stdio::null())
             .stdout(Stdio::null())
             .output()
-            .map_err(|e| format!("Failed to build janux: {e}"))?;
+            .expect("Failed to build janux");
     }
+    bin
+}
 
-    // Forward the child's output to a temp file so server
-    // startup failures are diagnosable.  A real file (instead
-    // of Stdio::piped()) avoids the OS pipe-buffer cap that
-    // previously blocked the janux subprocess on a full pipe,
-    // producing spurious "never became healthy" panics.
+/// Spawn a janux server subprocess for the given config file. Output is
+/// forwarded to per-run temp files (see below); the returned `Child` is the
+/// caller's to kill.
+pub fn spawn_server(config_path: &std::path::Path) -> Result<Child, String> {
+    println!("janux-test: using config at {}", config_path.display());
+
+    // The binary loads ONLY the config passed via `--config` (the default
+    // `./janux.toml` is REPLACED, not layered under it), so the repo-root dev
+    // config can never leak its [[seed]] block into a test data dir.
     let tag = uuid::Uuid::new_v4().simple();
+    // Forward the child's output to a temp file so server startup failures
+    // are diagnosable. A real file (instead of Stdio::piped()) avoids the OS
+    // pipe-buffer cap that previously blocked the janux subprocess on a full
+    // pipe, producing spurious "never became healthy" panics.
     let out_file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -375,15 +421,8 @@ fn spawn_server(config_path: &std::path::Path) -> Result<Child, String> {
                 .open("/tmp/janux-server.err")
                 .unwrap()
         });
-    let child = std::process::Command::new("./target/debug/janux")
+    let child = std::process::Command::new(janux_binary())
         .args(["--config", config_path.to_str().unwrap()])
-        // The repo root carries a dev `janux.toml`, and the binary layers it
-        // in as the default config BEFORE `--config`. Its [[seed]] block
-        // (tenant "localhost") would leak into the test data dir and collide
-        // with the provisioned `test-tenant` domain. A nonexistent JANUX_CONFIG_FILE
-        // name makes the optional default a clean no-op, so the server sees
-        // only the generated test config.
-        .env("JANUX_CONFIG_FILE", "janux-test-no-default")
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::from(err_file))
@@ -566,7 +605,7 @@ fn seed_policy_rows(domain: &str) -> String {
 /// just-killed sibling subprocess that has not closed its port yet, or a
 /// toasty file-lock release that is still in flight cannot masquerade as a
 /// real startup failure. The 15s default was too short on loaded machines.
-async fn wait_for_health(port: u16) -> bool {
+pub async fn wait_for_health(port: u16) -> bool {
     let base = format!("http://127.0.0.1:{port}/api/v1/healthy");
     let client = reqwest::Client::new();
     for attempt in 0..60u32 {

@@ -55,10 +55,10 @@ use clap::Parser;
 #[derive(clap::Parser, Debug)]
 #[command(name = "janux", version, about = "Janux authentication server")]
 struct Cli {
-    /// Additional TOML configuration files layered over `janux.toml` (the
-    /// default). May be repeated; later files override earlier ones.
-    #[arg(short, long)]
-    config: Vec<String>,
+    /// Path to the TOML configuration file (default: `./janux.toml`). The
+    /// file must exist; `JANUX__*` env vars override individual values.
+    #[arg(short, long, default_value = "./janux.toml")]
+    config: std::path::PathBuf,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -78,13 +78,14 @@ enum Commands {
         dir: std::path::PathBuf,
     },
     /// Re-encrypt every at-rest secret (signing-key privates, social
-    /// provider secrets, TOTP secrets, API-key tokens, driver `settings`
-    /// blobs — mail/SMS credentials) under a NEW encryption key, then exit
-    /// (the server does NOT start). COLD operation: stop the server first.
-    /// The current `encryption_key` from the config is the OLD key; after a
-    /// successful run you MUST replace it with the new one or nothing
-    /// decrypts at the next boot. Legacy plaintext rows are upgraded to
-    /// ciphertext on the way through (G-150/H-6).
+    /// provider secrets, TOTP secrets, API-key tokens, SCIM target
+    /// secrets, driver `settings` blobs — mail/SMS credentials) under a
+    /// NEW encryption key, then exit (the server does NOT start). COLD
+    /// operation: stop the server first. The current `encryption_key` from
+    /// the config is the OLD key; after a successful run you MUST replace it
+    /// with the new one or nothing decrypts at the next boot. Legacy
+    /// plaintext rows are upgraded to ciphertext on the way through
+    /// (G-150/H-6).
     Rekey {
         /// New encryption key: 64 hex chars (32 bytes), e.g. `openssl rand -hex 32`
         new_key: String,
@@ -198,22 +199,20 @@ async fn main() {
         }
     }
 
-    // `janux.toml` is the default config file (a relative path in the working
-    // dir); `JANUX_CONFIG_FILE` overrides its name. It is OPTIONAL — absent in
-    // test harnesses and any deployment that supplies config another way — so a
-    // missing default is a clean "no config" rather than a hard "file not found"
-    // panic. `--config <file>` (repeatable; later files win) layers additional
-    // files ON TOP of the default, so `janux.toml` + `extra.toml` both apply.
-    // `JANUX__*` env vars override every value.
-    let default = std::env::var("JANUX_CONFIG_FILE").unwrap_or_else(|_| "janux".to_string());
-    let server_config: JanuxConfig = match JanuxConfig::load_from(Some(&default), &cli.config) {
+    // The config file is ALWAYS passed via `--config` (default
+    // `./janux.toml`) — one file, no layering, no env-var indirection. It
+    // is REQUIRED: a typo or a missing bind mount must surface as a boot
+    // error, not vanish into an empty config. `JANUX__*` env vars override
+    // individual values.
+    let config_arg = cli.config.to_string_lossy().to_string();
+    let server_config: JanuxConfig = match JanuxConfig::load_from(&config_arg) {
         Ok(cfg) => cfg,
         Err(e) => {
             eprintln!(
-                "FATAL: failed to load configuration (default `{default}`, --config {:?}): {e}\n\
-                 Create `janux.toml` from the example template `janux.example.toml`, pass `--config <file>`, \
-                 or set `JANUX__*` env vars (e.g. JANUX__data_dir, JANUX__encryption_key).",
-                cli.config
+                "FATAL: failed to load configuration from `{config_arg}`: {e}\n\
+                 Create the file from the example template `examples/janux.example.toml`, \
+                 or set `JANUX__*` env vars (e.g. JANUX__data_dir, JANUX__encryption_key) \
+                 to override individual values.",
             );
             std::process::exit(1);
         }
@@ -239,18 +238,25 @@ async fn main() {
     }
 
     // G-150: the example key is public knowledge — accepting it silently
-    // would mean at-rest encryption protects nothing. P2-15: under
-    // RUN_ENV=production this is a HARD FAIL — a deployment that forgot
-    // the env var must not boot with effectively-plaintext secrets at
-    // rest; other environments keep the loud WARN.
+    // would mean at-rest encryption protects nothing. P2-15: a config
+    // declaring `run_env = "production"` is a HARD FAIL — a deployment that
+    // forgot the gate must not boot with effectively-plaintext secrets at
+    // rest; other environments keep the loud WARN. The environment is CONFIG
+    // (explicit, reviewable, versioned with the deployment), not an env var
+    // that is easy to forget to set.
+    let is_production = server_config
+        .run_env
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("production"));
     if server_config.encryption_key.as_deref()
         == Some("1234567812345678123456781234567812345678123456781234567812345678")
     {
-        if std::env::var("RUN_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production")) {
+        if is_production {
             eprintln!(
                 "FATAL: encryption_key is the well-known example key from `janux.example.toml` \
-                 and RUN_ENV=production — refusing to start with effectively-plaintext secrets \
-                 at rest. Generate a fresh 32-byte hex key (e.g. `openssl rand -hex 32`)."
+                 and the config declares run_env = \"production\" — refusing to start with \
+                 effectively-plaintext secrets at rest. Generate a fresh 32-byte hex key \
+                 (e.g. `openssl rand -hex 32`)."
             );
             std::process::exit(1);
         }
@@ -285,12 +291,13 @@ async fn main() {
         {
             Ok(report) => {
                 println!(
-                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s), {} API key(s), {} driver setting(s); {} legacy plaintext row(s) upgraded.",
+                    "Rekeyed {} tenant(s): {} signing key(s), {} provider secret(s), {} TOTP secret(s), {} API key(s), {} SCIM target(s), {} driver setting(s); {} legacy plaintext row(s) upgraded.",
                     report.tenants,
                     report.signing_keys,
                     report.provider_secrets,
                     report.totp_secrets,
                     report.api_keys,
+                    report.scim_targets,
                     report.driver_settings,
                     report.legacy_upgraded
                 );
@@ -501,8 +508,8 @@ async fn main() {
         tracing::warn!(
             "debug mode ON: error responses carry the full failure reason in \
              `detail` (which token check failed, which role is missing). This \
-             leaks information to clients — turn it off (`debug = false`, or \
-             `RUN_ENV=production`) before exposing this port."
+             leaks information to clients — turn it off (`debug = false` in \
+             the config) before exposing this port."
         );
     }
 

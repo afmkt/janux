@@ -108,6 +108,7 @@ pub mod fixtures;
 mod host_resolution;
 mod oidc_flow;
 mod passkey_flow;
+mod rekey_flow;
 mod signin_flow;
 mod signup_flow;
 mod tenant_lifecycle;
