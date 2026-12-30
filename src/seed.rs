@@ -84,7 +84,7 @@ pub struct TenantDTO {
     #[serde(default)]
     oauth2_clients: Vec<OAuth2ClientSeedDTO>,
     /// Long-lived API keys minted at boot (optional — the session-gated mint
-    /// endpoint and the cold `janux mint` CLI are the normal paths). Mint-once
+    /// endpoint is the normal path). Mint-once
     /// by `(user, domain, label)`: the token is printed to stdout at the boot
     /// that mints it and skipped thereafter while the row stays live; an
     /// expired or revoked identity re-mints. `on_conflict` does NOT apply —
@@ -341,9 +341,9 @@ impl ApiKeySeedDTO {
     /// with a silently missing credential is exactly what seeding exists to
     /// prevent.
     ///
-    /// Show-once handoff: the minted token is printed to stdout (the same
-    /// contract as `janux mint`), GREP-prefixed for capture at the minting
-    /// boot; the registry stores it encrypted and never re-exposes it.
+    /// Show-once handoff: the minted token is printed to stdout,
+    /// GREP-prefixed for capture at the minting boot; the registry stores it
+    /// encrypted and never re-exposes it.
     pub async fn save(
         &self,
         tenant: &mut crate::db::Tenant,

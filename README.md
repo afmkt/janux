@@ -53,7 +53,6 @@ logs go to stderr so stdout stays machine-readable.
 
 | Command | Purpose |
 |---|---|
-| `janux mint <domain> <username> [roles...] [--issuer <url>] [--lifetime <secs>] [--label <name>]` | Sign a long-lived API key for an existing user and print the token to stdout (the ONLY line, so `janux mint … 2>/dev/null` pipes straight into a secret store; metadata goes to stderr). The key is recorded in the API-key registry (`list`/`revoke` as usual) and carries the user's roles, or the requested subset — no escalation. Out-of-band bootstrap for the session-gated `POST /api/v1/auth/api-key` endpoint: there is no session to stamp, so the operator's shell IS the proof (same trust model as `rekey`); the key's `mfa` is empty. `--issuer` must be the client-visible origin the key will be presented at (`http://<domain>` by default) — `iss` is compared byte-for-byte at verification, so a key only verifies at the exact URL clients reach janux at. |
 | `janux rekey <new-key>` | Re-encrypt every at-rest secret under a new encryption key. |
 | `janux dump [--domain d] [--secrets --yes] [--output f]` | Export a `janux-dump/1` migration bundle. |
 | `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold. Branding/theming workflow: [`docs/frontend-customization.md`](docs/frontend-customization.md). |

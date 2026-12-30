@@ -410,9 +410,8 @@ providers = [
 # domain = "localhost"        # optional; defaults to the first seeded domain
 
 # ── Seeded API keys (optional) ─────────────────────────────────────────────
-# Boot-time minting for bootstrap/automation. The normal paths are the
-# session-gated endpoint (POST /api/v1/auth/api-key) and the cold CLI
-# (`janux mint <domain> <username> [roles...] --label <label>`). One row per
+# Boot-time minting for bootstrap/automation. The normal path is the
+# session-gated endpoint (POST /api/v1/auth/api-key). One row per
 # (tenant, label) forever: the token is printed to stdout ONCE — at the boot
 # that mints it, on a grep-able `seeded api key:` line — and later boots skip
 # while the row stays live. Re-seeding a label: live → skip; revoked → warn

@@ -89,39 +89,6 @@ enum Commands {
         /// New encryption key: 64 hex chars (32 bytes), e.g. `openssl rand -hex 32`
         new_key: String,
     },
-    /// Mint a long-lived API key for an existing user and print the token to
-    /// stdout (the ONLY line — metadata goes to stderr, so
-    /// `janux mint … 2>/dev/null` pipes straight into a secret store). COLD
-    /// operation: stop the server first — the database is locked while janux
-    /// runs. The key is recorded in the API-key registry (list/revoke as
-    /// usual) and carries the user's roles, or the requested subset (no
-    /// escalation). Out-of-band bootstrap for the session-gated mint endpoint:
-    /// there is no session to stamp, so the operator's shell IS the proof
-    /// (same trust model as `rekey`).
-    Mint {
-        /// Domain whose tenant owns the user.
-        domain: String,
-        /// Username of the key's owner (a seeded or SCIM-created user).
-        username: String,
-        /// Roles the key should carry — must be a subset of the user's roles;
-        /// none requested → the full set.
-        roles: Vec<String>,
-        /// Issuer URL stamped into the token. Verification compares `iss`
-        /// byte-for-byte against the client-visible `<scheme>://<host>[:<port>]`,
-        /// so this MUST be the URL clients actually reach janux at (e.g.
-        /// `https://auth.example.com`), not an internal one. Default:
-        /// `http://<domain>`.
-        #[arg(long)]
-        issuer: Option<String>,
-        /// Requested lifetime in seconds, clamped into [1 hour, 1 year];
-        /// default: the 1-hour minimum.
-        #[arg(long)]
-        lifetime: Option<i64>,
-        /// REQUIRED label for the registry entry — unique per tenant, what
-        /// `list` shows and what a mail config references via `api_key_label`.
-        #[arg(long)]
-        label: String,
-    },
     /// Export every tenant's users, credentials and machine config to a
     /// `janux-dump/1` TOML bundle for migration to another auth system,
     /// then exit (the server does NOT start). COLD operation: stop the
@@ -154,12 +121,11 @@ enum Commands {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    // Cold subcommands (`mint`, `dump`, `rekey`, `dump-frontend`)
-    // print machine-readable output on stdout; tracing's default fmt writer
-    // is ALSO stdout, so INFO logs would interleave into it — and poison e.g.
-    // `janux mint … 2>/dev/null`, whose contract is "stdout = the token
-    // alone". Route logs to stderr for cold runs; the serving path (no
-    // subcommand) keeps the historical stdout logging.
+    // Cold subcommands (`dump`, `rekey`, `dump-frontend`) print
+    // machine-readable output on stdout; tracing's default fmt writer is ALSO
+    // stdout, so INFO logs would interleave into it. Route logs to stderr for
+    // cold runs; the serving path (no subcommand) keeps the historical stdout
+    // logging.
     if cli.command.is_some() {
         tracing_subscriber::fmt()
             .with_writer(std::io::stderr)
@@ -297,62 +263,6 @@ async fn main() {
             }
             Err(e) => {
                 eprintln!("Rekey failed: {e:#}");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    // Cold mint: sign a long-lived API key for an existing user with the
-    // domain's current signing key, record the registry row (the token is
-    // stored ENCRYPTED, hence after the encryption key is installed), print
-    // the token, and exit — the server never starts.
-    if let Some(Commands::Mint {
-        domain,
-        username,
-        roles,
-        issuer,
-        lifetime,
-        label,
-    }) = &cli.command
-    {
-        let default_issuer = format!("http://{domain}");
-        let declared = issuer.as_deref();
-        let issuer = declared.unwrap_or(default_issuer.as_str());
-        if declared.is_none() {
-            eprintln!(
-                "warning: --issuer omitted; stamping {issuer}. Verification compares `iss` \
-                 against the client-visible URL, so the key only verifies when clients reach \
-                 janux at exactly this origin — pass --issuer <url> for anything else."
-            );
-        }
-        match crate::apikey::cli_mint(
-            &server_config.database_url,
-            domain,
-            username,
-            roles,
-            *lifetime,
-            label,
-            issuer,
-        )
-        .await
-        {
-            Ok(report) => {
-                eprintln!(
-                    "minted API key for '{}' on '{}' (tenant '{}'): issuer '{}', expires in {}s, registry id {}, label '{}'",
-                    report.username,
-                    report.domain,
-                    report.tenant,
-                    report.issuer,
-                    report.expires_in,
-                    report.id,
-                    report.label
-                );
-                // stdout carries the token ALONE so it pipes cleanly.
-                println!("{}", report.token);
-                return;
-            }
-            Err(e) => {
-                eprintln!("mint failed: {e:#}");
                 std::process::exit(1);
             }
         }

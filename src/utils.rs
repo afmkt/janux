@@ -620,8 +620,8 @@ fn issuer_url(host: &str, req: &Request, state: &ServerState) -> String {
 
 /// Canonicalize a DECLARED issuer URL into the exact `<scheme>://<host>[:<port>]`
 /// form [`issuer_url`] produces at verification time — the single-derivation
-/// invariant extended to operator-declared issuers (the `janux mint` CLI, where
-/// no request exists to derive one from). The url crate already drops the
+/// invariant extended to operator-declared issuers (seed config, where no
+/// request exists to derive one from). The url crate already drops the
 /// scheme's default port on parse; the explicit filter below covers both
 /// spellings, and a trailing slash normalizes to the bare origin.
 ///

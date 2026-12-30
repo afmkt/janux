@@ -430,8 +430,9 @@ Per-item details worth knowing:
   domain (issuance requires the request domain to BE the client's
   registered domain), so RPs validating `aud` see the change.
 - **API keys** (`[[seed.api_keys]]`): boot-time minting for bootstrap and
-  automation; the normal paths are the session-gated mint endpoint and the
-  cold `janux mint` CLI. An entry declares `user` (a seeded, ACTIVE external id
+  automation; the normal path is the session-gated mint endpoint, with
+  `[[seed.api_keys]]` as the bootstrap/automation path. An entry declares `user`
+  (a seeded, ACTIVE external id
   — resolved owner-everywhere like an OAuth2 client's `owner`), `issuer`
   (canonicalized via `<scheme>://<host>[:<port>]`; verification compares `iss`
   byte-for-byte, so it must be the client-visible origin) and `label`;
@@ -713,8 +714,8 @@ Gotchas:
   the key never verifies.
 - Every violation (unknown/inactive user, role escalation, bad issuer shape,
   unresolvable domain) fails the boot loudly and leaves no row.
-- The normal paths for keys are the session-gated mint endpoint and
-  `janux mint` — seeding is the bootstrap/automation exception.
+- The normal path for keys is the session-gated mint endpoint — seeding is
+  the bootstrap/automation exception.
 
 ## Configuration (file-based)
 
