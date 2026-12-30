@@ -9,8 +9,8 @@ port = 18092
 # Bind address for the test server  
 bind_address = "127.0.0.1"
 
-# Directory used as data_dir for the shared test database (SQLite/Turso)
-data_dir = "./test-data"
+# Database the shared test suite runs against (local turso file)
+database_url = "turso:./test-data/janux.db"
 
 # Encryption key (64 hex chars = 32 bytes for AES-256-GCM)
 encryption_key = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"

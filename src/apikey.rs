@@ -1629,8 +1629,7 @@ pub struct CliMintReport {
 /// typos (default ports, trailing slashes, non-origin shapes) at mint time.
 #[allow(clippy::too_many_arguments)] // one knob per CLI flag; a request struct would just move the same fields
 pub async fn cli_mint(
-    data_dir: &std::path::Path,
-    database_url: Option<&str>,
+    database_url: &str,
     domain: &str,
     username: &str,
     requested_roles: &[String],
@@ -1644,7 +1643,7 @@ pub async fn cli_mint(
              <http|https>://<host>[:<port>] with no path, query, or userinfo"
         )
     })?;
-    let storage = crate::db::Storage::init_with_database(data_dir, database_url).await?;
+    let storage = crate::db::Storage::init_with_database(database_url).await?;
     let mut tenant = storage
         .tenant_by_domain(domain)
         .ok_or_else(|| anyhow::anyhow!("domain '{domain}' does not resolve to a tenant"))?;
@@ -1846,8 +1845,7 @@ mod tests {
     async fn cli_mint_signs_a_verifying_key_and_records_the_registry_row() {
         let tmp = provision_data_dir().await;
         let report = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "localhost",
             "alice",
             &[],
@@ -1876,7 +1874,9 @@ mod tests {
 
         // The token verifies like a session at its declared issuer and
         // carries the marker + the user's full role set.
-        let storage = crate::db::Storage::init_with_database(tmp.path(), None)
+        let storage = crate::db::Storage::init_with_database(&crate::db::local_database_url(
+            tmp.path(),
+        ))
             .await
             .expect("reopen");
         let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
@@ -1927,8 +1927,7 @@ mod tests {
     async fn cli_mint_refuses_unknown_user_and_bad_issuer() {
         let tmp = provision_data_dir().await;
         let err = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "localhost",
             "nobody",
             &[],
@@ -1944,8 +1943,7 @@ mod tests {
         );
 
         let err = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "localhost",
             "alice",
             &[],
@@ -1961,8 +1959,7 @@ mod tests {
         );
 
         let err = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "nonexistent.example",
             "alice",
             &[],
@@ -1982,8 +1979,7 @@ mod tests {
     async fn cli_mint_refuses_role_escalation() {
         let tmp = provision_data_dir().await;
         let err = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "localhost",
             "alice",
             &["admin".to_string()],
@@ -1999,8 +1995,7 @@ mod tests {
         );
         // A held role passes the same gate.
         let report = cli_mint(
-            tmp.path(),
-            None,
+            &crate::db::local_database_url(tmp.path()),
             "localhost",
             "alice",
             &["user".to_string()],

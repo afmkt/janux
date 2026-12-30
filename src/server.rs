@@ -264,12 +264,19 @@ enum Acceptors {
 async fn create_acceptor(
     config: &VHostConfig,
     tcp_listener: TcpListener<String>,
-    acme_dir: &std::path::Path,
+    acme_dir: Option<&std::path::Path>,
 ) -> Result<Acceptors> {
     if let Some((domains, emails)) = config.acme_parameter() {
+        // `run` refuses to boot with ACME configured and no `acme_dir`
+        // (before any bind); the `ok_or_else` here is the type-level
+        // guarantee for any other caller — an in-memory ACME cache would
+        // re-order certificates on every restart.
+        let dir = acme_dir.ok_or_else(|| {
+            anyhow::anyhow!("ACME domains are configured but `acme_dir` is not set")
+        })?;
         let acceptor = tcp_listener
             .acme()
-            .cache_path(acme_dir)
+            .cache_path(dir)
             .domains(domains)
             .contacts(emails)
             .bind()
@@ -302,7 +309,6 @@ where
 /// for test harnesses and callers that build the state from other sources.
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct JanuxConfig {
-    pub data_dir: String,
     /// Platform-wide default for the seed-data `on_conflict` policy: the
     /// value applied to every `[[seed]]` entry that does not declare its own
     /// — a tenant's explicit `on_conflict` wins over this. Same contract as
@@ -311,19 +317,38 @@ pub struct JanuxConfig {
     /// file authoritative. See `TenantDTO` and docs/config.md.
     #[serde(default)]
     pub on_conflict: OnConflict,
-    /// Optional database connection URL. janux runs against ONE database:
-    /// every table — tenant data and the `invalid_jwts` revocation table —
-    /// lives in a single instance. When unset, that instance is a local turso
-    /// file `<data_dir>/janux.db`. When set, the database lives at this URL
-    /// instead — the scheme selects the driver via toasty's native dispatch
-    /// (`turso:`, `postgresql://`/`postgres://`, …; the matching `toasty`
-    /// feature must be enabled — `turso` and `postgresql` are).
+    /// THE database connection URL — required, and the ONLY locator janux
+    /// has for its data. janux runs against ONE database: every table —
+    /// tenant data and the `invalid_jwts` revocation table — lives in a
+    /// single instance, and this URL decides which one and where it is.
+    /// Nothing is derived from any other config field; there is no fallback
+    /// location.
+    ///
+    /// The scheme selects the driver:
+    /// - `turso:<path>` — a LOCAL turso file (e.g. `turso:./data/janux.db`),
+    ///   opened with `.concurrent_writes()` (MVCC) and a lock-contention
+    ///   retry, because `concurrent_writes` is a turso-driver option
+    ///   `connect()` does not expose.
+    /// - `postgresql://` / `postgres://` — and any other scheme toasty's
+    ///   native dispatch knows (the matching `toasty` feature must be
+    ///   enabled — `turso` and `postgresql` are) — routed to `connect()`.
+    ///
+    /// Missing or empty is a boot FATAL.
     ///
     /// Example: `database_url = "postgresql://user:pass@host:5432/janux"`
     ///
     /// NOTE: the URL may contain credentials — keep the config file private.
+    pub database_url: String,
+    /// Directory for the ACME certificate cache — the ACME account key and
+    /// issued certificates salvo's `cache_path` persists (see `create_acceptor`).
+    /// OPTIONAL at parse time, MANDATORY exactly when ACME is used (any
+    /// tenant domain resolving to an ACME-managed listener): boot is
+    /// FATAL — before any bind — when ACME is configured and this is not
+    /// set. janux never invents a location: without persisted ACME state
+    /// every restart orders new certificates until the CA's rate limits
+    /// refuse them.
     #[serde(default)]
-    pub database_url: Option<String>,
+    pub acme_dir: Option<String>,
     pub bind: BindConfig,
     pub seed: Option<Vec<TenantDTO>>,
     /// Instance-level DEFAULT mail/SMS driver config (Q5): the fallback
@@ -444,7 +469,17 @@ impl JanuxConfig {
         let mut bind_addresses: HashSet<String> = HashSet::new();
         let mut set = JoinSet::new();
 
-        let acme_dir = std::path::PathBuf::from(self.data_dir.clone()).join("acme");
+        // `acme_dir` is optional at parse time and MANDATORY exactly when
+        // ACME is used: refuse to boot — before any bind — with ACME
+        // domains and no cache dir. Never invent a location.
+        let acme_dir: Option<std::path::PathBuf> =
+            self.acme_dir.as_deref().map(std::path::PathBuf::from);
+        if config.acme_parameter().is_some() && acme_dir.is_none() {
+            return Err(anyhow::anyhow!(
+                "ACME domains are configured but `acme_dir` is not set — \
+                 set `acme_dir` in the config; it is required whenever ACME is used"
+            ));
+        }
         let bind_addr = self.bind.string();
         if !bind_addresses.insert(bind_addr.clone()) {
             return Err(anyhow::anyhow!("Duplicated bind address/port"));
@@ -452,7 +487,7 @@ impl JanuxConfig {
         let router = factory();
         set.spawn(async move {
             let tcp_listener = TcpListener::new(bind_addr);
-            let acpt = create_acceptor(&config, tcp_listener, acme_dir.as_path()).await?;
+            let acpt = create_acceptor(&config, tcp_listener, acme_dir.as_deref()).await?;
             match acpt {
                 Acceptors::Acme(acpt) => {
                     run_server(acpt, router).await;
@@ -1166,7 +1201,7 @@ api_token = "pasted-token"
         let plain_path = dir.path().join("plain.toml");
         std::fs::write(
             &plain_path,
-            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
         )
         .unwrap();
         let plain = plain_path.with_extension("").to_string_lossy().to_string();
@@ -1180,7 +1215,7 @@ api_token = "pasted-token"
         let explicit_path = dir.path().join("explicit.toml");
         std::fs::write(
             &explicit_path,
-            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\ndebug = true\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\ndebug = true\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
         )
         .unwrap();
         let explicit = explicit_path.with_extension("").to_string_lossy().to_string();
@@ -1197,7 +1232,7 @@ api_token = "pasted-token"
         let path = dir.path().join("prod.toml");
         std::fs::write(
             &path,
-            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\nrun_env = \"production\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\nrun_env = \"production\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
         )
         .unwrap();
         let stem = path.with_extension("").to_string_lossy().to_string();
@@ -1214,7 +1249,7 @@ api_token = "pasted-token"
         let default_path = dir.path().join("default.toml");
         std::fs::write(
             &default_path,
-            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
         )
         .unwrap();
         let default_p = default_path.with_extension("").to_string_lossy().to_string();
@@ -1227,7 +1262,7 @@ api_token = "pasted-token"
         let optout_path = dir.path().join("optout.toml");
         std::fs::write(
             &optout_path,
-            "data_dir = \"/tmp/x\"\nencryption_key = \"k\"\ncaptcha_default_enabled = false\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
+            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\ncaptcha_default_enabled = false\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
         )
         .unwrap();
         let optout = optout_path.with_extension("").to_string_lossy().to_string();
@@ -1262,15 +1297,15 @@ api_token = "pasted-token"
     fn platform_on_conflict_parses_and_defaults_to_warning() {
         let bind = "[bind]\naddress = \"127.0.0.1\"\nport = 8080\n";
         let cfg: JanuxConfig =
-            toml::from_str(&format!("data_dir = \"/tmp/janux-oc\"\n{bind}")).unwrap();
+            toml::from_str(&format!("database_url = \"turso:/tmp/janux-oc/janux.db\"\n{bind}")).unwrap();
         assert_eq!(cfg.on_conflict, OnConflict::Warning, "absent = warning");
         let cfg: JanuxConfig = toml::from_str(&format!(
-            "data_dir = \"/tmp/janux-oc\"\non_conflict = \"update\"\n{bind}"
+            "database_url = \"turso:/tmp/janux-oc/janux.db\"\non_conflict = \"update\"\n{bind}"
         ))
         .unwrap();
         assert_eq!(cfg.on_conflict, OnConflict::Update);
         let bad = toml::from_str::<JanuxConfig>(&format!(
-            "data_dir = \"/tmp/janux-oc\"\non_conflict = \"upsert\"\n{bind}"
+            "database_url = \"turso:/tmp/janux-oc/janux.db\"\non_conflict = \"upsert\"\n{bind}"
         ));
         assert!(bad.is_err(), "an unknown value must fail the config parse");
     }

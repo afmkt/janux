@@ -97,7 +97,7 @@ EXPOSE 8080
 
 # M7: image-level healthcheck so plain `docker run` gets the same
 # broken-volume detection as compose (readiness is 503 unless the server
-# state is injected and the tenant data dir is present — src/ops.rs).
+# state is injected and the backing database file is present — src/ops.rs).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/v1/health/ready || exit 1
 
@@ -107,5 +107,6 @@ USER janux
 # selected explicitly: `janux --config /app/config/janux.toml` (the image CMD
 # is plain `janux`, which loads ./janux.toml from the working dir). Mounted
 # config files must be readable by UID 10001.
-# data_dir (./data) must be a volume.
+# A local-file `database_url` (e.g. `turso:./data/janux.db`) must live in a
+# volume.
 CMD ["janux"]

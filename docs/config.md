@@ -35,7 +35,7 @@ plus a third bucket for state that never appears in the file at all:
 
 | Bucket | What's in it | Where it lives | Editable at runtime? |
 |---|---|---|---|
-| **Configuration** | top-level platform settings (`data_dir`, `bind`, `encryption_key`, `run_env`, `on_conflict`, …); the top-level mail/SMS sections as instance defaults ([Q5](#mail--sms-d2q5)); per-domain `cookie_scope` / `redirect_url`; social `presets`; `pages_dir`; email template & brand slots | janux.toml only — resolved into memory at boot, never stored | **No** — edit + restart; no admin API, no drift |
+| **Configuration** | top-level platform settings (`database_url`, `acme_dir`, `bind`, `encryption_key`, `run_env`, `on_conflict`, …); the top-level mail/SMS sections as instance defaults ([Q5](#mail--sms-d2q5)); per-domain `cookie_scope` / `redirect_url`; social `presets`; `pages_dir`; email template & brand slots | janux.toml only — resolved into memory at boot, never stored | **No** — edit + restart; no admin API, no drift |
 | **Seed data** | the rows janux writes into its own tables: the tenant row itself, `domains` rows (`cors` / `acme_email` / `cert` / `key`), mail/SMS **driver rows** bootstrapped from the seed entry ([D2](#mail--sms-d2q5)), `users`, `policies`, social `providers`, `[[seed.oauth2_clients]]`, `[[seed.api_keys]]` (roles are create-if-absent, never drifted) | their tables | **Yes** — the admin API/console can edit them; the file governs the next boot via `on_conflict` |
 | **Runtime state** | what the admin API writes after boot: the DCR switch, the CAPTCHA switch, extended OAuth2 client metadata (`client_name`, back-channel/logout URIs, `dynamic`), domain verification state | columns on the owning rows | **Yes** — the admin API/console is the writer; never in the file |
 
@@ -58,7 +58,7 @@ Two clarifications the table cannot carry:
 ## Minimal viable config
 
 ```toml
-data_dir = "./data"
+database_url = "turso:./data/janux.db"
 encryption_key = "<64 hex chars — openssl rand -hex 32>"
 
 [bind]
@@ -74,8 +74,8 @@ users = [
 ]
 ```
 
-`data_dir` and `[bind]` are required (janux will not deserialize without
-them); `encryption_key` is optional at parse time but **fatal at boot** if
+`database_url` and `[bind]` are required (janux will not deserialize without
+them — there is no fallback database location); `encryption_key` is optional at parse time but **fatal at boot** if
 absent. An empty or absent `[[seed]]` is allowed — the server seeds nothing
 and runs with an empty tenant table (then create tenants via the admin API).
 
@@ -101,7 +101,7 @@ Env overrides nest with `__`:
 ```console
 JANUX__bind__port=8443
 JANUX__encryption_key=<64 hex>
-JANUX__data_dir=/var/lib/janux
+JANUX__database_url=turso:/var/lib/janux/janux.db
 ```
 
 janux does **not** auto-load any `.env` file — `.env.example` is
@@ -124,8 +124,8 @@ documentation only. Set variables in the real process environment (systemd
 
 | Key | Type / default | What it does |
 |---|---|---|
-| `data_dir` | string, **required** | data home: the turso DB (`<data_dir>/janux.db`) and the ACME cert cache (`<data_dir>/acme`) |
-| `database_url` | string, optional | run against one external DB instead (`postgresql://user:pass@host:5432/janux`, `turso:`…). Every table — tenant data *and* the JWT revocation table — lives in that one instance |
+| `database_url` | string, **required** | THE database locator — the only one janux has; no fallback, nothing derived from other fields. The scheme selects the driver: `turso:<path>` is a LOCAL turso file (MVCC concurrent writes + lock retry); `postgresql://`/`postgres://` (and anything else toasty's dispatch knows) go through its native dispatch. Every table — tenant data *and* the JWT revocation table — lives in that one instance. Missing or empty is a boot FATAL |
+| `acme_dir` | string, optional — **required iff ACME is used** | directory for the ACME certificate cache (account key + issued certificates). Boot FATAL — before any bind — when ACME domains are configured and this is not set; janux never invents a location (an unpersisted ACME cache re-orders certificates every restart until the CA rate-limits) |
 | `encryption_key` | 64 hex chars, **fatal if absent** | AES-256-GCM key for everything at rest: signing-key privates, social provider secrets, TOTP secrets, mail/SMS driver secrets, API-key tokens, SCIM target secrets |
 | `run_env` | string, optional | deployment environment name. `"production"` (any case) turns the well-known example `encryption_key` into a boot FATAL (loud WARN otherwise) — config, not an env var, so the gate is explicit and reviewable |
 | `bind.address` / `bind.port` | string / u16, **required** | the single listener |
@@ -145,7 +145,7 @@ Notes that matter:
   public knowledge, so at-rest encryption would protect nothing. A config
   declaring `run_env = "production"` makes that key a boot **FATAL**. Prefer
   `JANUX__encryption_key` in production over the file. The key must be stable
-  across restarts or the data dir stops decrypting; rotating it is
+  across restarts or the database stops decrypting; rotating it is
   `janux rekey <new-key>` (cold command — stop the server first, then put the
   NEW value in the config; the old one no longer decrypts). Rekey re-encrypts
   every at-rest secret, including the mail/SMS driver rows.
@@ -167,8 +167,16 @@ Notes that matter:
 - **`disable_rate_limits`**: quotas (auth 6/min, OIDC public 12/min, admin
   12/min, SCIM 60/min per IP) are otherwise NOT configurable. This flag
   exists for the conformance suite; never enable it on a reachable host.
-- **`database_url` may embed credentials** — same privacy rule as the rest of
-  the file: keep it out of version control.
+- **`database_url` is the ONLY database locator** — required, no fallback
+  location, nothing derived from other fields: `turso:<path>` opens a local
+  file, every other scheme goes through toasty's native dispatch. It may
+  embed credentials — same privacy rule as the rest of the file: keep it out
+  of version control.
+- **`acme_dir`** is optional at parse time and mandatory exactly when ACME is
+  used: an ACME-configured boot without it is FATAL before the bind. It names
+  the certificate cache directory (account key + issued certificates) — the
+  state that keeps restarts from re-ordering certificates into the CA's rate
+  limits.
 
 ## Tenants: `[[seed]]`
 
@@ -786,7 +794,8 @@ Order of operations, and what can stop it:
    error.
 2. **`encryption_key`** → `FATAL` if absent; `WARN` if it is the well-known
    example key.
-3. **Open storage** (`data_dir` or `database_url`).
+3. **Open storage** at the configured `database_url` (missing/empty is a
+   FATAL — there is no fallback location).
 4. **Seed** every `[[seed]]` entry → any seed error aborts the boot (fatal
    panic). This is where missing owners, unseeded roles, invalid tenant names,
    bad `redirect_uri`s, API-key violations, and driver-config DTO violations
@@ -797,7 +806,8 @@ Order of operations, and what can stop it:
    template is parsed through each domain's chain), presets map. Mail/SMS are
    no longer mapped here — the lookups read the driver rows (D2).
 6. **Bind and serve.** Seeding happens before the bind — a bad config never
-   takes a port.
+   takes a port. ACME domains without `acme_dir` are refused here too —
+   before the bind, like every other config error.
 
 Warnings you will see that are *not* failures: seed drift lines
 (`'<stored>' -> '<config>' (config)`), the example-key warning, and the
@@ -913,7 +923,7 @@ configuration has none (the file is the truth, read at boot):
 |---|---|---|
 | `FATAL: failed to load configuration` | TOML syntax/type error | The message names the failing source; validate against the example template `janux.example.toml` |
 | `FATAL: encryption_key is not configured` | key absent | set it in the file or `JANUX__encryption_key` |
-| `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rekey` if the data dir already exists |
+| `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rekey` if the database already exists |
 | panic `Can not seed data from configuraion file` | any seed error | read the error line above it: missing owner, unseeded role, bad tenant name, invalid `redirect_uri`, API-key violation |
 | Boot dies on `invalid cookie_scope at domain …` | malformed/too-broad/non-covering scope | rules: ≥2 valid DNS labels, no edge dots, must cover the domain, must not equal the host — or leave it unset |
 | Boot dies on `invalid email template at domain …` | Tera syntax error in the configured template | fix the template (see [customization guide](customization-guide.md#email)) |

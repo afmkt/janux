@@ -30,7 +30,7 @@ additional files on top (later files override earlier; `JANUX__*` env vars overr
 
 | File | Purpose | Tracked? |
 |---|---|---|
-| `janux.example.toml` / `janux.toml` | platform config (bind, data dir, encryption key, proxy trust) + bootstrap tenant (roles, users, policies, provider config) | example tracked, local gitignored |
+| `janux.example.toml` / `janux.toml` | platform config (bind, database URL, encryption key, proxy trust) + bootstrap tenant (roles, users, policies, provider config) | example tracked, local gitignored |
 | `.env.example` | documents the env vars the server reads (not auto-loaded) | example tracked |
 | `tests/test_config.toml` | test config with dummy values | tracked |
 
@@ -47,8 +47,8 @@ overrides, boot behavior, and gotchas.
 
 ## CLI operations
 
-Cold subcommands operate on the data dir directly and exit without starting
-the server. Stop janux first — the database is locked while it runs. Their
+Cold subcommands operate on the configured database directly and exit without
+starting the server. Stop janux first — the database is locked while it runs. Their
 logs go to stderr so stdout stays machine-readable.
 
 | Command | Purpose |

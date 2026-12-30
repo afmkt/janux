@@ -208,7 +208,7 @@ jobs:
           docker pull "$IMAGE"
           mkdir -p smoke
           cat > smoke/janux.toml <<'EOF'
-          data_dir = "./data"
+          database_url = "turso:./data/janux.db"
           encryption_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
           trust_forwarded_headers = false
 

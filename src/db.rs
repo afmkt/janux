@@ -1279,36 +1279,52 @@ async fn drop_config_store(path: &Path) {
     }
 }
 
-/// Open a `toasty::Db` for the given model set, from an optional database URL
-/// or a default local turso file path.
+/// The local-file turso scheme: `turso:<path>`. A leading `//` of a
+/// `turso://<path>` spelling is tolerated (stripped, so it does not read as
+/// an authority), but a SINGLE leading slash is an ABSOLUTE filesystem path
+/// and is kept: `turso:/var/lib/janux/janux.db` → `/var/lib/janux/janux.db`.
+/// EVERY other scheme (`postgresql://`, `postgres://`, …) is not a local
+/// file and routes to toasty's native dispatch.
+pub fn local_file_path(database_url: &str) -> Option<std::path::PathBuf> {
+    let rest = database_url.strip_prefix("turso:")?;
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    Some(std::path::PathBuf::from(rest))
+}
+
+/// The URL of a local turso file inside `dir` (`<dir>/janux.db`) — the shape
+/// the `Storage::init` test convenience and the test harnesses use.
+pub fn local_database_url(dir: &Path) -> String {
+    format!("turso:{}", dir.join("janux.db").display())
+}
+
+/// Open a `toasty::Db` for the given model set at the configured
+/// `database_url`.
 ///
-/// - `database_url` is `None` → a local turso file at `default_path`
-///   (`<data_dir>/janux.db`), opened with `.concurrent_writes()` (MVCC) and a
-///   short retry on transient file-lock contention. This is janux's default;
-///   the driver is built directly (toasty's documented escape hatch) because
-///   `concurrent_writes` is a turso-driver option `connect()` does not expose.
-/// - `database_url` is `Some(url)` → toasty's NATIVE url dispatch
-///   (`Builder::connect`), which selects the driver from the scheme
-///   (`turso`, `postgresql`/`postgres`, …; the matching toasty feature must be
-///   enabled — `turso` and `postgresql` are).
+/// - `turso:<path>` → a local turso file, opened with `.concurrent_writes()`
+///   (MVCC) and a short retry on transient file-lock contention. The driver
+///   is built directly (toasty's documented escape hatch) because
+///   `concurrent_writes` is a turso-driver option `connect()` does not
+///   expose.
+/// - any other scheme → toasty's NATIVE url dispatch (`Builder::connect`),
+///   which selects the driver (`postgresql`/`postgres`, …; the matching
+///   toasty feature must be enabled — `turso` and `postgresql` are).
 ///
 /// `push_schema` runs once and tolerates "already exists" (the normal restart
 /// path against an existing schema).
 pub async fn open_toasty_db(
     models: toasty::ModelSet,
-    database_url: Option<&str>,
-    default_path: &Path,
+    database_url: &str,
 ) -> toasty::Result<toasty::Db> {
     let mut builder = toasty::Db::builder();
     builder.models(models);
-    let db = match database_url {
-        None => {
-            // Default: local turso file with MVCC concurrent writes. Retry on
+    let db = match local_file_path(database_url) {
+        Some(path) => {
+            // Local turso file with MVCC concurrent writes. Retry on
             // transient file-lock contention (a prior connection to the same
             // file has not released its OS-level lock yet): 10 × 75 ms.
             let mut attempts = 0u32;
             loop {
-                let driver = toasty_driver_turso::Turso::file(default_path).concurrent_writes();
+                let driver = toasty_driver_turso::Turso::file(&path).concurrent_writes();
                 match builder.build(driver).await {
                     Ok(db) => break db,
                     Err(e) => {
@@ -1324,8 +1340,8 @@ pub async fn open_toasty_db(
             }
         }
         // Native url dispatch: toasty's `connect` picks the driver from the
-        // url scheme (turso:, postgresql://, postgres://, …).
-        Some(url) => builder.connect(url).await?,
+        // url scheme (postgresql://, postgres://, …).
+        None => builder.connect(database_url).await?,
     };
     // push_schema, tolerating "already exists" (restart / seed re-init against
     // an existing schema: the atomic batch rolls back on the first pre-existing
@@ -1356,12 +1372,12 @@ pub async fn open_toasty_db(
 ///
 /// The shared-database migration collapsed "one SQLite file per tenant" into
 /// one database with a `tenant_id` discriminator on every tenant-scoped table.
-/// By default that is the local file `<data>/janux.db`; when `database_url` is
-/// set, the database lives at that URL instead (e.g. PostgreSQL — see
-/// [`open_toasty_db`], which picks the driver from the URL scheme). This opens
-/// a `toasty::Db` over it with every model (`.concurrent_writes()` MVCC for the
-/// local turso file), runs the file-level micro-migrations once (default local
-/// file only), then pushes the schema once. `toasty::Db` is cheap to clone and
+/// That is the local file named by a `turso:` `database_url`, or the database
+/// at that URL (e.g. PostgreSQL — see [`open_toasty_db`], which picks the
+/// driver from the URL scheme). This opens a `toasty::Db` over it with every
+/// model (`.concurrent_writes()` MVCC for a local turso file), runs the
+/// file-level micro-migrations once (local `turso:` file only), then pushes
+/// the schema once. `toasty::Db` is cheap to clone and
 /// clones share the connection pool (`Db { shared: Arc<Shared> }`), so each
 /// `Tenant.database` holds a clone of this handle — no per-tenant open and no
 /// `Arc<Mutex<Db>>` (migration runbook D2).
@@ -1379,38 +1395,36 @@ pub async fn open_toasty_db(
 /// (`ensure_api_keys_table`) is gone: a fresh shared DB gets `api_keys` from the
 /// same atomic batch, and there are no deployed per-tenant databases to repair
 /// (migration runbook D3 — the shared schema starts clean).
-async fn open_shared_db(
-    database_url: Option<&str>,
-    default_path: &Path,
-) -> toasty::Result<toasty::Db> {
-    // Legacy local-turso micro-migrations only apply to the DEFAULT local
-    // file: an explicit `database_url` names a database this process did not
-    // create, and a fresh shared schema needs no column repair (runbook D3).
-    // They are `ALTER TABLE` against a SQLite file, so they cannot run against
-    // postgres anyway.
-    if database_url.is_none() {
-        if let Some(parent) = default_path.parent() {
+async fn open_shared_db(database_url: &str) -> toasty::Result<toasty::Db> {
+    // Legacy local-turso micro-migrations only apply to a LOCAL FILE
+    // database: an explicit remote `database_url` names a database this
+    // process did not create, and a fresh shared schema needs no column
+    // repair (runbook D3). They are `ALTER TABLE` against a SQLite file, so
+    // they cannot run against postgres anyway.
+    let local_path = local_file_path(database_url);
+    if let Some(db_path) = &local_path {
+        if let Some(parent) = db_path.parent() {
             ensure_dir(parent).await?;
         }
-        migrate_email_verified(default_path).await;
-        migrate_key_retired(default_path).await;
-        migrate_social_redirect_uri(default_path).await;
-        migrate_social_oauth2(default_path).await;
-        migrate_oidc_state(default_path).await;
-        migrate_oauth2_cors(default_path).await;
-        migrate_self_service_clients(default_path).await;
-        migrate_captcha(default_path).await;
-        migrate_default_roles(default_path).await;
-        migrate_domain_verification(default_path).await;
-        migrate_rat_jti(default_path).await;
-        drop_config_store(default_path).await;
+        migrate_email_verified(db_path).await;
+        migrate_key_retired(db_path).await;
+        migrate_social_redirect_uri(db_path).await;
+        migrate_social_oauth2(db_path).await;
+        migrate_oidc_state(db_path).await;
+        migrate_oauth2_cors(db_path).await;
+        migrate_self_service_clients(db_path).await;
+        migrate_captcha(db_path).await;
+        migrate_default_roles(db_path).await;
+        migrate_domain_verification(db_path).await;
+        migrate_rat_jti(db_path).await;
+        drop_config_store(db_path).await;
     }
-    match database_url {
-        None => info!("opening shared tenant database {}", default_path.display()),
+    match &local_path {
+        Some(p) => info!("opening shared tenant database {}", p.display()),
         // Never log the URL itself: it may carry credentials.
-        Some(_) => info!("opening shared tenant database from database_url"),
+        None => info!("opening shared tenant database from database_url"),
     }
-    let db = open_toasty_db(toasty::models!(crate::*), database_url, default_path).await?;
+    let db = open_toasty_db(toasty::models!(crate::*), database_url).await?;
     // Table-creation migrations run AFTER the schema push — the opposite
     // order from the column ALTERs above, deliberately: `push_schema` emits
     // every CREATE TABLE as ONE atomic batch with no IF NOT EXISTS, so
@@ -1419,20 +1433,23 @@ async fn open_shared_db(
     // creates all tables (the models are registered via `models!`) and this
     // migration is a no-op; on an UPGRADED db the push rolls back wholesale
     // ("table already exists" — the tolerated restart path), and this
-    // migration is what adds the new tables. Default local file only, like
-    // the rest: an explicit `database_url` names a database this process did
-    // not create.
-    if database_url.is_none() {
-        migrate_provision_tables(default_path).await;
-        migrate_api_key_label_unique(default_path).await;
-        migrate_user_external_id_unique(default_path).await;
-        migrate_driver_tables(default_path).await;
+    // migration is what adds the new tables. Local `turso:` file only, like
+    // the rest: an explicit remote URL names a database this process did not
+    // create.
+    if let Some(db_path) = &local_path {
+        migrate_provision_tables(db_path).await;
+        migrate_api_key_label_unique(db_path).await;
+        migrate_user_external_id_unique(db_path).await;
+        migrate_driver_tables(db_path).await;
     }
     Ok(db)
 }
 
 pub struct Storage {
-    pub raw_path: std::path::PathBuf,
+    /// The `database_url` this storage was opened with — the single locator
+    /// for the backing database (a local `turso:<path>` file or a remote
+    /// URL). Never logged: it may carry credentials.
+    pub db_url: String,
     pub tenants: DashMap<String, Tenant>,
     pub router: DashMap<String, String>,
     pub topology: tokio::sync::Mutex<()>,
@@ -1861,7 +1878,7 @@ impl Storage {
         // initialized with this same handle in `init_with_database` — tenant
         // access, and router all stay on ONE connection pool over the ONE
         // database. (Re-opening here would fork a second pool.)
-        Self::from_open_db(self.shared_handle(), self.raw_path.clone()).await
+        Self::from_open_db(self.shared_handle(), self.db_url.clone()).await
     }
 
     pub fn valid_tenant_name(name: &str) -> bool {
@@ -1872,38 +1889,60 @@ impl Storage {
                 .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
     }
 
-    // Convenience wrapper for the default (no `database_url`) path; the server
-    // entrypoint uses `init_with_database`, so the bin build never calls this
-    // (tests and default callers do).
+    // Convenience wrapper for a LOCAL FILE database inside `path` (the shape
+    // the test harnesses use); the server entrypoint uses `init_with_database`
+    // with the configured URL, so the bin build never calls this.
     #[allow(dead_code)]
     pub async fn init(path: &Path) -> Result<Self> {
-        Self::init_with_database(path, None).await
+        ensure_dir(path).await?;
+        Self::init_with_database(&local_database_url(path)).await
     }
 
-    /// Initialize storage with an optional `database_url`. The WHOLE system
-    /// runs against ONE database: every table — tenant data AND the
-    /// `invalid_jwts` revocation table — lives in a single instance, a local
-    /// turso file `<path>/janux.db` by default or the configured URL
-    /// (`postgresql://user:pass@host/db`, …; the scheme selects the driver via
-    /// toasty's native dispatch). The revocation store shares this same
-    /// database's handle. See [`open_toasty_db`].
-    pub async fn init_with_database(path: &Path, database_url: Option<&str>) -> Result<Self> {
-        // An empty/whitespace `database_url` means "use the default local
-        // file" — normalize it to `None` here (the single entry point for the
-        // configured URL) so the micro-migration gating below never sees a
-        // blank URL.
-        let database_url = database_url.map(str::trim).filter(|s| !s.is_empty());
-        // The data dir must exist before the shared DB file is opened inside it.
-        ensure_dir(path).await?;
+    /// Readiness of the backing database. For a local-file database the file
+    /// must be present: a vanished or unmounted volume reads UNREADY instead
+    /// of serving (the file-level guard the old data-dir `is_dir()` check only
+    /// approximated — an empty mount point passes `is_dir()` but not
+    /// `is_file()`). For a remote database the pool opened at boot and a probe
+    /// here adds nothing a query would not surface: ready.
+    pub fn database_ready(&self) -> bool {
+        match local_file_path(&self.db_url) {
+            Some(path) => path.is_file(),
+            None => true,
+        }
+    }
+
+    /// Initialize storage at the configured `database_url` — the ONLY locator;
+    /// there is no fallback. The WHOLE system runs against ONE database:
+    /// every table — tenant data AND the `invalid_jwts` revocation table —
+    /// lives in a single instance (`turso:<path>` local file, or
+    /// `postgresql://user:pass@host/db`, …; the scheme selects the driver via
+    /// [`open_toasty_db`]). The revocation store shares this same database's
+    /// handle.
+    pub async fn init_with_database(database_url: &str) -> Result<Self> {
+        let database_url = database_url.trim();
+        if database_url.is_empty() {
+            anyhow::bail!(
+                "database_url is not configured — set it in janux.toml (e.g. \
+                 \"turso:./data/janux.db\" or \
+                 \"postgresql://user:pass@host:5432/janux\"); janux has no \
+                 fallback database location"
+            );
+        }
+        if let Some(path) = local_file_path(database_url) {
+            if path.as_os_str().is_empty() {
+                anyhow::bail!("database_url \"turso:\" names no file path");
+            }
+        }
         // ONE database for everything: open the shared DB with every model
         // (`models!(crate::*)` includes InvalidJWT, so `invalid_jwts` is created
         // here as a normal table), then hand the revocation store a clone of the
         // SAME handle. Tenant data and revocations share one instance and one
         // connection pool; toasty checks a connection out of the pool per query,
         // so concurrent access from different threads stays safe.
-        let db = open_shared_db(database_url, &path.join("janux.db")).await?;
+        // (open_shared_db ensures the parent dir of a local file exists.)
+        let db = open_shared_db(database_url).await?;
         InvalidJwt::init_global_with_db(db.clone()).await?;
-        Self::from_open_db(db, path.to_path_buf()).await
+        Self::from_open_db(db, database_url.to_string()).await
     }
 
     /// Build a `Storage` on an ALREADY-OPEN shared database handle, then
@@ -1914,9 +1953,9 @@ impl Storage {
     /// the same handle rather than opening a second one — keeping the
     /// revocation store, tenant access, and router on a SINGLE connection pool
     /// over the one database.
-    async fn from_open_db(db: toasty::Db, raw_path: std::path::PathBuf) -> Result<Self> {
+    async fn from_open_db(db: toasty::Db, db_url: String) -> Result<Self> {
         let mut storage = Self {
-            raw_path,
+            db_url,
             tenants: DashMap::new(),
             router: DashMap::new(),
             topology: tokio::sync::Mutex::new(()),
@@ -2011,14 +2050,13 @@ pub struct RekeyReport {
     pub skipped_undecryptable: usize,
 }
 
-/// Re-encrypt every at-rest secret in the data dir under a NEW AES-256
-/// key (G-150): signing-key privates, social provider secrets, TOTP
+/// Re-encrypt every at-rest secret in the configured database under a NEW
+/// AES-256 key (G-150): signing-key privates, social provider secrets, TOTP
 /// secrets, API-key tokens, SCIM target bearer tokens, and the driver
 /// `settings` blobs (mail + SMS credentials — H-6 completed this coverage;
 /// the doc previously claimed config-stored mail/SMS credentials that no
 /// pass ever visited). COLD operation — the server must be stopped
-/// (`Storage::init` takes the same exclusive locks the backup probe checks
-/// for).
+/// (it holds the database's exclusive lock while running).
 ///
 /// The OLD key is the process-wide encryption key (the caller sets it up
 /// from config before calling); the NEW key is explicit because the
@@ -2026,14 +2064,10 @@ pub struct RekeyReport {
 /// rows (written before encryption at rest) are upgraded to ciphertext
 /// under the new key. Argon2 client-secret HASHES are one-way and need no
 /// rekey. After a successful run the caller MUST persist the new key in
-/// the config — the data dir no longer decrypts with the old one.
-pub async fn rekey_data_dir(
-    data_dir: &Path,
-    new_key_hex: &str,
-    database_url: Option<&str>,
-) -> Result<RekeyReport> {
+/// the config — the database no longer decrypts with the old one.
+pub async fn rekey(database_url: &str, new_key_hex: &str) -> Result<RekeyReport> {
     let new_cipher = crate::crypto::parse_key_hex(new_key_hex)?;
-    let storage = Storage::init_with_database(data_dir, database_url).await?;
+    let storage = Storage::init_with_database(database_url).await?;
     let mut report = RekeyReport::default();
     for id in storage.tenant_ids() {
         let Some(mut tenant) = storage.tenant_by_id(&id) else {
@@ -2286,26 +2320,18 @@ pub async fn rekey_data_dir(
 /// With `domain` set the export is restricted to that domain's OWNING tenant:
 /// a domain name is what an operator actually has, and a tenant holds every
 /// one of its domains' keys, so one tenant's set is the complete set that
-/// verifies that tenant's tokens. With `domain` None, EVERY tenant in the data
-/// dir is exported and the operator is warned: a combined multi-tenant set mixes
+/// verifies that tenant's tokens. With `domain` None, EVERY tenant is
+/// exported and the operator is warned: a combined multi-tenant set mixes
 /// key namespaces (a key `kid` is unique within a tenant, not globally) and must
 /// not be pointed at by a single-tenant verifier. Public keys only - the private
 /// signing half is never read, so this path needs no encryption key.
-pub async fn export_jwks(
-    data_dir: &Path,
-    domain: Option<&str>,
-    database_url: Option<&str>,
-) -> Result<()> {
-    let storage = Storage::init_with_database(data_dir, database_url).await?;
+pub async fn export_jwks(domain: Option<&str>, database_url: &str) -> Result<()> {
+    let storage = Storage::init_with_database(database_url).await?;
 
     let tenant_names: Vec<String> = match domain {
         Some(dom) => {
             let tenant = storage.tenant_by_domain(dom).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "domain '{}' is not registered to any tenant in '{}'",
-                    dom,
-                    data_dir.display()
-                )
+                anyhow::anyhow!("domain '{}' is not registered to any tenant", dom)
             })?;
             eprintln!(
                 "Exporting the JWKS of tenant '{}' (owner of domain '{}').",
@@ -2315,11 +2341,10 @@ pub async fn export_jwks(
         }
         None => {
             eprintln!(
-                "WARNING: no domain given - exporting the JWKS of EVERY tenant in \
-                 '{}'. A combined multi-tenant set mixes key namespaces (a key \\`kid\\` \
+                "WARNING: no domain given - exporting the JWKS of EVERY tenant. \
+                 A combined multi-tenant set mixes key namespaces (a key \\`kid\\` \
                  is unique within a tenant, not globally); do not point a single-tenant \
-                 verifier at it. Pass a domain name to export one tenant's set instead.",
-                data_dir.display()
+                 verifier at it. Pass a domain name to export one tenant's set instead."
             );
             storage.all_tenants().await?
         }
@@ -2337,10 +2362,7 @@ pub async fn export_jwks(
     }
 
     if key_count == 0 {
-        anyhow::bail!(
-            "no signing keys found to export in data dir '{}'; create one first",
-            data_dir.display()
-        );
+        anyhow::bail!("no signing keys found to export; create one first");
     }
 
     let json = serde_json::to_string_pretty(&jwk_set)?;
@@ -4725,7 +4747,7 @@ mod tests {
             .expect("scim target");
         }
 
-        let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
+        let report = crate::db::rekey(&crate::db::local_database_url(tmp.path()), &new_hex)
             .await
             .expect("rekey");
         assert_eq!(report.tenants, 1);
@@ -4857,7 +4879,7 @@ mod tests {
             .expect("foreign row");
         }
 
-        let report = crate::db::rekey_data_dir(tmp.path(), &new_hex, None)
+        let report = crate::db::rekey(&crate::db::local_database_url(tmp.path()), &new_hex)
             .await
             .expect("rekey completes despite the bad row");
         assert_eq!(report.signing_keys, 1, "the good row is still rekeyed");
@@ -5591,7 +5613,7 @@ mod tests {
             .expect("pending");
 
         let db = storage.shared_handle();
-        let rebuilt = Storage::from_open_db(db, tmp.path().to_path_buf())
+        let rebuilt = Storage::from_open_db(db, local_database_url(tmp.path()))
             .await
             .expect("rebuild");
         assert!(rebuilt.router.contains_key("live.test"));

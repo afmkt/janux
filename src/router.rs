@@ -1133,7 +1133,7 @@ mod tests {
     /// all the limiter probes need (same shape as `utils::tests`).
     async fn empty_state() -> crate::server::ServerState {
         let storage = crate::db::Storage {
-            raw_path: std::path::PathBuf::from("/tmp/janux-router-tests"),
+            db_url: "turso:/tmp/janux-router-tests/janux.db".to_string(),
             tenants: dashmap::DashMap::new(),
             router: dashmap::DashMap::new(),
             topology: tokio::sync::Mutex::new(()),

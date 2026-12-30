@@ -200,7 +200,7 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
             `     { domain = "localhost", resource = "${resource}", role = "${role}", source = "Nothing", target = "Nothing", mfa = false, allowed = true },`,
         );
    const content = [
-        'data_dir = "' + dataDir + '"',
+        'database_url = "turso:' + dataDir + '/janux.db"',
         'encryption_key = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"',
         'trust_forwarded_headers = false',
         // Test-only knob (same as tests/common.rs): the suite fires several

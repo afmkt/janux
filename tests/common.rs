@@ -501,7 +501,7 @@ endpoint = "dysmsapi.aliyuncs.com"
     };
 
     let config_content = format!(
-        r#"data_dir = "{data_dir}"
+        r#"database_url = "turso:{data_dir}/janux.db"
 encryption_key = "{encryption_key}"
 trust_forwarded_headers = {trust_forwarded_headers}
 # Test-only knob: widen the per-IP quotas so the single-IP shared-server

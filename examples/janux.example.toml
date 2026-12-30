@@ -14,7 +14,7 @@
 # See README.md.
 #
 # Two parts in one file:
-#   1. Platform config (data_dir, encryption_key, proxy trust, [bind]).
+#   1. Platform config (database_url, encryption_key, proxy trust, [bind]).
 #   2. The [[seed]] section — first-boot bootstrap of tenant state
 #      (domains, roles, users, policies, provider config, oauth2 clients).
 #
@@ -24,22 +24,27 @@
 # — the server just seeds nothing on boot.
 
 # ── Platform config ───────────────────────────────────────────────────────────
+# THE database locator — REQUIRED, and the only one janux has: no fallback
+# location, nothing derived from other fields. The scheme selects the driver:
+#   `turso:<path>` — a LOCAL turso file (MVCC concurrent writes + lock retry);
+#   `postgresql://`/`postgres://` — or anything else toasty's native dispatch
+#   knows (the matching toasty feature must be enabled).
+# Every table — tenant data + the invalid_jwts revocation table — lives in
+# this one instance. The URL may embed credentials — keep this file private.
+database_url = "turso:./data/janux.db"
+# database_url = "postgresql://user:pass@host:5432/janux"
+
+# ACME certificate cache (account key + issued certificates). REQUIRED iff
+# ACME is used; optional otherwise — boot is FATAL when ACME domains are
+# configured and this is not set. janux never invents a location: without
+# persisted ACME state every restart orders new certificates until the CA's
+# rate limits refuse them.
+# acme_dir = "./data/acme"
+
 # 64 hex chars (32 bytes) for AES-256-GCM. Generate your own, e.g.:
 #   openssl rand -hex 32
 # RECOVERY-CRITICAL: encrypts at-rest secrets (signing-key privates,
 # social provider secrets, TOTP, mail delivery keys).
-data_dir = "./data"
-
-# Optional: run the WHOLE system against this one database (every table —
-# tenant data + the invalid_jwts revocation table — in a single instance).
-# The URL scheme selects the driver via toasty's native dispatch — e.g.
-# PostgreSQL:
-#   database_url = "postgresql://user:pass@host:5432/janux"
-# (`turso:`/`turso://` for a turso/libSQL file or serverless DB also works).
-# When unset, janux uses the local turso file `<data_dir>/janux.db` as before.
-# The URL may embed credentials — keep this file private.
-# database_url = "postgresql://user:pass@host:5432/janux"
-
 encryption_key = "1234567812345678123456781234567812345678123456781234567812345678"
 
 # Deployment environment name — CONFIG, not an env var. "production" (any

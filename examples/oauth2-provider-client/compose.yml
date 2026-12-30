@@ -45,7 +45,8 @@ services:
     # is the example template `janux.example.toml`.
     command: ["janux", "--config", "/app/config/janux.toml"]
     volumes:
-      # The config dir janux reads its --config file from; data_dir is ./data.
+      # The config dir janux reads its --config file from; the local turso
+      # database lives in ./data (turso URL in config/janux.toml).
       - ./config:/app/config:ro
       # Frontend UI override — the tenant-level `pages_dir` root declared in
       # config/janux.toml: serve the freshly built frontend from the host's

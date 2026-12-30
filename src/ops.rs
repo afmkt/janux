@@ -75,8 +75,10 @@ pub async fn live() -> Json<HealthyResponse> {
     Json(HealthyResponse { ok: true })
 }
 
-/// Readiness probe: the server state is injected and the data
-/// directory backing the shared tenant database is still present.
+/// Readiness probe: the server state is injected and the backing database
+/// is still present — a local-file (`turso:`) database whose file vanished
+/// (an unmounted volume) reads UNREADY; a remote database has no local
+/// probe and reports ready once the state is up.
 ///
 /// Deliberately takes NO tenant guard (README §6): probes must not
 /// serialize behind in-flight tenant requests, so this checks the
@@ -91,7 +93,7 @@ pub async fn live() -> Json<HealthyResponse> {
 pub async fn ready(depot: &mut Depot, res: &mut Response) {
     let ok = depot
         .get_typed_mut::<ServerState>()
-        .map(|state| state.storage.raw_path.is_dir())
+        .map(|state| state.storage.database_ready())
         .unwrap_or(false);
     if !ok {
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);

@@ -1,7 +1,8 @@
 // src/dump.rs
 //
-// `janux dump` — a cold, read-only export of the tenant data in a data dir
-// to a `janux-dump/1` TOML bundle, for migration to another auth system.
+// `janux dump` — a cold, read-only export of the tenant data in the
+// configured database to a `janux-dump/1` TOML bundle, for migration to
+// another auth system.
 //
 // Per-credential classification (each factor records one):
 //
@@ -33,8 +34,6 @@
 // decryption-bearing factor loaders (TOTP, social bindings, passkey
 // advisories, OAuth2 clients, social provider config, mail/SMS, signing
 // keys, domains) are all wired in.
-
-use std::path::Path;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -365,8 +364,7 @@ pub struct DumpManifest {
     pub source_user_prefix: &'static str,
     pub generated_at: jiff::Timestamp,
     pub secrets_emit: bool,
-    /// `--domain` set to a single tenant. `None` = every tenant in the
-    /// data dir was dumped.
+    /// `--domain` set to a single tenant. `None` = every tenant was dumped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 }
@@ -397,12 +395,11 @@ pub struct DumpReport {
 
 // ─── Entry point ──────────────────────────────────────────────────────────
 
-/// Walk the data dir, build a `janux-dump/1` bundle.
-pub async fn dump_data_dir(
-    data_dir: &Path,
+/// Walk the configured database, build a `janux-dump/1` bundle.
+pub async fn dump_database(
+    database_url: &str,
     secrets: bool,
     domain: Option<&str>,
-    database_url: Option<&str>,
     seed: &[TenantDTO],
 ) -> Result<DumpReport> {
     // The --secrets path decrypts AES-encrypted fields. The caller
@@ -411,7 +408,7 @@ pub async fn dump_data_dir(
     // with a clean "key not set" error if that setup was skipped.
     let _ = secrets;
     let mut report = DumpReport::default();
-    let storage = Storage::init_with_database(data_dir, database_url).await?;
+    let storage = Storage::init_with_database(database_url).await?;
 
     // `--domain` filters to that tenant's owning id; `None` = all
     // tenants.
@@ -1240,7 +1237,7 @@ verify_url = "https://seed.test/login"
 
         // No --secrets: the user entry must carry name/mobile/email
         // even though no decryption happened.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+        let report = dump_database(&crate::db::local_database_url(tmp.path()), false, None, &[])
             .await
             .expect("dump");
         // D2: the entry's `name` is the DERIVED label — alice's oldest
@@ -1315,7 +1312,7 @@ verify_url = "https://seed.test/login"
         }
 
         // No --secrets: factor present, secret redacted.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+        let report = dump_database(&crate::db::local_database_url(tmp.path()), false, None, &[])
             .await
             .expect("dump");
         let alice = report
@@ -1337,7 +1334,7 @@ verify_url = "https://seed.test/login"
         // can decide.
         assert_eq!(alice.liveness, Liveness::NoFactor);
         // With --secrets the plaintext base32 secret travels.
-        let report_s = dump_data_dir(tmp.path(), true, None, None, &[])
+        let report_s = dump_database(&crate::db::local_database_url(tmp.path()), true, None, &[])
             .await
             .expect("dump w/ secrets");
         let alice_s = report_s
@@ -1393,7 +1390,7 @@ verify_url = "https://seed.test/login"
         // No --secrets: Argon2id hash travels (verifier material,
         // not a decrypted secret). The redirect URIs resolve
         // per-client too.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+        let report = dump_database(&crate::db::local_database_url(tmp.path()), false, None, &[])
             .await
             .expect("dump");
         let tc = report
@@ -1420,7 +1417,7 @@ verify_url = "https://seed.test/login"
         assert_eq!(c.redirect_uris, vec!["https://client.example.com/cb"]);
 
         // With --secrets: same shape, manifest flags secrets_emit.
-        let report_s = dump_data_dir(tmp.path(), true, None, None, &[])
+        let report_s = dump_database(&crate::db::local_database_url(tmp.path()), true, None, &[])
             .await
             .expect("dump");
         let tc_s = report_s
@@ -1494,7 +1491,7 @@ verify_url = "https://seed.test/login"
         }
 
         // The policy must appear on the tenant config.
-        let report = dump_data_dir(tmp.path(), false, None, None, &[])
+        let report = dump_database(&crate::db::local_database_url(tmp.path()), false, None, &[])
             .await
             .expect("dump");
         let tc = report

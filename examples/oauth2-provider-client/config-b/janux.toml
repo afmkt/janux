@@ -26,7 +26,7 @@
 # Same shape as A's config/janux.toml. The encryption_key MUST be a different
 # random 64-hex value per instance (separate at-rest secret stores):
 #   openssl rand -hex 32
-data_dir = "./data"
+database_url = "turso:./data/janux.db"
 
 encryption_key = "03f2d584b9d7d0e74a390effea0ca23594010ac1ee8de40997d5c78b30b4dd45"
 

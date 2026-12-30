@@ -21,7 +21,7 @@ ADMIN_RESOURCES = [
     "/api/v1/admin/policy/list",
 ]
 
-CONFIG_TEMPLATE = """data_dir = "{data_dir}"
+CONFIG_TEMPLATE = """database_url = "turso:{data_dir}/janux.db"
 encryption_key = "{encryption_key}"
 trust_forwarded_headers = false
 # G-136 enabler #1: the suite drives every flow from one IP and would

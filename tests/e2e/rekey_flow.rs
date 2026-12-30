@@ -16,7 +16,7 @@
 //! | `SMSDriver`           | `settings`      | `Tenant::set_sms_driver`     |
 //!
 //! ADDING A NEW `encrypt_secret` CALL SITE MEANS EXTENDING BOTH
-//! `db::rekey_data_dir` AND THIS TEST — a table rekey misses keeps
+//! `db::rekey` AND THIS TEST — a table rekey misses keeps
 //! decrypting only under the OLD key, and after rotation every downstream
 //! consumer (revocation blacklists, driver credentials, SCIM fan-out)
 //! fails loudly — or worse, silently blacklists the ciphertext.
@@ -396,19 +396,19 @@ async fn rekey_covers_every_encrypted_table_end_to_end() {
     let _ = child.wait();
     assert!(
         healthy,
-        "the server must boot healthy on the rotated data dir"
+        "the server must boot healthy on the rotated database"
     );
 }
 
 /// Write a minimal server config (cold commands and the boot check need
-/// one that parses; only `data_dir`, `encryption_key` and `[bind]` matter).
+/// one that parses; only `database_url`, `encryption_key` and `[bind]` matter).
 fn write_config(dir: &Path, data_dir: &Path, key: &str, port: u16, name: &str) -> PathBuf {
     let path = dir.join(name);
     let data_dir = data_dir.display().to_string();
     std::fs::write(
         &path,
         format!(
-            "data_dir = \"{data_dir}\"\nencryption_key = \"{key}\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = {port}\n"
+            "database_url = \"turso:{data_dir}/janux.db\"\nencryption_key = \"{key}\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = {port}\n"
         ),
     )
     .expect("write config");

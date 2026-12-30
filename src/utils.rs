@@ -1541,7 +1541,7 @@ mod tests {
     /// revocation store, no runtime dependencies.
     async fn test_state(trust_forwarded_headers: bool, domains: &[&str]) -> ServerState {
         let storage = crate::db::Storage {
-            raw_path: std::path::PathBuf::from("/tmp/janux-resolver-tests"),
+            db_url: "turso:/tmp/janux-resolver-tests/janux.db".to_string(),
             tenants: dashmap::DashMap::new(),
             router: dashmap::DashMap::new(),
             topology: tokio::sync::Mutex::new(()),

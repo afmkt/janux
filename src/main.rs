@@ -45,7 +45,6 @@ mod verify;
 // into nothing else (the #[path] harnesses do not declare it).
 #[cfg(all(test, janux_internal_tests))]
 mod tenancy_isolation;
-use std::path::Path;
 
 use crate::server::JanuxConfig;
 use crate::server::ServerState;
@@ -125,7 +124,7 @@ enum Commands {
     },
     /// Print the JWKS (public keys only) to stdout for a PostgREST-style
     /// verifier, then exit (the server does NOT start). With no DOMAIN the
-    /// set of EVERY tenant in the data dir is exported (with a warning); with
+    /// set of EVERY tenant is exported (with a warning); with
     /// DOMAIN only that domain's owning tenant is exported. PostgREST consumes
     /// it via `jwt-secret = "@jwks.json"` (it does not fetch JWKS over HTTP).
     /// The private signing key is never emitted.
@@ -146,7 +145,7 @@ enum Commands {
     /// re-provision.
     Dump {
         /// Restrict the dump to one registered domain's owning
-        /// tenant. Omit to dump every tenant in the data dir.
+        /// tenant. Omit to dump every tenant.
         #[arg(long)]
         domain: Option<String>,
         /// Include decrypted secret material (TOTP shared secrets,
@@ -211,23 +210,33 @@ async fn main() {
             eprintln!(
                 "FATAL: failed to load configuration from `{config_arg}`: {e}\n\
                  Create the file from the example template `examples/janux.example.toml`, \
-                 or set `JANUX__*` env vars (e.g. JANUX__data_dir, JANUX__encryption_key) \
+                 or set `JANUX__*` env vars (e.g. JANUX__database_url, JANUX__encryption_key) \
                  to override individual values.",
             );
             std::process::exit(1);
         }
     };
 
+    // database_url is REQUIRED and is the ONLY locator janux has for its
+    // data — no fallback location exists. A MISSING value already failed
+    // deserialization above; an EMPTY one (e.g. a stale `JANUX__database_url=`
+    // in the environment) parses fine and must be refused here, before any
+    // subcommand touches the database.
+    if server_config.database_url.trim().is_empty() {
+        eprintln!(
+            "FATAL: database_url is empty — set it in janux.toml or the \
+             JANUX__database_url env var (e.g. \"turso:./data/janux.db\" or \
+             \"postgresql://user:pass@host:5432/janux\"); janux has no \
+             fallback database location"
+        );
+        std::process::exit(1);
+    }
+
     // JWKS export is a cold, read-only operation needing only the public key
     // material (never the encryption key), so run it before the encryption-key
     // requirement and before seeding the storage.
     if let Some(Commands::Jwks { domain }) = &cli.command {
-        match db::export_jwks(
-            Path::new(&server_config.data_dir),
-            domain.as_deref(),
-            server_config.database_url.as_deref(),
-        )
-        .await
+        match db::export_jwks(domain.as_deref(), &server_config.database_url).await
         {
             Ok(()) => return,
             Err(e) => {
@@ -282,12 +291,7 @@ async fn main() {
     // side) and BEFORE the server boots — it re-encrypts every at-rest
     // secret under the new key and exits.
     if let Some(Commands::Rekey { new_key }) = &cli.command {
-        match db::rekey_data_dir(
-            Path::new(&server_config.data_dir),
-            new_key,
-            server_config.database_url.as_deref(),
-        )
-        .await
+        match db::rekey(&server_config.database_url, new_key).await
         {
             Ok(report) => {
                 println!(
@@ -313,7 +317,7 @@ async fn main() {
                 }
                 println!(
                     "IMPORTANT: set encryption_key to the NEW value in your config now — \
-                     the data dir no longer decrypts with the old key."
+                     the database no longer decrypts with the old key."
                 );
                 return;
             }
@@ -348,8 +352,7 @@ async fn main() {
             );
         }
         match crate::apikey::cli_mint(
-            Path::new(&server_config.data_dir),
-            server_config.database_url.as_deref(),
+            &server_config.database_url,
             domain,
             username,
             roles,
@@ -404,11 +407,10 @@ async fn main() {
         // edits); this janux.toml's seed entries are the fallback for
         // tenants that never bootstrapped a row.
         let seed: &[crate::seed::TenantDTO] = server_config.seed.as_deref().unwrap_or(&[]);
-        let report = dump::dump_data_dir(
-            Path::new(&server_config.data_dir),
+        let report = dump::dump_database(
+            &server_config.database_url,
             *secrets,
             domain.as_deref(),
-            server_config.database_url.as_deref(),
             seed,
         )
         .await;
@@ -447,12 +449,9 @@ async fn main() {
         return;
     }
 
-    let mut db = db::Storage::init_with_database(
-        Path::new(&server_config.data_dir),
-        server_config.database_url.as_deref(),
-    )
-    .await
-    .unwrap();
+    let mut db = db::Storage::init_with_database(&server_config.database_url)
+        .await
+        .unwrap();
     db = db
         .seed(&server_config)
         .await

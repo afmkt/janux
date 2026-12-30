@@ -14,7 +14,7 @@ use jsonwebtoken::Validation;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,8 +342,7 @@ impl InvalidJwt {
     async fn open(dir: &Path) -> toasty::Result<toasty::Db> {
         crate::db::open_toasty_db(
             toasty::models!(crate::jwt::InvalidJWT),
-            None,
-            &PathBuf::from(dir).join("janux.db"),
+            &crate::db::local_database_url(dir),
         )
         .await
     }
