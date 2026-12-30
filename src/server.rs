@@ -184,6 +184,11 @@ impl VHostConfig {
         for domain in domains {
             if let Some(acme_email) = domain.acme_email.clone() {
                 acme.emails.insert(acme_email);
+                // A domain with an ACME contact email is an ACME domain: it
+                // joins the explicit domain set the acceptor's certificate
+                // order covers (`acme_parameter` is `None` while the set is
+                // empty, which kept the ACME listener from ever activating).
+                acme.domains.insert(domain.id.clone());
             }
             if let Some(cert) = domain.cert.clone()
                 && let Some(key) = domain.key.clone()
@@ -917,6 +922,69 @@ domains = [{ id = "plain.test", cors = [] }]
         };
         let map = load_pages_dirs(&config, &dashmap::DashMap::new());
         assert!(map.is_empty());
+    }
+
+    /// A domain row carrying `acme_email` is an ACME domain: it must land in
+    /// the `Acme.domains` set the acceptor's certificate order covers. The
+    /// seed path used to collect only the contact address, so the set stayed
+    /// empty and `acme_parameter()` was always `None` — the ACME listener
+    /// never activated.
+    #[tokio::test]
+    async fn from_tenant_collects_acme_domains_from_acme_email() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("acme").await.expect("tenant");
+        {
+            let mut tenant = storage.tenant_by_id("acme").expect("tenant");
+            tenant
+                .domain_create("plain.test", vec![], None, None, None)
+                .await
+                .expect("plain domain");
+            tenant
+                .domain_create(
+                    "acme.test",
+                    vec![],
+                    Some("ops@acme.test".into()),
+                    None,
+                    None,
+                )
+                .await
+                .expect("acme domain");
+        }
+        let mut tenant = storage.tenant_by_id("acme").expect("tenant");
+        let vhost = VHostConfig::from_tenant(&mut tenant).await.expect("vhost");
+        let (domains, emails) = vhost
+            .acme_parameter()
+            .expect("acme_parameter must be Some for an acme_email domain");
+        assert_eq!(domains, vec!["acme.test".to_string()]);
+        assert_eq!(emails, vec!["ops@acme.test".to_string()]);
+        assert!(
+            !domains.contains(&"plain.test".to_string()),
+            "a domain without acme_email must not be ordered"
+        );
+    }
+
+    /// Without any `acme_email` domain the config carries no ACME block, so
+    /// the boot picks the plain-TCP / static-TLS acceptor instead.
+    #[tokio::test]
+    async fn from_tenant_without_acme_email_has_no_acme_parameter() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        storage.new_tenant("no-acme").await.expect("tenant");
+        {
+            let mut tenant = storage.tenant_by_id("no-acme").expect("tenant");
+            tenant
+                .domain_create("plain.test", vec![], None, None, None)
+                .await
+                .expect("domain");
+        }
+        let mut tenant = storage.tenant_by_id("no-acme").expect("tenant");
+        let vhost = VHostConfig::from_tenant(&mut tenant).await.expect("vhost");
+        assert!(vhost.acme_parameter().is_none());
     }
 
     /// Orphan subdirs (a typo, a stray name) WARN but never fail the boot —

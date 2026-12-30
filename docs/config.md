@@ -36,7 +36,7 @@ plus a third bucket for state that never appears in the file at all:
 | Bucket | What's in it | Where it lives | Editable at runtime? |
 |---|---|---|---|
 | **Configuration** | top-level platform settings (`database_url`, `acme_dir`, `bind`, `encryption_key`, `run_env`, `on_conflict`, …); the top-level mail/SMS sections as instance defaults ([Q5](#mail--sms-d2q5)); per-domain `cookie_scope` / `redirect_url`; social `presets`; `pages_dir`; email template & brand slots | janux.toml only — resolved into memory at boot, never stored | **No** — edit + restart; no admin API, no drift |
-| **Seed data** | the rows janux writes into its own tables: the tenant row itself, `domains` rows (`cors` / `acme_email` / `cert` / `key`), mail/SMS **driver rows** bootstrapped from the seed entry ([D2](#mail--sms-d2q5)), `users`, `policies`, social `providers`, `[[seed.oauth2_clients]]`, `[[seed.api_keys]]` (roles are create-if-absent, never drifted) | their tables | **Yes** — the admin API/console can edit them; the file governs the next boot via `on_conflict` |
+| **Seed data** | the rows janux writes into its own tables: the tenant row itself, `domains` rows (`cors` / `acme_email` / `cert` / `key`), mail/SMS **driver rows** bootstrapped from the seed entry ([D2](#mail--sms-d2q5)), `users`, `policies`, social `providers`, `[[seed.oauth2_clients]]`, `[[seed.api_keys]]` (roles are create-if-absent, never drifted) | their tables | **Yes** — the admin API/console can edit them; the file governs the next boot via `on_conflict`. Exception: a domain row's `cors` / `acme_email` / `cert` / `key` have no admin surface today — they are config-file only (the admin UI manages domain presence/verification only) |
 | **Runtime state** | what the admin API writes after boot: the DCR switch, the CAPTCHA switch, extended OAuth2 client metadata (`client_name`, back-channel/logout URIs, `dynamic`), domain verification state | columns on the owning rows | **Yes** — the admin API/console is the writer; never in the file |
 
 Two clarifications the table cannot carry:
@@ -238,12 +238,18 @@ TLS acceptor selection is per-process, not per-domain: ACME domains → ACME
 acceptor; otherwise any `cert`+`key` domain → rustls (one keycert per domain);
 otherwise plain TCP on the one bind address.
 
-**Note on `acme_email`:** today the seed path only collects the contact
-addresses — the ACME acceptor needs an explicit ACME *domain* set that seeding
-never populates, so `acme_email` alone does not turn on automatic TLS. The
-working in-process TLS route is static `cert`/`key` paths (or terminate TLS at
-a reverse proxy, the usual deployment shape — bind janux to plain HTTP behind
-it).
+**Note on `acme_email`:** a domain row carrying `acme_email` is an ACME
+domain: it joins the explicit ACME domain set the acceptor orders
+certificates for, and the email is its ACME contact address. Its certificate
+is then obtained via ACME (salvo-acme, Let's Encrypt production directory,
+**TLS-ALPN-01** challenge by default — the CA must reach the bind port on
+port 443 of that domain), and the process-wide acceptor becomes the ACME
+listener (TLS + plain HTTP on the one bind port). `acme_dir` is mandatory
+as soon as any domain has `acme_email`. The ACME listener is built once at
+boot: a domain added or edited at runtime takes effect on the next restart.
+The alternative in-process TLS route is static `cert`/`key` paths (or
+terminate TLS at a reverse proxy, the usual deployment shape — bind janux to
+plain HTTP behind it).
 
 ### Domain ownership verification (runtime-added domains)
 
