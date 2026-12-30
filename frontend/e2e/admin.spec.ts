@@ -127,6 +127,7 @@ test.describe('admin SPA', () => {
     await expect(page.getByText(/^Setup \/ Signing keys$/)).toBeVisible()
     await expect(page.getByText('Domain', { exact: true }).first()).toBeVisible()
     await expect(page.getByRole('button', { name: /^Create$/i })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Download jwks\.json/i })).toBeVisible()
   })
 
   test('lands a non-admin on the account page', async ({ page }) => {

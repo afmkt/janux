@@ -343,6 +343,8 @@
   "admin.keys.copyBlocked": "Der öffentliche Schlüssel konnte nicht kopiert werden — der Browser hat den Zugriff auf die Zwischenablage blockiert.",
   "admin.keys.copyPublicKey": "Öffentlichen Schlüssel kopieren",
   "admin.keys.domain": "Domain",
+  "admin.keys.downloadError": "jwks.json konnte nicht heruntergeladen werden.",
+  "admin.keys.downloadJwks": "jwks.json herunterladen",
   "admin.keys.keyNameLabel": "Schlüsselname",
   "admin.keys.retire": "Ausmustern",
   "admin.keys.retired": "Ausgemustert",

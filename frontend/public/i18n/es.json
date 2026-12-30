@@ -343,6 +343,8 @@
   "admin.keys.copyBlocked": "No se pudo copiar la clave pública — el navegador bloqueó el acceso al portapapeles.",
   "admin.keys.copyPublicKey": "Copiar clave pública",
   "admin.keys.domain": "Dominio",
+  "admin.keys.downloadError": "No se pudo descargar jwks.json.",
+  "admin.keys.downloadJwks": "Descargar jwks.json",
   "admin.keys.keyNameLabel": "Nombre de la clave",
   "admin.keys.retire": "Retirar",
   "admin.keys.retired": "Retirada",

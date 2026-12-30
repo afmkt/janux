@@ -343,6 +343,8 @@
   "admin.keys.copyBlocked": "无法复制公钥——浏览器阻止了剪贴板访问。",
   "admin.keys.copyPublicKey": "复制公钥",
   "admin.keys.domain": "域",
+  "admin.keys.downloadError": "无法下载 jwks.json。",
+  "admin.keys.downloadJwks": "下载 jwks.json",
   "admin.keys.keyNameLabel": "密钥名称",
   "admin.keys.retire": "弃用",
   "admin.keys.retired": "已弃用",

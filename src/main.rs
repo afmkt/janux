@@ -122,18 +122,6 @@ enum Commands {
         #[arg(long)]
         label: String,
     },
-    /// Print the JWKS (public keys only) to stdout for a PostgREST-style
-    /// verifier, then exit (the server does NOT start). With no DOMAIN the
-    /// set of EVERY tenant is exported (with a warning); with
-    /// DOMAIN only that domain's owning tenant is exported. PostgREST consumes
-    /// it via `jwt-secret = "@jwks.json"` (it does not fetch JWKS over HTTP).
-    /// The private signing key is never emitted.
-    Jwks {
-        /// Domain name restricting the export to that domain's owning tenant.
-        /// Omit to export every tenant.
-        domain: Option<String>,
-    },
-
     /// Export every tenant's users, credentials and machine config to a
     /// `janux-dump/1` TOML bundle for migration to another auth system,
     /// then exit (the server does NOT start). COLD operation: stop the
@@ -166,7 +154,7 @@ enum Commands {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    // Cold subcommands (`mint`, `jwks`, `dump`, `rekey`, `dump-frontend`)
+    // Cold subcommands (`mint`, `dump`, `rekey`, `dump-frontend`)
     // print machine-readable output on stdout; tracing's default fmt writer
     // is ALSO stdout, so INFO logs would interleave into it — and poison e.g.
     // `janux mint … 2>/dev/null`, whose contract is "stdout = the token
@@ -230,20 +218,6 @@ async fn main() {
              fallback database location"
         );
         std::process::exit(1);
-    }
-
-    // JWKS export is a cold, read-only operation needing only the public key
-    // material (never the encryption key), so run it before the encryption-key
-    // requirement and before seeding the storage.
-    if let Some(Commands::Jwks { domain }) = &cli.command {
-        match db::export_jwks(domain.as_deref(), &server_config.database_url).await
-        {
-            Ok(()) => return,
-            Err(e) => {
-                eprintln!("JWKS export failed: {e:#}");
-                std::process::exit(1);
-            }
-        }
     }
 
     // G-150: the example key is public knowledge — accepting it silently

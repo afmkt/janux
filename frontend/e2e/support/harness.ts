@@ -175,6 +175,7 @@ const POLICY_ROWS: [string, string][] = [
                            ['/api/v1/admin/policy/create', 'admin'],
                             ['/api/v1/admin/policy/delete', 'admin'],
                              ['/api/v1/admin/key/list', 'admin'],
+                              ['/api/v1/admin/key/jwks', 'admin'],
                               ['/api/v1/admin/key/create', 'admin'],
                                ['/api/v1/admin/key/delete', 'admin'],
                                 ['/api/v1/admin/key/retire', 'admin'],

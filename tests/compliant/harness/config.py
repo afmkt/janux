@@ -18,6 +18,7 @@ ADMIN_RESOURCES = [
     "/api/v1/admin/provider/create",
     "/api/v1/admin/provider/delete",
     "/api/v1/admin/key/list",
+    "/api/v1/admin/key/jwks",
     "/api/v1/admin/policy/list",
 ]
 

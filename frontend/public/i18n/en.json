@@ -348,6 +348,8 @@
   "admin.keys.copyBlocked": "Could not copy the public key — clipboard access was blocked by the browser.",
   "admin.keys.copyPublicKey": "Copy public key",
   "admin.keys.domain": "Domain",
+  "admin.keys.downloadError": "Could not download jwks.json.",
+  "admin.keys.downloadJwks": "Download jwks.json",
   "admin.keys.keyNameLabel": "Key name",
   "admin.keys.retire": "Retire",
   "admin.keys.retired": "Retired",

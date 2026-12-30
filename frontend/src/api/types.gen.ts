@@ -1158,6 +1158,13 @@ export type OpenapiUtilsApiResponse_String_ = {
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse_Value_ = {
+    data: {
+        [key: string]: unknown;
+    };
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse_allocVecVec_String__ = {
     data: Array<string>;
     ok: boolean;
@@ -2187,6 +2194,31 @@ export type OpenapiKeyDeleteKeyResponses = {
 };
 
 export type OpenapiKeyDeleteKeyResponse = OpenapiKeyDeleteKeyResponses[keyof OpenapiKeyDeleteKeyResponses];
+
+export type OpenapiKeyJwksData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/key/jwks';
+};
+
+export type OpenapiKeyJwksErrors = {
+    /**
+     * Failed to build JWKS
+     */
+    500: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiKeyJwksError = OpenapiKeyJwksErrors[keyof OpenapiKeyJwksErrors];
+
+export type OpenapiKeyJwksResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse_Value_;
+};
+
+export type OpenapiKeyJwksResponse = OpenapiKeyJwksResponses[keyof OpenapiKeyJwksResponses];
 
 export type OpenapiKeyAllKeysData = {
     body?: never;

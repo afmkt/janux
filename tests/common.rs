@@ -572,6 +572,7 @@ fn seed_policy_rows(domain: &str) -> String {
         "/api/v1/admin/policy/create",
         "/api/v1/admin/policy/delete",
         "/api/v1/admin/key/list",
+        "/api/v1/admin/key/jwks",
         "/api/v1/admin/key/create",
         "/api/v1/admin/key/delete",
         "/api/v1/admin/key/retire",

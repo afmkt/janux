@@ -5,9 +5,11 @@ import {
   openapiKeyAddKey,
   openapiKeyAllKeys,
   openapiKeyDeleteKey,
+  openapiKeyJwks,
   openapiKeyRetireKey,
   openapiAdminAllDomains,
 } from '../../api'
+import { envelope } from '../api'
 import { ErrorAlert } from '../ErrorAlert'
 import { useCrud } from '../common'
 
@@ -16,6 +18,10 @@ interface KeyRow {
   name: string
   public: string
   retired: boolean
+}
+
+interface JwkSet {
+  keys: unknown[]
 }
 
 /** One row of `domain/list` — the endpoint returns `{ id, verified }`
@@ -81,6 +87,30 @@ function KeysTab() {
     }
   }
 
+  // Download the tenant's JWKS (all its keys, retired included) as jwks.json.
+  // The server scopes the set to the authenticated tenant; the file is built
+  // from the SDK response so the console needs no separate raw download route.
+  const downloadJwks = async () => {
+    const { ok, data } = await run(() => openapiKeyJwks())
+    if (!ok) return
+    const jwks = envelope<JwkSet>(data).data
+    if (!jwks) {
+      setError(t('admin.keys.downloadError'))
+      return
+    }
+    const blob = new Blob([`${JSON.stringify(jwks, null, 2)}\n`], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'jwks.json'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   return (
          <Stack gap="md">
            <ErrorAlert error={error} />
@@ -103,6 +133,14 @@ function KeysTab() {
                />
              <Button onClick={create} loading={busy} disabled={!domain} mt="lg">
               {t('admin.common.create')}
+             </Button>
+             <Button
+              variant="default"
+              onClick={() => void downloadJwks()}
+              disabled={busy}
+              mt="lg"
+             >
+              {t('admin.keys.downloadJwks')}
              </Button>
            </Group>
            <Table>

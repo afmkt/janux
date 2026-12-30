@@ -808,6 +808,12 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .post(crate::key::add_key),
                 )
                 .push(
+                    Router::with_path("key/jwks")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::key::jwks),
+                )
+                .push(
                     // M-13 step-up: deleting a signing key invalidates every
                     // token it signed — the most destructive act on the
                     // surface; see `user/activate`.

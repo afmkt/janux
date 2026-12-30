@@ -178,10 +178,10 @@ impl Tenant {
     /// the JWKS during the drain window between retirement and deletion).
     /// A single key's conversion failure is skipped (a malformed row must not
     /// blank the whole set); the query itself may still fail. Shared by the
-    /// `.well-known/jwks.json` endpoint and the `janux jwks` CLI subcommand so
-    /// the two cannot drift; the private signing half is NEVER emitted (a
-    /// verifier only needs the public key to check an RS256 signature, so the
-    /// private PEM stays in janux - it is the crown jewel).
+    /// `.well-known/jwks.json` endpoint and the admin console's JWKS download
+    /// endpoint so the two cannot drift; the private signing half is NEVER
+    /// emitted (a verifier only needs the public key to check an RS256
+    /// signature, so the private PEM stays in janux - it is the crown jewel).
     pub async fn build_jwks(&mut self) -> Result<JwkSet> {
         let mut jwk_set = JwkSet { keys: vec![] };
         for key_model in self.all_keys().await? {
@@ -351,6 +351,34 @@ pub async fn all_keys(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
     res.render(Json(err))
+}
+
+#[endpoint(
+    summary = "Download the tenant's JSON Web Key Set (JWKS)",
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<serde_json::Value>),
+        (status_code = 500, description = "Failed to build JWKS", body = ApiProblem),
+    )
+)]
+pub async fn jwks(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    crate::audit::record_target(res, "read", "key");
+    let state = depot
+        .get_typed_mut::<crate::server::ServerState>()
+        .expect("ServerState not found");
+    // Tenant scope comes exclusively from the request's verified domain —
+    // never from a caller-supplied tenant/domain parameter — so an admin can
+    // only ever download its own tenant's keys.
+    let domain = crate::utils::get_domain(req, state).unwrap_or("");
+    if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
+        && let Ok(set) = tenant.build_jwks().await
+        && let Ok(value) = serde_json::to_value(&set)
+    {
+        res.status_code(StatusCode::OK);
+        res.render(Json(ApiResponse::ok(value)));
+        return;
+    }
+    res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+    res.render(Json(ApiProblem::server_error("failed to build JWKS")));
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -619,6 +647,7 @@ fn pem_to_jwk(pub_pem: &str, kid: &str) -> Result<Jwk, Box<dyn std::error::Error
 #[cfg(all(test, janux_internal_tests))]
 mod tests {
     use super::*;
+    use salvo::test::ResponseExt;
     use std::sync::LazyLock;
 
     const TENANT: &str = "test-tenant";
@@ -702,6 +731,7 @@ mod tests {
             Router::new()
                 .hoop(salvo::affix_state::inject(state))
                 .push(Router::with_path("key/create").post(add_key))
+                .push(Router::with_path("key/jwks").get(jwks))
                 .push(Router::with_path("key/retire").post(retire_key))
                 .push(Router::with_path("key/delete").post(delete_key)),
         )
@@ -751,6 +781,7 @@ mod tests {
                 .hoop(salvo::affix_state::inject(state))
                 .hoop(injector)
                 .push(Router::with_path("key/create").post(add_key))
+                .push(Router::with_path("key/jwks").get(jwks))
                 .push(Router::with_path("key/retire").post(retire_key))
                 .push(Router::with_path("key/delete").post(delete_key)),
         )
@@ -854,6 +885,68 @@ mod tests {
         let key_b = Tenant::key(&mut tenant, "key-b").await.expect("key-b");
         assert_eq!(key_b.domain_id, DOMAIN_B);
         assert!(Tenant::key(&mut tenant, "key-f").await.is_err());
+    }
+
+    /// The admin console's JWKS download is tenant-scoped: it includes every
+    /// key of the authenticated tenant (across that tenant's domains, retired
+    /// included) and must never leak another tenant's keys. Public material
+    /// only — no private exponent may appear in the response.
+    #[tokio::test]
+    async fn admin_jwks_exports_only_the_authenticated_tenants_keys() {
+        let (state, _tmp) = key_test_env().await;
+        let service = key_service(state.clone());
+
+        for (host, name) in [(DOMAIN_A, "key-a"), (DOMAIN_B, "key-b")] {
+            let status = post_key(
+                &service,
+                host,
+                "key/create",
+                &serde_json::json!({ "domain": "", "name": name }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "create {name}");
+        }
+        // A second tenant with its own domain owns a key with a colliding name.
+        state
+            .storage
+            .new_tenant("other-tenant")
+            .await
+            .expect("other tenant");
+        state
+            .storage
+            .add_domain("other.local", "other-tenant")
+            .await
+            .expect("other domain");
+        {
+            let mut other = state
+                .storage
+                .tenant_by_domain("other.local")
+                .expect("other tenant");
+            other
+                .key_create("other.local", "foreign-key")
+                .await
+                .expect("foreign key");
+        }
+
+        let mut res = salvo::test::TestClient::get(format!("http://{DOMAIN_A}/key/jwks"))
+            .add_header("Host", DOMAIN_A, true)
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code.expect("status"), StatusCode::OK);
+        let body = res.take_string().await.unwrap_or_default();
+        let json: serde_json::Value = serde_json::from_str(&body).expect("jwks json");
+        let mut kids: Vec<&str> = json["data"]["keys"]
+            .as_array()
+            .expect("keys array")
+            .iter()
+            .filter_map(|k| k["kid"].as_str())
+            .collect();
+        kids.sort();
+        assert_eq!(kids, ["key-a", "key-b"], "tenant A keys only");
+        assert!(
+            !json.to_string().contains("\"d\""),
+            "public material only: {json}"
+        );
     }
 
     /// The matching (or empty) body domain creates the key for the

@@ -2249,6 +2249,21 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse<Value>": {
+        "properties": {
+          "data": {
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse<alloc.vec.Vec<String>>": {
         "properties": {
           "data": {
@@ -4326,6 +4341,34 @@
           }
         },
         "summary": "Remove a scope from tenant"
+      }
+    },
+    "/api/v1/admin/key/jwks": {
+      "get": {
+        "operationId": "openapi.key.jwks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse<Value>"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Failed to build JWKS"
+          }
+        },
+        "summary": "Download the tenant's JSON Web Key Set (JWKS)"
       }
     },
     "/api/v1/admin/key/list": {

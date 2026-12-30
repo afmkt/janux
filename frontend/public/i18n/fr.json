@@ -343,6 +343,8 @@
   "admin.keys.copyBlocked": "Impossible de copier la clé publique — l'accès au presse-papiers a été bloqué par le navigateur.",
   "admin.keys.copyPublicKey": "Copier la clé publique",
   "admin.keys.domain": "Domaine",
+  "admin.keys.downloadError": "Impossible de télécharger jwks.json.",
+  "admin.keys.downloadJwks": "Télécharger jwks.json",
   "admin.keys.keyNameLabel": "Nom de la clé",
   "admin.keys.retire": "Retirer",
   "admin.keys.retired": "Retirée",
