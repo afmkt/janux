@@ -1928,10 +1928,10 @@ impl Storage {
                  fallback database location"
             );
         }
-        if let Some(path) = local_file_path(database_url) {
-            if path.as_os_str().is_empty() {
-                anyhow::bail!("database_url \"turso:\" names no file path");
-            }
+        if let Some(path) = local_file_path(database_url)
+            && path.as_os_str().is_empty()
+        {
+            anyhow::bail!("database_url \"turso:\" names no file path");
         }
         // ONE database for everything: open the shared DB with every model
         // (`models!(crate::*)` includes InvalidJWT, so `invalid_jwts` is created
