@@ -655,14 +655,14 @@
             "format": "uuid",
             "type": "string"
           },
-          "user_id": {
-            "format": "uuid",
+          "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
           "group_id",
-          "user_id"
+          "user"
         ],
         "type": "object"
       },
@@ -740,6 +740,23 @@
         ],
         "type": "object"
       },
+      "openapi.group.GroupMemberEntry": {
+        "description": "One member of a group — `user_id` is the stable join key, `username` the\nD2-derived label the admin directory shows (`get_username`, same derivation\n`user/list` renders).",
+        "properties": {
+          "user_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username"
+        ],
+        "type": "object"
+      },
       "openapi.group.GroupViolation": {
         "properties": {
           "detail": {
@@ -793,14 +810,14 @@
             "format": "uuid",
             "type": "string"
           },
-          "user_id": {
-            "format": "uuid",
+          "user": {
+            "description": "Target identifier: UUID, email, mobile, or external id.",
             "type": "string"
           }
         },
         "required": [
           "group_id",
-          "user_id"
+          "user"
         ],
         "type": "object"
       },
@@ -2791,6 +2808,21 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.group.GroupMemberEntry_3E_3E": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.group.GroupMemberEntry_3E"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E_3E": {
         "properties": {
           "data": {
@@ -3045,6 +3077,38 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/openapi.group.GroupEntry"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_offset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.Page_3Copenapi.group.GroupMemberEntry_3E": {
+        "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.group.GroupMemberEntry"
             },
             "type": "array"
           },
@@ -4684,7 +4748,7 @@
                 }
               }
             },
-            "description": "Bad request"
+            "description": "Bad request (unknown identifier or level gate)"
           },
           "403": {
             "content": {
@@ -4697,7 +4761,7 @@
             "description": "Level gate refused the batch"
           }
         },
-        "summary": "Add a member to a group (batch role assignment — R1 gate; M-13 step-up on the route)"
+        "summary": "Add a member to a group by identifier (batch role assignment — R1 gate; M-13 step-up on the route)"
       }
     },
     "/api/v1/admin/group/member/remove": {
@@ -4732,7 +4796,7 @@
                 }
               }
             },
-            "description": "Bad request"
+            "description": "Bad request (unknown identifier or level gate)"
           },
           "403": {
             "content": {
@@ -4745,7 +4809,67 @@
             "description": "Level gate refused: cannot strip what you couldn't grant"
           }
         },
-        "summary": "Remove a member from a group (batch role revoke — R2 gate on roles actually lost; M-13 step-up on the route)"
+        "summary": "Remove a member from a group by identifier (batch role revoke — R2 gate on roles actually lost; M-13 step-up on the route)"
+      }
+    },
+    "/api/v1/admin/group/members": {
+      "get": {
+        "operationId": "openapi.group.list_group_members",
+        "parameters": [
+          {
+            "description": "Group whose members to list",
+            "in": "query",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Max items per page (server-enforced default and cap)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.group.GroupMemberEntry_3E_3E"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "List a group's members (derived labels, paginated)"
       }
     },
     "/api/v1/admin/group/move": {
@@ -4948,6 +5072,46 @@
           }
         },
         "summary": "Detach a role from a group (idempotent; emits nothing — E4)"
+      }
+    },
+    "/api/v1/admin/group/roles": {
+      "get": {
+        "operationId": "openapi.group.list_group_roles",
+        "parameters": [
+          {
+            "description": "Group whose carried roles to list",
+            "in": "query",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3CString_3E_3E"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "List the roles a group carries (sorted; dangling role ids skipped)"
       }
     },
     "/api/v1/admin/group/validate": {

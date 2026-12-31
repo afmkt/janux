@@ -813,6 +813,103 @@ async fn user_roles_returns_list() {
     // Route accepts GET with query param 'name' (matching UserRoleRequest which also checks request.query)
 }
 
+// ─── Group membership tests (identifier-based member add/remove) ────────────
+
+/// One member op against the real server; the member routes carry the M-13
+/// step-up, and the provisioned admin session is fresh within the window
+/// (same pattern as `admin_add_role_to_user`).
+async fn group_member_op(
+    env: &TestEnv,
+    op: &str,
+    group_id: &str,
+    user: &str,
+) -> reqwest::Result<reqwest::Response> {
+    Client::new()
+        .post(format!(
+            "{}/api/v1/admin/group/member/{op}",
+            env.base_url()
+        ))
+        .header("Host", "localhost")
+        .header(
+            "Authorization",
+            format!("Bearer {}", env.admin_token.clone().unwrap()),
+        )
+        .json(&json!({ "group_id": group_id, "user": user }))
+        .send()
+        .await
+}
+
+#[tokio::test]
+async fn admin_group_member_add_remove_by_identifier() {
+    let env = TestEnv::new_with_auth().await;
+    let auth = format!("Bearer {}", env.admin_token.clone().unwrap());
+
+    // Create a group, then read its id back from group/list (create returns no body).
+    let resp = Client::new()
+        .post(format!("{}/api/v1/admin/group/create", env.base_url()))
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .json(&json!({ "name": "integration-eng" }))
+        .send()
+        .await
+        .expect("group create");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK, "group/create must succeed");
+
+    let resp = Client::new()
+        .get(format!("{}/api/v1/admin/group/list", env.base_url()))
+        .header("Host", "localhost")
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .expect("group list");
+    let body: serde_json::Value = resp.json().await.expect("list json");
+    let group_id = body["data"]["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|g| g["name"] == "integration-eng")
+                .map(|g| g["id"].as_str().expect("group id").to_string())
+        })
+        .expect("group id from list");
+
+    // Add by email identifier → 200; idempotent re-add → 200; remove → 200.
+    let resp = group_member_op(&env, "add", &group_id, "user@test.local")
+        .await
+        .expect("member add");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "member/add by identifier must succeed"
+    );
+    let resp = group_member_op(&env, "add", &group_id, "user@test.local")
+        .await
+        .expect("member re-add");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "re-add is idempotent (already a member)"
+    );
+    let resp = group_member_op(&env, "remove", &group_id, "user@test.local")
+        .await
+        .expect("member remove");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "member/remove by identifier must succeed"
+    );
+
+    // Unknown identifier → 400 (render_admin_error's non-AdminError branch).
+    let resp = group_member_op(&env, "add", &group_id, "nobody@test.local")
+        .await
+        .expect("unknown add");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "unknown identifier must be a 400 problem"
+    );
+}
+
 // ─── Tenant lifecycle test (create → verify → delete) ──────────────────────
 
 /// H8: the full lifecycle under a REAL root+admin session, asserting every

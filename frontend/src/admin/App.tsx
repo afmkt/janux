@@ -28,6 +28,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 import SignalPanel from './tabs/SignalPanel'
 import UsersTab from './tabs/UsersTab'
 import RolesTab from './tabs/RolesTab'
+import GroupsTab from './tabs/GroupsTab'
 import PoliciesTab from './tabs/PoliciesTab'
 import SecurityTab from './tabs/SecurityTab'
 import ClientsTab from './tabs/ClientsTab'
@@ -53,6 +54,7 @@ import AccountTab from './tabs/AccountTab'
 type Section =
   | 'users'
   | 'roles'
+  | 'groups'
   | 'policies'
   | 'security'
   | 'tenants'
@@ -75,6 +77,8 @@ interface NavEntry {
 const NAV: NavEntry[] = [
   { section: 'users', labelKey: 'admin.nav.users', groupKey: 'admin.group.identity' },
   { section: 'roles', labelKey: 'admin.nav.roles', groupKey: 'admin.group.identity' },
+  // Groups sit beside Roles: groups carry roles, so the two are scanned together.
+  { section: 'groups', labelKey: 'admin.nav.groups', groupKey: 'admin.group.identity' },
   { section: 'policies', labelKey: 'admin.nav.policies', groupKey: 'admin.group.identity' },
   { section: 'security', labelKey: 'admin.nav.security', groupKey: 'admin.group.identity' },
   { section: 'tenants', labelKey: 'admin.nav.domains', groupKey: 'admin.group.tenants' },
@@ -149,6 +153,8 @@ function SectionContent({
   switch (section) {
     case 'roles':
       return <RolesTab />
+    case 'groups':
+      return <GroupsTab />
     case 'policies':
       return <PoliciesTab />
     case 'security':

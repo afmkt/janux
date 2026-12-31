@@ -361,6 +361,85 @@ export type OpenapiEmailReqRequest = {
     state?: string | null;
 };
 
+export type OpenapiGroupAddGroupMember = {
+    group_id: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
+    user: string;
+};
+
+export type OpenapiGroupAddGroupRole = {
+    group_id: string;
+    role: string;
+};
+
+export type OpenapiGroupCreateGroup = {
+    name: string;
+    parent_id?: string | null;
+};
+
+export type OpenapiGroupDeleteGroup = {
+    id: string;
+};
+
+/**
+ * Wire entry for a group — `id` is the outbound join key (E6); timestamps
+ * render as RFC 9555 strings (no jiff in the OpenAPI schema).
+ */
+export type OpenapiGroupGroupEntry = {
+    created_at: string;
+    id: string;
+    name: string;
+    parent_id?: string | null;
+};
+
+/**
+ * One member of a group — `user_id` is the stable join key, `username` the
+ * D2-derived label the admin directory shows (`get_username`, same derivation
+ * `user/list` renders).
+ */
+export type OpenapiGroupGroupMemberEntry = {
+    user_id: string;
+    username: string;
+};
+
+export type OpenapiGroupGroupViolation = {
+    detail: string;
+    group_id?: string | null;
+    kind: OpenapiGroupViolationKind;
+    role?: string | null;
+};
+
+export type OpenapiGroupMoveGroup = {
+    id: string;
+    new_parent_id?: string | null;
+};
+
+export type OpenapiGroupRemoveGroupMember = {
+    group_id: string;
+    /**
+     * Target identifier: UUID, email, mobile, or external id.
+     */
+    user: string;
+};
+
+export type OpenapiGroupRemoveGroupRole = {
+    group_id: string;
+    role: string;
+};
+
+export type OpenapiGroupRenameGroup = {
+    id: string;
+    name: string;
+};
+
+/**
+ * What a validation pass found: the ceiling (a group carries a role at or
+ * above the admin tier) or a tree-shape break (cycle, dangling parent).
+ */
+export type OpenapiGroupViolationKind = 'Ceiling' | 'Cycle' | 'DanglingParent';
+
 export type OpenapiIdpDeleteOauth2Client = {
     client_id: string;
 };
@@ -1173,6 +1252,11 @@ export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiConfigProviderPreset3e3
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiGroupGroupViolation3e3e = {
+    data: Array<OpenapiGroupGroupViolation>;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse3CallocVecVec3CopenapiProvisionScimTargetEntry3e3e = {
     data: Array<OpenapiProvisionScimTargetEntry>;
     ok: boolean;
@@ -1258,6 +1342,16 @@ export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiEmailEmailEntry3e3
     ok: boolean;
 };
 
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiGroupGroupEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiGroupGroupEntry3e;
+    ok: boolean;
+};
+
+export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiGroupGroupMemberEntry3e3e = {
+    data: OpenapiUtilsPage3CopenapiGroupGroupMemberEntry3e;
+    ok: boolean;
+};
+
 export type OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e3e = {
     data: OpenapiUtilsPage3CopenapiIdpOAuth2ClientDto3e;
     ok: boolean;
@@ -1337,6 +1431,28 @@ export type OpenapiUtilsPage3CopenapiApikeyApiKeyEntry3e = {
  */
 export type OpenapiUtilsPage3CopenapiEmailEmailEntry3e = {
     items: Array<OpenapiEmailEmailEntry>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
+export type OpenapiUtilsPage3CopenapiGroupGroupEntry3e = {
+    items: Array<OpenapiGroupGroupEntry>;
+    limit: number;
+    next_offset?: number | null;
+    offset: number;
+};
+
+/**
+ * Pagination envelope for list endpoints. `next_offset` is `Some` only when
+ * more rows follow this page, so clients can loop without a total count.
+ */
+export type OpenapiUtilsPage3CopenapiGroupGroupMemberEntry3e = {
+    items: Array<OpenapiGroupGroupMemberEntry>;
     limit: number;
     next_offset?: number | null;
     offset: number;
@@ -2134,6 +2250,369 @@ export type OpenapiEmailRemoveResponses = {
 };
 
 export type OpenapiEmailRemoveResponse = OpenapiEmailRemoveResponses[keyof OpenapiEmailRemoveResponses];
+
+export type OpenapiGroupCreateGroupData = {
+    body: OpenapiGroupCreateGroup;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/create';
+};
+
+export type OpenapiGroupCreateGroupErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Structure gate refused
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Group name already exists
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupCreateGroupError = OpenapiGroupCreateGroupErrors[keyof OpenapiGroupCreateGroupErrors];
+
+export type OpenapiGroupCreateGroupResponses = {
+    /**
+     * Group created
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupCreateGroupResponse = OpenapiGroupCreateGroupResponses[keyof OpenapiGroupCreateGroupResponses];
+
+export type OpenapiGroupDeleteGroupData = {
+    body: OpenapiGroupDeleteGroup;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/delete';
+};
+
+export type OpenapiGroupDeleteGroupErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupDeleteGroupError = OpenapiGroupDeleteGroupErrors[keyof OpenapiGroupDeleteGroupErrors];
+
+export type OpenapiGroupDeleteGroupResponses = {
+    /**
+     * Group deleted
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupDeleteGroupResponse = OpenapiGroupDeleteGroupResponses[keyof OpenapiGroupDeleteGroupResponses];
+
+export type OpenapiGroupListGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/admin/group/list';
+};
+
+export type OpenapiGroupListGroupsErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupListGroupsError = OpenapiGroupListGroupsErrors[keyof OpenapiGroupListGroupsErrors];
+
+export type OpenapiGroupListGroupsResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiGroupGroupEntry3e3e;
+};
+
+export type OpenapiGroupListGroupsResponse = OpenapiGroupListGroupsResponses[keyof OpenapiGroupListGroupsResponses];
+
+export type OpenapiGroupAddGroupMemberData = {
+    body: OpenapiGroupAddGroupMember;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/member/add';
+};
+
+export type OpenapiGroupAddGroupMemberErrors = {
+    /**
+     * Bad request (unknown identifier or level gate)
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused the batch
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupAddGroupMemberError = OpenapiGroupAddGroupMemberErrors[keyof OpenapiGroupAddGroupMemberErrors];
+
+export type OpenapiGroupAddGroupMemberResponses = {
+    /**
+     * Member added (or already a member)
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupAddGroupMemberResponse = OpenapiGroupAddGroupMemberResponses[keyof OpenapiGroupAddGroupMemberResponses];
+
+export type OpenapiGroupRemoveGroupMemberData = {
+    body: OpenapiGroupRemoveGroupMember;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/member/remove';
+};
+
+export type OpenapiGroupRemoveGroupMemberErrors = {
+    /**
+     * Bad request (unknown identifier or level gate)
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Level gate refused: cannot strip what you couldn't grant
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupRemoveGroupMemberError = OpenapiGroupRemoveGroupMemberErrors[keyof OpenapiGroupRemoveGroupMemberErrors];
+
+export type OpenapiGroupRemoveGroupMemberResponses = {
+    /**
+     * Member removed (or never a member)
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupRemoveGroupMemberResponse = OpenapiGroupRemoveGroupMemberResponses[keyof OpenapiGroupRemoveGroupMemberResponses];
+
+export type OpenapiGroupListGroupMembersData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Group whose members to list
+         */
+        group_id: string;
+        /**
+         * Max items per page (server-enforced default and cap)
+         */
+        limit?: number;
+        /**
+         * Number of items to skip
+         */
+        offset?: number;
+    };
+    url: '/api/v1/admin/group/members';
+};
+
+export type OpenapiGroupListGroupMembersErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupListGroupMembersError = OpenapiGroupListGroupMembersErrors[keyof OpenapiGroupListGroupMembersErrors];
+
+export type OpenapiGroupListGroupMembersResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse3CopenapiUtilsPage3CopenapiGroupGroupMemberEntry3e3e;
+};
+
+export type OpenapiGroupListGroupMembersResponse = OpenapiGroupListGroupMembersResponses[keyof OpenapiGroupListGroupMembersResponses];
+
+export type OpenapiGroupMoveGroupData = {
+    body: OpenapiGroupMoveGroup;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/move';
+};
+
+export type OpenapiGroupMoveGroupErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Cycle refused
+     */
+    403: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupMoveGroupError = OpenapiGroupMoveGroupErrors[keyof OpenapiGroupMoveGroupErrors];
+
+export type OpenapiGroupMoveGroupResponses = {
+    /**
+     * Group moved; coverage-diff events emitted
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupMoveGroupResponse = OpenapiGroupMoveGroupResponses[keyof OpenapiGroupMoveGroupResponses];
+
+export type OpenapiGroupRenameGroupData = {
+    body: OpenapiGroupRenameGroup;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/rename';
+};
+
+export type OpenapiGroupRenameGroupErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Structure gate refused
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Group name already exists
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupRenameGroupError = OpenapiGroupRenameGroupErrors[keyof OpenapiGroupRenameGroupErrors];
+
+export type OpenapiGroupRenameGroupResponses = {
+    /**
+     * Group renamed
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupRenameGroupResponse = OpenapiGroupRenameGroupResponses[keyof OpenapiGroupRenameGroupResponses];
+
+export type OpenapiGroupAddGroupRoleData = {
+    body: OpenapiGroupAddGroupRole;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/role/add';
+};
+
+export type OpenapiGroupAddGroupRoleErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+    /**
+     * Ceiling refused (role at/above admin tier)
+     */
+    403: OpenapiUtilsApiProblem;
+    /**
+     * Group already carries the role
+     */
+    409: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupAddGroupRoleError = OpenapiGroupAddGroupRoleErrors[keyof OpenapiGroupAddGroupRoleErrors];
+
+export type OpenapiGroupAddGroupRoleResponses = {
+    /**
+     * Role attached
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupAddGroupRoleResponse = OpenapiGroupAddGroupRoleResponses[keyof OpenapiGroupAddGroupRoleResponses];
+
+export type OpenapiGroupRemoveGroupRoleData = {
+    body: OpenapiGroupRemoveGroupRole;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/role/remove';
+};
+
+export type OpenapiGroupRemoveGroupRoleErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupRemoveGroupRoleError = OpenapiGroupRemoveGroupRoleErrors[keyof OpenapiGroupRemoveGroupRoleErrors];
+
+export type OpenapiGroupRemoveGroupRoleResponses = {
+    /**
+     * Role detached (or never carried)
+     */
+    200: OpenapiUtilsApiResponse3c28293e;
+};
+
+export type OpenapiGroupRemoveGroupRoleResponse = OpenapiGroupRemoveGroupRoleResponses[keyof OpenapiGroupRemoveGroupRoleResponses];
+
+export type OpenapiGroupListGroupRolesData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Group whose carried roles to list
+         */
+        group_id: string;
+    };
+    url: '/api/v1/admin/group/roles';
+};
+
+export type OpenapiGroupListGroupRolesErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupListGroupRolesError = OpenapiGroupListGroupRolesErrors[keyof OpenapiGroupListGroupRolesErrors];
+
+export type OpenapiGroupListGroupRolesResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse3CallocVecVec3cString3e3e;
+};
+
+export type OpenapiGroupListGroupRolesResponse = OpenapiGroupListGroupRolesResponses[keyof OpenapiGroupListGroupRolesResponses];
+
+export type OpenapiGroupValidateGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/group/validate';
+};
+
+export type OpenapiGroupValidateGroupsErrors = {
+    /**
+     * Bad request
+     */
+    400: OpenapiUtilsApiProblem;
+};
+
+export type OpenapiGroupValidateGroupsError = OpenapiGroupValidateGroupsErrors[keyof OpenapiGroupValidateGroupsErrors];
+
+export type OpenapiGroupValidateGroupsResponses = {
+    /**
+     * Success
+     */
+    200: OpenapiUtilsApiResponse3CallocVecVec3CopenapiGroupGroupViolation3e3e;
+};
+
+export type OpenapiGroupValidateGroupsResponse = OpenapiGroupValidateGroupsResponses[keyof OpenapiGroupValidateGroupsResponses];
 
 export type OpenapiKeyAddKeyData = {
     body: OpenapiKeyAddkey;

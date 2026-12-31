@@ -691,6 +691,18 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .get(crate::group::list_groups),
                 )
                 .push(
+                    Router::with_path("group/members")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::group::list_group_members),
+                )
+                .push(
+                    Router::with_path("group/roles")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::group::list_group_roles),
+                )
+                .push(
                     Router::with_path("group/create")
                         .hoop(crate::verify::protect_admin)
                         .hoop(crate::audit::audit)

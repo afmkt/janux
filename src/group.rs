@@ -1224,6 +1224,15 @@ impl GroupEntry {
     }
 }
 
+/// One member of a group — `user_id` is the stable join key, `username` the
+/// D2-derived label the admin directory shows (`get_username`, same derivation
+/// `user/list` renders).
+#[derive(Serialize, ToSchema)]
+pub struct GroupMemberEntry {
+    pub user_id: Uuid,
+    pub username: String,
+}
+
 impl Tenant {
     /// One DB-level page of groups, ordered by id so pages are stable and
     /// disjoint (mirror of `roles_page`, role.rs:256-266).
@@ -1236,6 +1245,54 @@ impl Tenant {
             .exec(&mut self.database)
             .await?;
         Ok(Page::from_rows(rows, limit, offset))
+    }
+
+    /// One DB-level page of a group's members, ordered by user_id so pages are
+    /// stable and disjoint (mirror of `groups_page`). A membership whose user
+    /// row is gone contributes nothing (dangling-role posture; user-delete
+    /// cascades `user_group` rows, so this is unreachable in practice).
+    pub async fn group_members_page(
+        &mut self,
+        group_id: Uuid,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Page<GroupMemberEntry>> {
+        let (fetch, offset) = crate::utils::page_bounds(limit, offset);
+        let rows: Vec<UserGroup> = UserGroup::filter(
+            UserGroup::fields()
+                .tenant_id()
+                .eq(&self.name)
+                .and(UserGroup::fields().group_id().eq(group_id)),
+        )
+        .order_by(UserGroup::fields().user_id().asc())
+        .limit(fetch)
+        .offset(offset)
+        .exec(&mut self.database)
+        .await?;
+        let mut items = Vec::with_capacity(rows.len());
+        for r in rows {
+            if let Ok(user) = User::get_by_id(&mut self.database, r.user_id).await {
+                let username = self.get_username(&user).await;
+                items.push(GroupMemberEntry {
+                    user_id: r.user_id,
+                    username,
+                });
+            }
+        }
+        Ok(Page::from_rows(items, limit, offset))
+    }
+
+    /// The role names `group_id` carries, sorted by role id; dangling role ids
+    /// contribute nothing (`group_carried_roles` posture). Unknown group → empty.
+    pub async fn group_role_names(&mut self, group_id: Uuid) -> Result<Vec<String>> {
+        let mut names: Vec<String> = self
+            .group_carried_roles(group_id)
+            .await?
+            .into_iter()
+            .map(|(_, role)| role.id)
+            .collect();
+        names.sort();
+        Ok(names)
     }
 }
 
@@ -1544,21 +1601,22 @@ pub async fn remove_group_role(req: &mut Request, depot: &mut Depot, res: &mut R
 #[derive(Deserialize, ToSchema)]
 pub struct AddGroupMember {
     pub group_id: Uuid,
-    pub user_id: Uuid,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub user: String,
 }
 
 #[endpoint(
-    summary = "Add a member to a group (batch role assignment — R1 gate; M-13 step-up on the route)",
+    summary = "Add a member to a group by identifier (batch role assignment — R1 gate; M-13 step-up on the route)",
     request_body = AddGroupMember,
     responses(
         (status_code = 200, description = "Member added (or already a member)", body = ApiResponse<()>),
-        (status_code = 400, description = "Bad request", body = ApiProblem),
+        (status_code = 400, description = "Bad request (unknown identifier or level gate)", body = ApiProblem),
         (status_code = 403, description = "Level gate refused the batch", body = ApiProblem)
     )
 )]
 pub async fn add_group_member(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(body) = crate::utils::extract::<AddGroupMember>(req, None).await {
-        crate::audit::record_target_detail(res, "group", &body.group_id.to_string(), &format!("user={}", body.user_id));
+        crate::audit::record_target_detail(res, "group", &body.group_id.to_string(), &format!("user={}", body.user));
         let caller = match crate::utils::caller_from_depot(depot) {
             Some(c) => c,
             None => {
@@ -1570,7 +1628,14 @@ pub async fn add_group_member(req: &mut Request, depot: &mut Depot, res: &mut Re
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-            match tenant.group_join(&caller, body.user_id, body.group_id).await {
+            // Credential-first: identifier target (`resolve_admin`), joined BY ID —
+            // the house pattern (user.rs add_role). The Part-2 batch gate runs
+            // against the resolved id inside group_join, unchanged.
+            let outcome = match tenant.resolve_admin(&body.user).await {
+                Ok(target) => tenant.group_join(&caller, target.id, body.group_id).await,
+                Err(e) => Err(e),
+            };
+            match outcome {
                 Ok(_) => {
                     res.status_code(StatusCode::OK);
                     res.render(Json(ApiResponse::ok(())));
@@ -1589,21 +1654,22 @@ pub async fn add_group_member(req: &mut Request, depot: &mut Depot, res: &mut Re
 #[derive(Deserialize, ToSchema)]
 pub struct RemoveGroupMember {
     pub group_id: Uuid,
-    pub user_id: Uuid,
+    /// Target identifier: UUID, email, mobile, or external id.
+    pub user: String,
 }
 
 #[endpoint(
-    summary = "Remove a member from a group (batch role revoke — R2 gate on roles actually lost; M-13 step-up on the route)",
+    summary = "Remove a member from a group by identifier (batch role revoke — R2 gate on roles actually lost; M-13 step-up on the route)",
     request_body = RemoveGroupMember,
     responses(
         (status_code = 200, description = "Member removed (or never a member)", body = ApiResponse<()>),
-        (status_code = 400, description = "Bad request", body = ApiProblem),
+        (status_code = 400, description = "Bad request (unknown identifier or level gate)", body = ApiProblem),
         (status_code = 403, description = "Level gate refused: cannot strip what you couldn't grant", body = ApiProblem)
     )
 )]
 pub async fn remove_group_member(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(body) = crate::utils::extract::<RemoveGroupMember>(req, None).await {
-        crate::audit::record_target_detail(res, "group", &body.group_id.to_string(), &format!("user={}", body.user_id));
+        crate::audit::record_target_detail(res, "group", &body.group_id.to_string(), &format!("user={}", body.user));
         let caller = match crate::utils::caller_from_depot(depot) {
             Some(c) => c,
             None => {
@@ -1615,7 +1681,14 @@ pub async fn remove_group_member(req: &mut Request, depot: &mut Depot, res: &mut
         let state = depot.get_typed_mut::<crate::server::ServerState>().unwrap();
         let domain = crate::utils::get_domain(req, state).unwrap_or("");
         if let Some(mut tenant) = state.storage.tenant_by_domain(domain) {
-            match tenant.group_leave(&caller, body.user_id, body.group_id).await {
+            // Credential-first: identifier target (`resolve_admin`), left BY ID —
+            // the house pattern (user.rs remove_role). The R2 batch gate runs
+            // against the resolved id inside group_leave, unchanged.
+            let outcome = match tenant.resolve_admin(&body.user).await {
+                Ok(target) => tenant.group_leave(&caller, target.id, body.group_id).await,
+                Err(e) => Err(e),
+            };
+            match outcome {
                 Ok(_) => {
                     res.status_code(StatusCode::OK);
                     res.render(Json(ApiResponse::ok(())));
@@ -1648,6 +1721,79 @@ pub async fn validate_groups(req: &mut Request, depot: &mut Depot, res: &mut Res
         res.status_code(StatusCode::OK);
         res.render(Json(ApiResponse::ok(violations)));
         return;
+    }
+    let err = ApiProblem::validation_error("Failed to parse request body");
+    res.status_code(StatusCode::BAD_REQUEST);
+    res.render(Json(err))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ListGroupMembers {
+    /// Target group: whose members page to list.
+    pub group_id: Uuid,
+}
+
+#[endpoint(
+    summary = "List a group's members (derived labels, paginated)",
+    parameters(
+        ("group_id" = Uuid, Query, description = "Group whose members to list"),
+        ("limit" = Option<usize>, Query, description = "Max items per page (server-enforced default and cap)"),
+        ("offset" = Option<usize>, Query, description = "Number of items to skip")
+    ),
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<Page<GroupMemberEntry>>),
+        (status_code = 400, description = "Bad request", body = ApiProblem)
+    )
+)]
+pub async fn list_group_members(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if let Some(body) = crate::utils::extract::<ListGroupMembers>(req, None).await {
+        let (limit, offset) = crate::utils::page_params(req);
+        let state = depot
+            .get_typed_mut::<crate::server::ServerState>()
+            .expect("ServerState not found");
+        let domain = crate::utils::get_domain(req, state).unwrap_or("");
+        if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
+            && let Ok(page) = tenant.group_members_page(body.group_id, limit, offset).await
+        {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(page)));
+            return;
+        }
+    }
+    let err = ApiProblem::validation_error("Failed to parse request body");
+    res.status_code(StatusCode::BAD_REQUEST);
+    res.render(Json(err))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ListGroupRoles {
+    /// Target group: whose carried roles to list.
+    pub group_id: Uuid,
+}
+
+#[endpoint(
+    summary = "List the roles a group carries (sorted; dangling role ids skipped)",
+    parameters(
+        ("group_id" = Uuid, Query, description = "Group whose carried roles to list")
+    ),
+    responses(
+        (status_code = 200, description = "Success", body = ApiResponse<Vec<String>>),
+        (status_code = 400, description = "Bad request", body = ApiProblem)
+    )
+)]
+pub async fn list_group_roles(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if let Some(body) = crate::utils::extract::<ListGroupRoles>(req, None).await {
+        let state = depot
+            .get_typed_mut::<crate::server::ServerState>()
+            .expect("ServerState not found");
+        let domain = crate::utils::get_domain(req, state).unwrap_or("");
+        if let Some(mut tenant) = state.storage.tenant_by_domain(domain)
+            && let Ok(names) = tenant.group_role_names(body.group_id).await
+        {
+            res.status_code(StatusCode::OK);
+            res.render(Json(ApiResponse::ok(names)));
+            return;
+        }
     }
     let err = ApiProblem::validation_error("Failed to parse request body");
     res.status_code(StatusCode::BAD_REQUEST);
@@ -3441,5 +3587,104 @@ mod tests {
         assert_eq!(tenant_name, "test-tenant");
         assert_eq!(v.kind, ViolationKind::Ceiling);
         assert_eq!(v.role.as_deref(), Some("admin"));
+    }
+
+    // ── Console read surface: members + carried roles (plan Task 1) ──
+
+    #[tokio::test]
+    async fn group_members_page_lists_with_derived_labels() {
+        let (storage, _tmp) = group_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let caller = Caller::Bootstrap;
+        let company = tenant.group_create(&caller, "Company", None).await.expect("company");
+        let alice = tenant.funnel_insert_user(Some("alice"), false).await.expect("alice").id;
+        let bob = tenant.funnel_insert_user(Some("bob"), false).await.expect("bob").id;
+        mk_membership(&mut tenant, alice, company.id).await;
+        mk_membership(&mut tenant, bob, company.id).await;
+
+        let page = tenant.group_members_page(company.id, 10, 0).await.expect("page");
+        let mut ids: Vec<Uuid> = page.items.iter().map(|e| e.user_id).collect();
+        ids.sort();
+        let mut want = vec![alice, bob];
+        want.sort();
+        assert_eq!(ids, want);
+        // Credential-less users derive to the UUID label (D2 fallback, get_username).
+        for e in &page.items {
+            assert_eq!(e.username, e.user_id.to_string());
+        }
+        assert!(page.next_offset.is_none());
+    }
+
+    #[tokio::test]
+    async fn group_members_page_walks_all_pages() {
+        let (storage, _tmp) = group_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let caller = Caller::Bootstrap;
+        let g = tenant.group_create(&caller, "G", None).await.expect("g");
+        let mut all = Vec::new();
+        for n in ["u1", "u2", "u3"] {
+            let u = tenant.funnel_insert_user(Some(n), false).await.expect("u").id;
+            mk_membership(&mut tenant, u, g.id).await;
+            all.push(u);
+        }
+        let p1 = tenant.group_members_page(g.id, 2, 0).await.expect("p1");
+        assert_eq!(p1.items.len(), 2);
+        assert_eq!(p1.next_offset, Some(2));
+        let p2 = tenant
+            .group_members_page(g.id, 2, p1.next_offset.expect("next"))
+            .await
+            .expect("p2");
+        assert_eq!(p2.items.len(), 1);
+        assert!(p2.next_offset.is_none());
+        let mut seen: Vec<Uuid> = p1
+            .items
+            .into_iter()
+            .chain(p2.items.into_iter())
+            .map(|e| e.user_id)
+            .collect();
+        seen.sort();
+        let mut want = all;
+        want.sort();
+        assert_eq!(seen, want, "REVIEW-FOCUS #4: every member reached across pages");
+    }
+
+    #[tokio::test]
+    async fn group_members_page_unknown_group_is_empty() {
+        let (storage, _tmp) = group_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let page = tenant
+            .group_members_page(Uuid::new_v4(), 10, 0)
+            .await
+            .expect("empty");
+        assert!(page.items.is_empty());
+        assert!(page.next_offset.is_none());
+    }
+
+    #[tokio::test]
+    async fn group_role_names_sorted_and_dangling_skipped() {
+        let (storage, _tmp) = group_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let caller = Caller::Bootstrap;
+        for (name, level) in [("zzz", 30), ("aaa", 40), ("guest", 20)] {
+            tenant.role_create(&caller, name, level).await.expect("role");
+        }
+        let g = tenant.group_create(&caller, "G", None).await.expect("g");
+        mk_carries(&mut tenant, g.id, "zzz").await;
+        mk_carries(&mut tenant, g.id, "aaa").await;
+        mk_carries(&mut tenant, g.id, "guest").await;
+        mk_carries(&mut tenant, g.id, "ghost").await; // no Role row — contributes nothing
+        let names = tenant.group_role_names(g.id).await.expect("names");
+        assert_eq!(names, vec!["aaa".to_string(), "guest".to_string(), "zzz".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn group_role_names_unknown_group_is_empty() {
+        let (storage, _tmp) = group_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        assert!(tenant
+            .group_role_names(Uuid::new_v4())
+            .await
+            .expect("empty")
+            .is_empty());
     }
 }
