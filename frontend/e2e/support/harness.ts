@@ -207,6 +207,11 @@ function writeConfig(dataDir: string, port: number, mockUrl: string): string {
         // Test-only knob (same as tests/common.rs): the suite fires several
         // magic links per minute from one IP, past the 6/min auth quota.
         'disable_rate_limits = true',
+        // Test-only: declares the NON-production posture — the production
+        // coercions (on_conflict / disable_rate_limits) key off debug, so
+        // without this the knob above is ignored and the tight 6/min auth
+        // quota 429s the serial single-IP suite (same as tests/common.rs).
+        'debug = true',
         // M-9: the product default is captcha-on for NEW tenants; the suite
         // opts out so the dispatch ceremonies stay clickable without solving
         // a PoW (captcha gating itself is covered by captcha.spec.ts, which
