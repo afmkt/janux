@@ -35,7 +35,7 @@ plus a third bucket for state that never appears in the file at all:
 
 | Bucket | What's in it | Where it lives | Editable at runtime? |
 |---|---|---|---|
-| **Configuration** | top-level platform settings (`database_url`, `acme_dir`, `bind`, `encryption_key`, `run_env`, `on_conflict`, …); the top-level mail/SMS sections as instance defaults ([Q5](#mail--sms-d2q5)); per-domain `cookie_scope` / `redirect_url`; social `presets`; `pages_dir`; email template & brand slots | janux.toml only — resolved into memory at boot, never stored | **No** — edit + restart; no admin API, no drift |
+| **Configuration** | top-level platform settings (`database_url`, `acme_dir`, `bind`, `encryption_key`, `on_conflict`, …); the top-level mail/SMS sections as instance defaults ([Q5](#mail--sms-d2q5)); per-domain `cookie_scope` / `redirect_url`; social `presets`; `pages_dir`; email template & brand slots | janux.toml only — resolved into memory at boot, never stored | **No** — edit + restart; no admin API, no drift |
 | **Seed data** | the rows janux writes into its own tables: the tenant row itself, `domains` rows (`cors` / `acme_email` / `cert` / `key`), mail/SMS **driver rows** bootstrapped from the seed entry ([D2](#mail--sms-d2q5)), `users`, `policies`, social `providers`, `[[seed.oauth2_clients]]`, `[[seed.api_keys]]` (roles are create-if-absent, never drifted) | their tables | **Yes** — the admin API/console can edit them; the file governs the next boot via `on_conflict`. Exception: a domain row's `cors` / `acme_email` / `cert` / `key` have no admin surface today — they are config-file only (the admin UI manages domain presence/verification only) |
 | **Runtime state** | what the admin API writes after boot: the DCR switch, the CAPTCHA switch, extended OAuth2 client metadata (`client_name`, back-channel/logout URIs, `dynamic`), domain verification state | columns on the owning rows | **Yes** — the admin API/console is the writer; never in the file |
 
@@ -116,9 +116,9 @@ documentation only. Set variables in the real process environment (systemd
 - A `JANUX__*` variable left over in a service unit silently beats whatever
   the file says — stale env overrides are the classic "why is it doing that"
   surprise.
-- The deployment mode is declared IN the config file (`run_env = "production"`),
-  not as an env var — there is no `config/<mode>` overlay layer to forget
-  about anymore.
+- The deployment mode is declared IN the config file (`debug`: unset/`false`
+  IS production), not as an env var — there is no `config/<mode>` overlay
+  layer to forget about anymore.
 
 ## Platform settings (top level)
 
@@ -127,12 +127,11 @@ documentation only. Set variables in the real process environment (systemd
 | `database_url` | string, **required** | THE database locator — the only one janux has; no fallback, nothing derived from other fields. The scheme selects the driver: `turso:<path>` is a LOCAL turso file (MVCC concurrent writes + lock retry); `postgresql://`/`postgres://` (and anything else toasty's dispatch knows) go through its native dispatch. Every table — tenant data *and* the JWT revocation table — lives in that one instance. Missing or empty is a boot FATAL |
 | `acme_dir` | string, optional — **required iff ACME is used** | directory for the ACME certificate cache (account key + issued certificates). Boot FATAL — before any bind — when ACME domains are configured and this is not set; janux never invents a location (an unpersisted ACME cache re-orders certificates every restart until the CA rate-limits) |
 | `encryption_key` | 64 hex chars, **fatal if absent** | AES-256-GCM key for everything at rest: signing-key privates, social provider secrets, TOTP secrets, mail/SMS driver secrets, API-key tokens, SCIM target secrets |
-| `run_env` | string, optional | deployment environment name. `"production"` (any case) turns the well-known example `encryption_key` into a boot FATAL (loud WARN otherwise) — config, not an env var, so the gate is explicit and reviewable |
 | `bind.address` / `bind.port` | string / u16, **required** | the single listener |
 | `trust_forwarded_headers` | bool, default `false` | trust `X-Forwarded-Host/Uri/Method` for tenant + path resolution |
 | `forward_auth_redirect` | bool, default `false` | unauthenticated forward-auth probes get `303 → /login` instead of `401` |
 | `on_conflict` | `"warning"` (default) / `"update"` | platform-wide default for the seed contract (below) |
-| `debug` | bool, default `false` (opt-in) | verbose 401/403 `detail` reasons in error responses |
+| `debug` | bool, default `false` | THE environment switch: `false` (unset included) IS the production posture — the example `encryption_key` is a boot FATAL and `on_conflict = "update"` / `disable_rate_limits` are coerced to their safe values with a boot WARN. `true` is development: the example key only WARNs, both flags work as written, and 401/403 responses carry the full failure reason in `detail`. Never leave `true` on a reachable host. |
 | `disable_rate_limits` | bool, default `false` | **test harness only** — widens every per-IP quota to absurdity |
 | `captcha_default_enabled` | bool, default `true` | the ALTCHA captcha posture for NEW tenants: the dispatch ceremonies (`email/request`, `otp/request`, `totp/onboard`) demand a solved proof-of-work by default (toll fraud is the #1 cost attack on self-hosters). Tenants created earlier keep their stored per-tenant switch; flip per tenant via `POST /api/v1/admin/captcha/config` or the admin console. Test harnesses opt out explicitly. |
 | `mail_backend` / `[resend]` / `[zonemail]` / `[smtp]` / `[alisms]` | optional | instance-level DEFAULT mail/SMS config (Q5) for tenants with no driver row of their own — see [Mail & SMS](#mail--sms-d2q5) |
@@ -143,12 +142,15 @@ Notes that matter:
 - **`encryption_key`**: generate your own (`openssl rand -hex 32`). The
   example key from `janux.example.toml` boots with a loud `WARN` — it is
   public knowledge, so at-rest encryption would protect nothing. A config
-  declaring `run_env = "production"` makes that key a boot **FATAL**. Prefer
-  `JANUX__encryption_key` in production over the file. The key must be stable
-  across restarts or the database stops decrypting; rotating it is
-  `janux rekey <new-key>` (cold command — stop the server first, then put the
-  NEW value in the config; the old one no longer decrypts). Rekey re-encrypts
-  every at-rest secret, including the mail/SMS driver rows.
+  in production mode (`debug = false`, the default) makes that key a boot
+  **FATAL**; `debug = true` keeps the WARN. The cold `janux rotate-key`
+  command still runs under the FATAL condition (with a WARN) — it is the
+  remedy. Prefer `JANUX__encryption_key` in production over the file. The
+  key must be stable across restarts or the database stops decrypting;
+  rotating it is `janux rotate-key <new-key>` (cold command — stop the
+  server first, then put the NEW value in the config; the old one no
+  longer decrypts). Rotation re-encrypts every at-rest secret, including
+  the mail/SMS driver rows.
 - **`trust_forwarded_headers`**: set ONLY when every request reaches janux
   through a reverse proxy that overwrites the `X-Forwarded-*` headers (Caddy
   `forward_auth` with `header_up X-Forwarded-Host {host}`, etc.) and janux's
@@ -162,11 +164,15 @@ Notes that matter:
   does it. Harmless to leave on: only the forwarded, unauthenticated path
   changes; direct callers always see the 401.
 - **`debug`**: never leave on a reachable host — it tells a client exactly
-  which check failed and how to defeat a gate. Opt-in (P2-15): OFF unless set
+  which check failed and how to defeat a gate. It is also THE environment
+  switch: `false` (the default) IS production, `true` is development (see
+  the platform-settings table above). Opt-in (P2-15): OFF unless set
   explicitly (`debug = true` or `JANUX__debug=true`).
 - **`disable_rate_limits`**: quotas (auth 6/min, OIDC public 12/min, admin
   12/min, SCIM 60/min per IP) are otherwise NOT configurable. This flag
   exists for the conformance suite; never enable it on a reachable host.
+  Coerced to `false` with a boot WARN when `debug = false` — the conformance
+  harness declares `debug = true`.
 - **`database_url` is the ONLY database locator** — required, no fallback
   location, nothing derived from other fields: `turso:<path>` opens a local
   file, every other scheme goes through toasty's native dispatch. It may
@@ -357,6 +363,10 @@ under — at the top of the file it is the platform default, inside `[[seed]]`
 it is that tenant's override, and after a sub-table header (e.g.
 `[seed.smtp]`) it belongs to that sub-table and is ignored.
 
+Production clamp: when `debug = false`, `update` is coerced to `warning` —
+platform-level and per-tenant alike — with a boot WARN naming the flag (and
+the tenant for per-tenant entries).
+
 One contract, every seed-data item:
 
 1. A **missing** row is **created** — in both modes.
@@ -483,7 +493,7 @@ row:
    fields).
 
 Driver-row secrets are encrypted at rest under the `encryption_key` and are
-re-encrypted by `janux rekey` like every other secret. No backend configured
+re-encrypted by `janux rotate-key` like every other secret. No backend configured
 anywhere = that factor is unavailable (email requests fail with "No mail
 backend configured"; discovery omits `otp` and the login page hides it).
 
@@ -796,8 +806,9 @@ Order of operations, and what can stop it:
 
 1. **Parse config** → `FATAL: failed to load configuration` on any TOML/type
    error.
-2. **`encryption_key`** → `FATAL` if absent; `WARN` if it is the well-known
-   example key.
+2. **`encryption_key`** → `FATAL` if absent; the well-known example key is
+   `FATAL` when `debug = false` (production posture) and `WARN` when
+   `debug = true`.
 3. **Open storage** at the configured `database_url` (missing/empty is a
    FATAL — there is no fallback location).
 4. **Seed** every `[[seed]]` entry → any seed error aborts the boot (fatal
@@ -885,8 +896,11 @@ A fresh database never has the table at all.
    providers, anything keyed on a mutable identity field.
 6. **A seeded user without `email` cannot sign in** — and under `warning`
    mode, adding one later is drift, not applied.
-7. **`encryption_key` is fatal-if-absent, warn-if-example, stable-forever**;
-   rotation is `janux rekey` (cold) + config update.
+7. **`encryption_key` is fatal-if-absent, example-key FATAL in production
+   mode (`debug = false`, the default), WARN with `debug = true`,
+   stable-forever**; rotation is `janux rotate-key` (cold) + config update
+   — the cold command proceeds under the FATAL condition (with a WARN)
+   because it is the remedy.
 8. **`on_conflict` placement**: bare key = the table it sits under; under a
    sub-table it is ignored.
 9. **Roles seed first**: users and policies referencing unseeded roles fail
@@ -927,7 +941,8 @@ configuration has none (the file is the truth, read at boot):
 |---|---|---|
 | `FATAL: failed to load configuration` | TOML syntax/type error | The message names the failing source; validate against the example template `janux.example.toml` |
 | `FATAL: encryption_key is not configured` | key absent | set it in the file or `JANUX__encryption_key` |
-| `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rekey` if the database already exists |
+| `FATAL: encryption_key is the well-known example key … production mode …` | example key with `debug = false` | generate a real key (`openssl rand -hex 32`) and set it — or `debug = true` for local development; the cold `janux rotate-key` command still runs as the remedy |
+| `WARN … well-known example key` | example key in use | `openssl rand -hex 32`; `janux rotate-key` if the database already exists |
 | panic `Can not seed data from configuraion file` | any seed error | read the error line above it: missing owner, unseeded role, bad tenant name, invalid `redirect_uri`, API-key violation |
 | Boot dies on `invalid cookie_scope at domain …` | malformed/too-broad/non-covering scope | rules: ≥2 valid DNS labels, no edge dots, must cover the domain, must not equal the host — or leave it unset |
 | Boot dies on `invalid email template at domain …` | Tera syntax error in the configured template | fix the template (see [customization guide](frontend-customization.md#email)) |

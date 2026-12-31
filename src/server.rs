@@ -310,6 +310,24 @@ where
     server.serve(router).await;
 }
 
+/// The well-known example `encryption_key` shipped with `janux.example.toml`
+/// — public knowledge, so at-rest encryption protects nothing (P2-15).
+pub const EXAMPLE_ENCRYPTION_KEY: &str =
+    "1234567812345678123456781234567812345678123456781234567812345678";
+
+/// Outcome of the example-key gate: `debug = false` IS the production
+/// posture, so the example key is a boot FATAL there; `debug = true` keeps
+/// the loud WARN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExampleKeyGate {
+    /// Not the example key — nothing to do.
+    Ok,
+    /// Example key, `debug = true` — serve, but WARN loudly.
+    Warn,
+    /// Example key, `debug = false` — refuse to boot.
+    Fatal,
+}
+
 /// `Default` yields an empty config (no seed, no bind address) — a carrier
 /// for test harnesses and callers that build the state from other sources.
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -319,7 +337,9 @@ pub struct JanuxConfig {
     /// — a tenant's explicit `on_conflict` wins over this. Same contract as
     /// the per-tenant flag: `warning` (the default) leaves existing rows
     /// untouched and logs config drift at boot; `update` makes the config
-    /// file authoritative. See `TenantDTO` and docs/config.md.
+    /// file authoritative. See `TenantDTO` and docs/config.md. Production
+    /// clamp: when `debug = false`, `update` is coerced to `warning` —
+    /// platform-level and per-tenant alike — with a boot WARN.
     #[serde(default)]
     pub on_conflict: OnConflict,
     /// THE database connection URL — required, and the ONLY locator janux
@@ -375,15 +395,6 @@ pub struct JanuxConfig {
     pub alisms: Option<crate::config::OTPDTO>,
     #[serde(default)]
     pub encryption_key: Option<String>,
-    /// Deployment environment name, declared in the config file — NOT an
-    /// env var. `"production"` (case-insensitive) turns the well-known
-    /// example `encryption_key` into a boot FATAL (otherwise a loud WARN):
-    /// a deployment that forgot the gate must not boot with
-    /// effectively-plaintext secrets at rest (P2-15). A field in
-    /// `janux.toml` is explicit and reviewable; an env var is easy to
-    /// forget to set.
-    #[serde(default)]
-    pub run_env: Option<String>,
     /// Whether `X-Forwarded-Host` / `X-Forwarded-Uri` / `X-Forwarded-Method`
     /// headers are trusted for tenant and path resolution.
     ///
@@ -413,20 +424,19 @@ pub struct JanuxConfig {
     /// a single IP and would otherwise exhaust the quotas in seconds.
     /// NEVER enable on a reachable host — the limiters are the primary
     /// CPU-spend and enumeration brake on unauthenticated endpoints.
+    /// Coerced to `false` with a boot WARN when `debug = false` — the
+    /// conformance harness declares `debug = true`.
     #[serde(default)]
     pub disable_rate_limits: bool,
-    /// Verbose error diagnostics (see [`crate::ops::debug`]). When `true`,
-    /// 401/403 failure responses carry the full reason in their `detail`
-    /// field (which token check failed, which role was missing); when `false`
-    /// the reason stays server-side so a client learns only *that* it was
-    /// refused. Resolved in [`JanuxConfig::load_from`]: an explicit value
-    /// (TOML `debug =` or `JANUX__debug`) wins; otherwise rich diagnostics
-    /// are OPT-IN (P2-15): the old default followed `RUN_ENV`, whose
-    /// "development" default meant a deployment that forgot
-    /// `RUN_ENV=production` served full reasons — local development opts in
-    /// explicitly (`debug = true` / `JANUX__debug=true`).
+    /// THE environment switch. `false` (the default) IS the production
+    /// posture: the well-known example `encryption_key` is a boot FATAL,
+    /// `on_conflict = "update"` and `disable_rate_limits` are coerced to
+    /// their safe values with a boot WARN. `true` is development: the
+    /// example key only WARNs and both flags work as written — it also
+    /// enables the verbose 401/403 `detail` reasons (see [`crate::ops::debug`]).
+    /// Never leave `true` on a reachable host.
     #[serde(default)]
-    pub debug: Option<bool>,
+    pub debug: bool,
     /// M-9: the captcha posture for NEW tenants — the `captcha_enabled`
     /// default seeded onto every TenantRecord row (`new_tenant`). Default
     /// TRUE: the dispatch ceremonies (`email/request`, `otp/request`,
@@ -456,14 +466,7 @@ impl JanuxConfig {
             .add_source(File::with_name(config_path))
             .add_source(Environment::with_prefix("JANUX").separator("__"))
             .build()?;
-        let mut cfg: Self = s.try_deserialize()?;
-        // An explicit `debug =` (TOML) or `JANUX__debug` wins; otherwise
-        // rich diagnostics are OPT-IN (P2-15, the production-safe default):
-        // the old default leaked full 401/403 reasons into any deployment
-        // that forgot to declare production. Local development sets
-        // `debug = true` (or `JANUX__debug=true`) to keep the rich
-        // diagnostics.
-        cfg.debug = Some(cfg.debug.unwrap_or(false));
+        let cfg: Self = s.try_deserialize()?;
         Ok(cfg)
     }
 
@@ -515,6 +518,31 @@ impl JanuxConfig {
             }
         }
         Ok(())
+    }
+
+    /// The example-key gate decision (P2-15): `Ok` unless the configured
+    /// `encryption_key` is [`EXAMPLE_ENCRYPTION_KEY`], which is `Fatal` in
+    /// production (`debug = false`) and `Warn` in development.
+    pub fn example_key_gate(&self) -> ExampleKeyGate {
+        if self.encryption_key.as_deref() != Some(EXAMPLE_ENCRYPTION_KEY) {
+            return ExampleKeyGate::Ok;
+        }
+        if self.debug {
+            ExampleKeyGate::Warn
+        } else {
+            ExampleKeyGate::Fatal
+        }
+    }
+
+    /// `(effective, coerced)` for the TEST-HARNESS-only rate-limit knob:
+    /// forced OFF in production (`debug = false`), honored as declared
+    /// otherwise.
+    pub fn effective_disable_rate_limits(&self) -> (bool, bool) {
+        if self.disable_rate_limits && !self.debug {
+            (false, true)
+        } else {
+            (self.disable_rate_limits, false)
+        }
     }
 }
 
@@ -1164,7 +1192,7 @@ api_key_label = "mailer"
 "#
             );
             let dto: crate::seed::TenantDTO = toml::from_str(&raw).expect("dto parses");
-            dto.save(&mut storage, OnConflict::Warning)
+            dto.save(&mut storage, OnConflict::Warning, true)
                 .await
                 .expect("seed");
             let config = JanuxConfig {
@@ -1250,7 +1278,7 @@ api_token = "pasted-token"
 "#;
             let dto: crate::seed::TenantDTO = toml::from_str(raw).expect("dto parses");
             let err = dto
-                .save(&mut storage, OnConflict::Warning)
+                .save(&mut storage, OnConflict::Warning, true)
                 .await
                 .expect_err("both credential fields must fail the seed");
             assert!(
@@ -1262,9 +1290,10 @@ api_token = "pasted-token"
 
     #[test]
     fn debug_is_opt_in_and_explicit_true_still_wins() {
-        // P2-15: `load_from` no longer derives `debug` from the run
-        // environment — the old "development" default leaked full 401/403
-        // reasons into any deployment that forgot to declare production.
+        // P2-15: `debug` defaults to `false` — production is the undeclared
+        // safe default: a deployment that never mentions `debug` gets no rich
+        // 401/403 reasons, the example-key FATAL, and the flag coercions. Local
+        // development opts in explicitly (`debug = true`).
         let dir = tempfile::tempdir().unwrap();
         let plain_path = dir.path().join("plain.toml");
         std::fs::write(
@@ -1274,11 +1303,7 @@ api_token = "pasted-token"
         .unwrap();
         let plain = plain_path.with_extension("").to_string_lossy().to_string();
         let config = JanuxConfig::load_from(&plain).unwrap();
-        assert_eq!(config.debug, Some(false), "debug must be opt-in");
-        assert_eq!(
-            config.run_env, None,
-            "run_env is unset unless the config declares it"
-        );
+        assert!(!config.debug, "debug defaults to false — the production posture");
 
         let explicit_path = dir.path().join("explicit.toml");
         std::fs::write(
@@ -1288,24 +1313,7 @@ api_token = "pasted-token"
         .unwrap();
         let explicit = explicit_path.with_extension("").to_string_lossy().to_string();
         let config = JanuxConfig::load_from(&explicit).unwrap();
-        assert_eq!(config.debug, Some(true), "an explicit debug = true wins");
-    }
-
-    /// The deployment environment is CONFIG, not an env var: `run_env`
-    /// parses from the file and defaults to unset (the example-key gate
-    /// in main.rs keys the production FATAL off it).
-    #[test]
-    fn run_env_parses_from_the_config_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prod.toml");
-        std::fs::write(
-            &path,
-            "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"k\"\nrun_env = \"production\"\n\n[bind]\naddress = \"127.0.0.1\"\nport = 8080\n",
-        )
-        .unwrap();
-        let stem = path.with_extension("").to_string_lossy().to_string();
-        let config = JanuxConfig::load_from(&stem).unwrap();
-        assert_eq!(config.run_env.as_deref(), Some("production"));
+        assert!(config.debug, "an explicit debug = true wins");
     }
 
     /// M-9: the captcha default for NEW tenants is ON unless the config
@@ -1376,5 +1384,49 @@ api_token = "pasted-token"
             "database_url = \"turso:/tmp/janux-oc/janux.db\"\non_conflict = \"upsert\"\n{bind}"
         ));
         assert!(bad.is_err(), "an unknown value must fail the config parse");
+    }
+
+    /// P2-15 × debug equivalence: the example key is FATAL in production mode
+    /// (debug = false), WARN with debug = true, irrelevant for any other key.
+    #[test]
+    fn example_key_gate_keys_off_debug() {
+        let bind = "[bind]\naddress = \"127.0.0.1\"\nport = 8080\n";
+        let mk = |key: &str, debug: &str| -> JanuxConfig {
+            toml::from_str(&format!(
+                "database_url = \"turso:/tmp/x/janux.db\"\nencryption_key = \"{key}\"\ndebug = {debug}\n{bind}"
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            mk(EXAMPLE_ENCRYPTION_KEY, "false").example_key_gate(),
+            ExampleKeyGate::Fatal
+        );
+        assert_eq!(
+            mk(EXAMPLE_ENCRYPTION_KEY, "true").example_key_gate(),
+            ExampleKeyGate::Warn
+        );
+        assert_eq!(
+            mk(
+                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                "false"
+            )
+            .example_key_gate(),
+            ExampleKeyGate::Ok
+        );
+    }
+
+    /// (effective, coerced): the test-harness knob is forced OFF in production.
+    #[test]
+    fn disable_rate_limits_coerces_off_in_production() {
+        let bind = "[bind]\naddress = \"127.0.0.1\"\nport = 8080\n";
+        let mk = |v: bool, debug: bool| -> JanuxConfig {
+            toml::from_str(&format!(
+                "database_url = \"turso:/tmp/x/janux.db\"\ndisable_rate_limits = {v}\ndebug = {debug}\n\n{bind}"
+            ))
+            .unwrap()
+        };
+        assert_eq!(mk(true, false).effective_disable_rate_limits(), (false, true));
+        assert_eq!(mk(true, true).effective_disable_rate_limits(), (true, false));
+        assert_eq!(mk(false, false).effective_disable_rate_limits(), (false, false));
     }
 }

@@ -56,10 +56,10 @@ impl Key {
     /// The private signing key PEM. Stored ciphertext (AES-256-GCM, H2) is
     /// decrypted with the process-wide key; since M-8 every new write is
     /// `v1:`-marked, and a marked row that fails to decrypt is a hard error
-    /// (key rotated without `janux rekey`, or a tampered row) — never a
+    /// (key rotated without `janux rotate-key`, or a tampered row) — never a
     /// silent fallback. Rows written before encryption at rest hold
     /// plaintext PEM and still load through the legacy-plaintext fallback,
-    /// which now fires loudly (metric + WARN) until `janux rekey` upgrades
+    /// which now fires loudly (metric + WARN) until `janux rotate-key` upgrades
     /// the row. Rotate (delete + recreate) to upgrade a legacy row. A DB or
     /// backup disclosure therefore no longer hands out the material to
     /// forge any session/ID/refresh token.

@@ -3151,7 +3151,7 @@ base_url = "{base_url}"
 "#
         ))
         .expect("seed dto parses");
-        dto.save(&mut storage, crate::config::OnConflict::Warning)
+        dto.save(&mut storage, crate::config::OnConflict::Warning, true)
             .await
             .expect("seed");
         let config = crate::server::JanuxConfig {

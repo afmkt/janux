@@ -241,6 +241,43 @@ pub enum OnConflict {
     Warning,
 }
 
+/// The production clamp for the seed conflict policy: `debug = false` IS the
+/// production posture, where `update` (the file overwrites admin-edited rows
+/// at every boot) is coerced to `warning`. Returns `(effective, coerced)` so
+/// callers log the WARN.
+pub fn clamp_on_conflict(configured: OnConflict, debug: bool) -> (OnConflict, bool) {
+    if !debug && configured == OnConflict::Update {
+        (OnConflict::Warning, true)
+    } else {
+        (configured, false)
+    }
+}
+
+#[cfg(all(test, janux_internal_tests))]
+mod clamp_tests {
+    use super::*;
+
+    #[test]
+    fn clamp_on_conflict_forces_warning_in_production() {
+        assert_eq!(
+            clamp_on_conflict(OnConflict::Update, false),
+            (OnConflict::Warning, true)
+        );
+        assert_eq!(
+            clamp_on_conflict(OnConflict::Update, true),
+            (OnConflict::Update, false)
+        );
+        assert_eq!(
+            clamp_on_conflict(OnConflict::Warning, false),
+            (OnConflict::Warning, false)
+        );
+        assert_eq!(
+            clamp_on_conflict(OnConflict::Warning, true),
+            (OnConflict::Warning, false)
+        );
+    }
+}
+
 /// The `social` seed section: the preset IdPs the admin "Social providers"
 /// Issuer-URL picker offers, plus the real providers seeded as login options on
 /// boot. `presets` are file-based — resolved from janux.toml at boot into the

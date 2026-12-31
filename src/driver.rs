@@ -1024,7 +1024,7 @@ verify_url = "https://drv.test/login"
         };
         let dto: crate::seed::TenantDTO =
             toml::from_str(&raw("noreply@one.test")).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
         let row = {
@@ -1041,7 +1041,7 @@ verify_url = "https://drv.test/login"
         // warning: the existing row wins over changed config.
         let dto2: crate::seed::TenantDTO =
             toml::from_str(&raw("noreply@two.test")).expect("dto parses");
-        dto2.save(&mut storage, OnConflict::Warning)
+        dto2.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed");
         let row = {
@@ -1054,7 +1054,7 @@ verify_url = "https://drv.test/login"
         );
 
         // update: the config file is authoritative.
-        dto2.save(&mut storage, OnConflict::Update)
+        dto2.save(&mut storage, OnConflict::Update, true)
             .await
             .expect("update re-seed");
         let mut tenant = storage.tenant_by_id("drv-seed").expect("tenant");

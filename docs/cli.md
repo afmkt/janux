@@ -4,7 +4,7 @@ One binary, two kinds of behavior:
 
 - **No subcommand** → `janux` boots the auth server (OIDC provider, hosted UI,
   admin API) and serves until stopped.
-- **A subcommand** (`dump-frontend`, `rekey`) → a **cold operation**: it acts
+- **A subcommand** (`dump-frontend`, `rotate-key`) → a **cold operation**: it acts
   on the config/database or the embedded frontend, prints a result, and exits.
   The server never starts.
 
@@ -13,7 +13,7 @@ janux [OPTIONS] [COMMAND]
 
 Commands:
   dump-frontend   Dump the embedded frontend into DIR as an override scaffold, then exit
-  rekey           Re-encrypt every at-rest secret under a new encryption key, then exit
+  rotate-key      Re-encrypt every at-rest secret under a new encryption key, then exit
   help            Print this message or the help of the given subcommand(s)
 
 Options:
@@ -40,8 +40,10 @@ Boot also demands, before anything else:
 - a non-empty `database_url` (`turso:./data/janux.db` or a PostgreSQL URL) —
   janux has no fallback database location;
 - an `encryption_key` (64 hex chars, `openssl rand -hex 32`) — absent is
-  fatal, and the well-known example key is a fatal error when the config
-  declares `run_env = "production"`.
+  fatal, and the well-known example key is a boot FATAL in production mode
+  (`debug = false`, the default) — a loud WARN with `debug = true`; the cold
+  `rotate-key` command proceeds under the FATAL condition because it is the
+  remedy.
 
 While serving, logs go to stdout. Full config semantics:
 [`config.md`](config.md).
@@ -53,8 +55,8 @@ result goes to **stdout**, so the output stays machine-readable (pipe, parse,
 script it). Exit code `0` on success, `1` on any failure (bad config, empty
 `database_url`, missing `encryption_key`, DB errors).
 
-Stopping the running server is only required for `rekey`: janux holds the
-database's exclusive lock while running, and `rekey` opens that database.
+Stopping the running server is only required for `rotate-key`: janux holds the
+database's exclusive lock while running, and `rotate-key` opens that database.
 `dump-frontend` touches neither config nor database — it unpacks files
 embedded in the binary — so it runs safely against a live instance. (One
 caveat: it overwrites files in DIR, so dumping into a live `pages_dir`
@@ -84,7 +86,7 @@ janux dump-frontend ./override
 # Dumped 28 frontend files to ./override (janux 0.1.0, marker .janux-version)
 ```
 
-### `janux rekey <NEW_KEY>`
+### `janux rotate-key <NEW_KEY>`
 
 Rotates the at-rest encryption key. Re-encrypts every secret stored in the
 database under a **new** AES-256 key: signing-key privates, social provider
@@ -97,7 +99,7 @@ The **old key** is whatever `encryption_key` currently says in the config;
 
 ```console
 NEW_KEY=$(openssl rand -hex 32)
-janux rekey "$NEW_KEY"
+janux rotate-key "$NEW_KEY"
 # Rekeyed 1 tenant(s): 1 signing key(s), 2 provider secret(s), 0 TOTP secret(s), 0 API key(s), 0 SCIM target(s), 1 driver setting(s); 0 legacy plaintext row(s) upgraded.
 # IMPORTANT: set encryption_key to the NEW value in your config now — the database no longer decrypts with the old key.
 ```
@@ -111,7 +113,7 @@ and re-run, or re-enroll the affected records by hand.
 
 Use this on key compromise, staff turnover, or any scheduled rotation policy.
 Rotation is inherently cold: the server holds the DB lock, so the
-sequence is *stop → rekey → update config → start*.
+sequence is *stop → rotate-key → update config → start*.
 
 ## When to use which
 
@@ -119,7 +121,7 @@ sequence is *stop → rekey → update config → start*.
 |---|---|---|
 | Run janux (the everyday case) | `janux [--config <file>]` | Config + `database_url` + `encryption_key` required; see [`config.md`](config.md) |
 | Rebrand / customize the hosted pages or email | `janux dump-frontend <DIR>` | Scaffold only — then edit files and point `pages_dir` at the dir; no rebuild needed. [Guide](frontend-customization.md) |
-| Rotate the encryption key (compromise, policy, migration) | `janux rekey <NEW_KEY>` | Cold: stop server → rekey → put the NEW key in the config → start |
+| Rotate the encryption key (compromise, policy, migration) | `janux rotate-key <NEW_KEY>` | Cold: stop server → rotate-key → put the NEW key in the config → start |
 | Check what a command does / its flags | `janux --help`, `janux <cmd> --help`, `janux help <cmd>` | — |
 | Check the binary version | `janux --version` | Also printed in the `dump-frontend` marker and result line |
 
@@ -176,7 +178,7 @@ inside the container, so that path must live in the `/app/data` volume.
 
 `docker compose run` starts a one-off container from the service definition —
 same image, same volume mounts, same UID — and exits with the command's exit
-code. This is how you run `rekey` without rebuilding anything:
+code. This is how you run `rotate-key` without rebuilding anything:
 
 ```console
 # 1. Stop the server: it holds the database's exclusive lock.
@@ -186,9 +188,9 @@ docker compose stop auth
 #    config in step 4 (an inline $(openssl rand -hex 32) would be lost).
 NEW_KEY=$(openssl rand -hex 32) && echo "NEW_KEY=$NEW_KEY"
 
-# 3. Rekey with the same config + data mounts the service uses.
+# 3. Rotate the key with the same config + data mounts the service uses.
 docker compose run --rm auth \
-  janux --config /app/config/janux.toml rekey "$NEW_KEY"
+  janux --config /app/config/janux.toml rotate-key "$NEW_KEY"
 
 # 4. Put the NEW key into ./config/janux.toml (or your env), then:
 docker compose up -d auth

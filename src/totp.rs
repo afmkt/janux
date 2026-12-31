@@ -76,7 +76,7 @@ impl Totp {
         // the row stores ciphertext. M-8: marked/v0 rows that fail to
         // decrypt are hard errors; rows written before encryption at rest
         // hold plaintext and load through the legacy fallback — loudly
-        // (metric + WARN) until `janux rekey` upgrades them.
+        // (metric + WARN) until `janux rotate-key` upgrades them.
         let secret = crate::crypto::decrypt_secret_strict(&self.secret)?;
         TOTP::new(
             Algorithm::SHA1,
@@ -248,7 +248,7 @@ impl Tenant {
     /// or on a write failure the row is left untouched — reads keep
     /// working through the legacy fallback in `Totp::totp`.
     /// Re-encrypt every TOTP secret under an explicit cipher (the
-    /// `janux rekey` tool, G-150). Legacy plaintext rows are upgraded to
+    /// `janux rotate-key` tool, G-150). Legacy plaintext rows are upgraded to
     /// ciphertext under the new key; rows that cannot be decrypted under
     /// the old key are SKIPPED and counted (M-8 — re-encrypting them would
     /// double-encrypt). Returns `(rekeyed, legacy_upgraded, skipped)`.
@@ -317,7 +317,7 @@ impl Tenant {
         // M-8: classify first — only a genuine legacy-plaintext row is
         // upgraded. A marked/v0 row that fails to decrypt is a wrong-key or
         // tampered row: re-encrypting the ciphertext string itself would
-        // double-encrypt it, so leave it for `janux rekey` (or re-enrollment)
+        // double-encrypt it, so leave it for `janux rotate-key` (or re-enrollment)
         // and let the loud read-path error surface it.
         let (plain, was_legacy) = match crate::crypto::decrypt_stored(&totp.secret) {
             Ok(v) => v,

@@ -499,7 +499,7 @@ domains = [{ id = "clash.test", cors = [] }]
 "#,
         )
         .expect("dto a");
-        a.save(&mut storage, crate::config::OnConflict::Warning)
+        a.save(&mut storage, crate::config::OnConflict::Warning, true)
             .await
             .expect("seed A");
 
@@ -511,7 +511,7 @@ domains = [{ id = "clash.test", cors = [] }]
         )
         .expect("dto b");
         let err = b
-            .save(&mut storage, crate::config::OnConflict::Update)
+            .save(&mut storage, crate::config::OnConflict::Update, true)
             .await
             .expect_err("the collision must fail loudly");
         assert!(

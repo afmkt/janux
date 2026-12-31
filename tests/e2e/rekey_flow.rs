@@ -1,4 +1,4 @@
-//! E2E: `janux rekey` must cover EVERY table that carries an
+//! E2E: `janux rotate-key` must cover EVERY table that carries an
 //! encryption-at-rest secret — exercised through the REAL CLI binary on a
 //! real data dir, not just the library function.
 //!
@@ -21,15 +21,15 @@
 //! consumer (revocation blacklists, driver credentials, SCIM fan-out)
 //! fails loudly — or worse, silently blacklists the ciphertext.
 //!
-//! What this test pins (the full `janux rekey` contract):
+//! What this test pins (the full `janux rotate-key` contract):
 //! 1. Every surface above is re-encrypted under the new key by the real
-//!    `janux rekey` subcommand (report counters + byte-level roundtrip).
+//!    `janux rotate-key` subcommand (report counters + byte-level roundtrip).
 //! 2. The old key no longer decrypts ANY rekeyed row.
 //! 3. Legacy-plaintext rows are upgraded to marked (`v1:`) ciphertext.
 //! 4. Rows undecryptable under the old key are skipped and reported loudly,
 //!    never double-encrypted.
 //! 5. The data dir still boots after rotation (server healthy under the
-//!    new key), and a re-run of `janux rekey` under the OLD key proves
+//!    new key), and a re-run of `janux rotate-key` under the OLD key proves
 //!    through the real binary that no row decrypts anymore (every row is
 //!    skipped and warned about, never double-encrypted).
 
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 
-/// The full `janux rekey` contract, end to end.
+/// The full `janux rotate-key` contract, end to end.
 #[tokio::test]
 async fn rekey_covers_every_encrypted_table_end_to_end() {
     use crate::apikey::ApiKey;
@@ -207,12 +207,12 @@ async fn rekey_covers_every_encrypted_table_end_to_end() {
     // (same race the shared-env provisioning handles in common.rs).
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-    // ── 2. The REAL CLI: `janux rekey <new-key>` ────────────────────────
+    // ── 2. The REAL CLI: `janux rotate-key <new-key>` ───────────────────
     let port = common::pick_free_port();
     let cfg_old = write_config(tmp.path(), &data_dir, &old_key, port, "old.toml");
     let cfg_new = write_config(tmp.path(), &data_dir, &new_key, port, "new.toml");
 
-    let out = run_janux(&cfg_old, &["rekey", &new_key]);
+    let out = run_janux(&cfg_old, &["rotate-key", &new_key]);
     assert!(
         out.status.success(),
         "rekey failed: {}",
@@ -365,14 +365,14 @@ async fn rekey_covers_every_encrypted_table_end_to_end() {
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     // ── 4. Functional proof through the real binary ─────────────────────
-    // Re-running `janux rekey` with the OLD config proves the rotation took
+    // Re-running `janux rotate-key` with the OLD config proves the rotation took
     // effect end-to-end: every row is now under the NEW key, so the old key
     // decrypts NOTHING — rekey skips every row and warns loudly instead of
     // re-encrypting ciphertext as if it were plaintext. (The rows stay
     // untouched, so step 5's boot under the new key still proves the data
     // survived.)
     let third_key = "cd".repeat(32);
-    let rekey_old = run_janux(&cfg_old, &["rekey", &third_key]);
+    let rekey_old = run_janux(&cfg_old, &["rotate-key", &third_key]);
     assert!(
         rekey_old.status.success(),
         "rekey with the old key failed unexpectedly: {}",

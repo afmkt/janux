@@ -152,9 +152,28 @@ impl TenantDTO {
 
     /// Seed this tenant. `platform` is the fleet-wide default
     /// ([`crate::server::JanuxConfig::on_conflict`]); this entry's explicit
-    /// `on_conflict` overrides it, absent inherits it.
-    pub async fn save(&self, storage: &mut Storage, platform: OnConflict) -> Result<()> {
-        let on_conflict = self.on_conflict.unwrap_or(platform);
+    /// `on_conflict` overrides it, absent inherits it. `debug` gates the
+    /// production clamp: a declared `update` degrades to `warning` when
+    /// `debug = false` (the tenant-named WARN is the operator's signal).
+    pub async fn save(
+        &self,
+        storage: &mut Storage,
+        platform: OnConflict,
+        debug: bool,
+    ) -> Result<()> {
+        // Production clamp: `debug = false` IS production, where the file
+        // never overwrites admin-edited rows — `update` degrades to
+        // `warning` with a tenant-named WARN (the platform-level clamp in
+        // Storage::seed already WARNed for the fleet-wide key).
+        let declared = self.on_conflict.unwrap_or(platform);
+        let (on_conflict, coerced) = crate::config::clamp_on_conflict(declared, debug);
+        if coerced {
+            tracing::warn!(
+                tenant = %self.name,
+                "on_conflict = \"update\" ignored — production mode (debug = false) \
+                 always seeds as \"warning\"; existing rows win over the config file"
+            );
+        }
         let mut tenant = {
             if let Some(existing) = storage.tenant_by_id(&self.name) {
                 existing
@@ -1011,7 +1030,7 @@ owner = "oc-owner"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
 
@@ -1022,7 +1041,7 @@ redirect_uris = ["https://rp.example.com/cb"]
             .replace("/cb\"", "/other-cb\"")
             .replace("\"s3cret\"", "\"rotated-secret\"");
         let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
-        dto2.save(&mut storage, OnConflict::Warning)
+        dto2.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("update re-seed");
         {
@@ -1058,7 +1077,7 @@ redirect_uris = ["https://rp.example.com/cb"]
                 .await
                 .expect("deactivate");
         }
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed over a deactivated client");
         let mut tenant = storage.tenant_by_id("oc-upd").expect("tenant");
@@ -1141,11 +1160,11 @@ allowed = true
         // Phase 1 — platform "update", silent tenant: the drifted re-seed
         // converges the row (the platform default applied).
         let dto: super::TenantDTO = toml::from_str(base).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Update)
+        dto.save(&mut storage, OnConflict::Update, true)
             .await
             .expect("seed under platform update");
         let dto2: super::TenantDTO = toml::from_str(&flipped).expect("flipped dto parses");
-        dto2.save(&mut storage, OnConflict::Update)
+        dto2.save(&mut storage, OnConflict::Update, true)
             .await
             .expect("re-seed under platform update");
         {
@@ -1180,7 +1199,7 @@ allowed = true
             Some(OnConflict::Warning),
             "the override must land on the tenant, not the policies table"
         );
-        dto3.save(&mut storage, OnConflict::Update)
+        dto3.save(&mut storage, OnConflict::Update, true)
             .await
             .expect("re-seed with a tenant override");
         {
@@ -1199,6 +1218,61 @@ allowed = true
                  the stored verdict survives the drifted re-seed"
             );
         }
+    }
+
+    /// Production clamp: a tenant declaring `on_conflict = "update"` under
+    /// `debug = false` seeds as "warning" — the drifted re-seed leaves the
+    /// existing row untouched (the WARN is the operator's signal).
+    #[tokio::test]
+    async fn production_clamps_tenant_on_conflict_update_to_warning() {
+        init_revocation_store().await;
+        let _ = crate::crypto::setup_encryption_key(&"0".repeat(64));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut storage = crate::db::Storage::init(tmp.path())
+            .await
+            .expect("storage init");
+        let base = r#"
+name = "clamp-tenant"
+domains = [{ id = "clamp.test", cors = [] }]
+roles = ["user"]
+on_conflict = "update"
+
+[[policies]]
+domain = "clamp.test"
+resource = "/app"
+role = "user"
+allowed = true
+"#;
+        let flipped = base.replace("allowed = true", "allowed = false");
+
+        // First seed creates the policy row.
+        let dto: super::TenantDTO = toml::from_str(base).expect("dto parses");
+        dto.save(&mut storage, OnConflict::Warning, true)
+            .await
+            .expect("first seed");
+
+        // Drifted re-seed in PRODUCTION (debug = false): the tenant's
+        // explicit "update" is clamped to "warning" — the row must survive.
+        let dto2: super::TenantDTO = toml::from_str(&flipped).expect("flipped dto parses");
+        dto2.save(&mut storage, OnConflict::Warning, false)
+            .await
+            .expect("clamped re-seed");
+
+        let mut tenant = storage.tenant_by_id("clamp-tenant").expect("tenant");
+        let rows = crate::policy::Policy::filter(
+            crate::policy::Policy::fields()
+                .tenant_id()
+                .eq("clamp-tenant"),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .expect("policy rows");
+        assert_eq!(rows.len(), 1, "seeding never deletes");
+        assert!(
+            rows[0].allowed,
+            "production clamp: on_conflict = \"update\" must NOT converge the \
+             drifted row — warning semantics keep the existing row"
+        );
     }
 
     /// regression H8: `bootstrap_tenant` — the path `admin/tenant/create`
@@ -1684,7 +1758,7 @@ owner = "oc-owner"
 redirect_uris = ["https://rp.example.com/cb"]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
 
@@ -1714,7 +1788,7 @@ redirect_uris = ["https://rp.example.com/cb"]
             .replace("\"s3cret\"", "\"rotated-secret\"")
             .replace("/cb\"", "/other-cb\"");
         let dto2: super::TenantDTO = toml::from_str(&changed).expect("changed dto parses");
-        dto2.save(&mut storage, OnConflict::Warning)
+        dto2.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed");
         {
@@ -1752,7 +1826,7 @@ redirect_uris = ["https://rp.example.com/cb"]
                 .await
                 .expect("deactivate");
         }
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed over a deactivated client");
         let mut tenant = storage.tenant_by_id("oc-seed").expect("tenant");
@@ -1779,7 +1853,7 @@ policies = []
 users = []
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses without alisms");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("seed without alisms");
         // SMS config is file-based: no `[alisms]` block means the boot map
@@ -1806,7 +1880,7 @@ name = "minimal"
 domains = [{ id = "minimal.local", cors = [] }]
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses without policies/users");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("seed minimal tenant");
         let mut tenant = storage.tenant_by_id("minimal").expect("tenant");
@@ -1850,7 +1924,7 @@ label = "bootstrap"
 lifetime_seconds = 86400
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
 
@@ -1894,7 +1968,7 @@ lifetime_seconds = 86400
         // A restart against the same file skips: still exactly one row, and
         // the ORIGINAL token still verifies (nothing was re-minted).
         let dto2: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto2.save(&mut storage, OnConflict::Warning)
+        dto2.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed");
         let mut tenant = storage.tenant_by_id("ak-seed").expect("tenant");
@@ -1944,7 +2018,7 @@ issuer = "http://akr.local"
 label = "ci"
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
         let first_token = {
@@ -1970,7 +2044,7 @@ label = "ci"
             token
         };
         // Re-seed: the revoked label is skipped (WARN), never re-minted.
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed over a revoked label must not fail the boot");
         let mut tenant = storage.tenant_by_id("ak-revoke").expect("tenant");
@@ -2028,7 +2102,7 @@ label = "ci"
 lifetime_seconds = 86400
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
         let (row_id, first_token) = {
@@ -2061,7 +2135,7 @@ lifetime_seconds = 86400
             .expect("expire the row");
         }
         // Re-seed: rotate in place, print the fresh token.
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("re-seed over an expired label");
         let mut tenant = storage.tenant_by_id("ak-rotate").expect("tenant");
@@ -2115,7 +2189,7 @@ issuer = "http://akdrift.local"
 label = "shared"
 "#;
         let dto: super::TenantDTO = toml::from_str(raw).expect("dto parses");
-        dto.save(&mut storage, OnConflict::Warning)
+        dto.save(&mut storage, OnConflict::Warning, true)
             .await
             .expect("first seed");
         // The same label, now pointing at a different user.
@@ -2136,7 +2210,7 @@ label = "shared"
 "#;
         let dto2: super::TenantDTO = toml::from_str(drifted).expect("dto parses");
         let err = dto2
-            .save(&mut storage, OnConflict::Warning)
+            .save(&mut storage, OnConflict::Warning, true)
             .await
             .expect_err("user drift must fail the boot loudly");
         assert!(
@@ -2179,7 +2253,7 @@ users = [
         async fn must_fail(storage: &mut crate::db::Storage, raw: String, want: &str) {
             let dto: super::TenantDTO = toml::from_str(&raw).expect("dto parses");
             let err = dto
-                .save(storage, OnConflict::Warning)
+                .save(storage, OnConflict::Warning, true)
                 .await
                 .expect_err("the seed must fail loudly");
             assert!(

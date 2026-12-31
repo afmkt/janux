@@ -116,7 +116,7 @@ fn m8_strict_reads_hard_fail_on_undecryptable_ciphertext_and_keep_legacy_fallbac
     assert_eq!(decrypt_secret_strict(&ct).expect("marked decrypts"), "modern");
 
     // Legacy plaintext (not ciphertext-shaped) still passes through
-    // unchanged — pre-encryption rows keep working until `janux rekey`
+    // unchanged — pre-encryption rows keep working until `janux rotate-key`
     // marks them.
     assert_eq!(
         decrypt_secret_strict("legacy-plaintext").expect("plaintext fallback"),

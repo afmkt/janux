@@ -94,7 +94,7 @@ pub fn encrypt_secret_with(cipher: &SecretCipher, plaintext: &str) -> Result<Str
 pub fn decrypt_secret_with(cipher: &SecretCipher, encrypted: &str) -> Result<String> {
     // M-8: accepts BOTH marked (v1) and unmarked (v0 — rows written
     // before the marker existed) ciphertext; stripping an absent prefix
-    // is a no-op, so v0 rows keep loading until `janux rekey` marks them.
+    // is a no-op, so v0 rows keep loading until `janux rotate-key` marks them.
     let payload = encrypted
         .strip_prefix(CIPHERTEXT_PREFIX)
         .unwrap_or(encrypted);
@@ -136,7 +136,7 @@ const MIN_CIPHERTEXT_BYTES: usize = 12 + 16;
 /// Residual ambiguity (documented, M-8): a legacy PLAINTEXT value of ≥ 38
 /// base64-alphabet chars is indistinguishable from v0 ciphertext and is
 /// refused loudly on decrypt failure — no shipped corpus reaches that
-/// size; `janux rekey` marks rows so the ambiguity dies with the v0 rows.
+/// size; `janux rotate-key` marks rows so the ambiguity dies with the v0 rows.
 fn looks_like_ciphertext(stored: &str) -> bool {
     BASE64.decode(stored).is_ok_and(|b| b.len() >= MIN_CIPHERTEXT_BYTES)
 }
@@ -153,7 +153,7 @@ enum StoredForm {
     LegacyCipher,
     /// Unmarked value not shaped like ciphertext: legacy plaintext written
     /// before encryption at rest. The stored value IS the secret (the
-    /// `janux rekey` tool upgrades these rows to marked ciphertext).
+    /// `janux rotate-key` tool upgrades these rows to marked ciphertext).
     LegacyPlain,
 }
 
@@ -172,14 +172,14 @@ fn classify_stored(stored: &str) -> StoredForm {
 ///
 /// - [`StoredForm::Marked`] / [`StoredForm::LegacyCipher`]: the value IS
 ///   ciphertext, so a decrypt failure is a HARD error — the key was
-///   rotated without `janux rekey`, or the row was tampered with. Never a
+///   rotated without `janux rotate-key`, or the row was tampered with. Never a
 ///   fallback to the stored value: that hands the consumer the ciphertext
 ///   as if it were the secret, and poisons revocation blacklists with
 ///   `SHA256(ciphertext)` while the real token keeps verifying (H-6).
 /// - [`StoredForm::LegacyPlain`]: not ciphertext-shaped at all, so the
 ///   stored value IS the secret — the one tolerated fallback, and it fires
 ///   LOUDLY (metric counter + WARN) on every occurrence so the legacy
-///   corpus stays visible until `janux rekey` marks every row.
+///   corpus stays visible until `janux rotate-key` marks every row.
 ///
 /// Returns `(plaintext, was_legacy_plaintext)`.
 pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
@@ -189,7 +189,7 @@ pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
             .map_err(|e| {
                 anyhow!(
                     "marked (v1) secret decrypt failed under the current key \
-                     (encryption key rotated without `janux rekey`? tampered row?): {e}"
+                     (encryption key rotated without `janux rotate-key`? tampered row?): {e}"
                 )
             }),
         StoredForm::LegacyCipher => {
@@ -199,7 +199,7 @@ pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
                     anyhow!(
                         "unmarked ciphertext-shaped secret decrypt failed under the current key \
                          (pre-marker row under a rotated key? tampered row?): {e} — \
-                         run `janux rekey` with the OLD key to repair it"
+                         run `janux rotate-key` with the OLD key to repair it"
                     )
                 })
         }
@@ -209,7 +209,7 @@ pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
             crate::ops::record_secret_legacy_fallback();
             tracing::warn!(
                 target: "auth::crypto",
-                "secret read fell back to legacy plaintext (stored value used as-is; value NOT logged) — run `janux rekey` to upgrade the row to marked ciphertext"
+                "secret read fell back to legacy plaintext (stored value used as-is; value NOT logged) — run `janux rotate-key` to upgrade the row to marked ciphertext"
             );
             Ok((stored.to_string(), true))
         }
@@ -227,7 +227,7 @@ pub fn decrypt_stored(stored: &str) -> Result<(String, bool)> {
 /// The one value the fallback still accepts is one that is not
 /// ciphertext-shaped at all — the legacy-plaintext case (rows written
 /// before encryption at rest, where the stored value IS the secret; the
-/// `janux rekey` tool upgrades those to ciphertext on its way through).
+/// `janux rotate-key` tool upgrades those to ciphertext on its way through).
 /// That fallback fires the `janux_secret_legacy_fallback_total` metric and
 /// a WARN on every occurrence.
 pub fn decrypt_secret_strict(stored: &str) -> Result<String> {
@@ -310,7 +310,7 @@ mod tests {
         let v0 = v0_ciphertext(&foreign_cipher(), "real.jwt.token");
         let err = decrypt_secret_strict(&v0).expect_err("wrong-key v0 row fails loudly");
         assert!(err.to_string().contains("decrypt failed"), "{err}");
-        assert!(err.to_string().contains("janux rekey"), "{err}");
+        assert!(err.to_string().contains("janux rotate-key"), "{err}");
     }
 
     #[test]
@@ -344,7 +344,7 @@ mod tests {
         assert!(looks_like_ciphertext(shaped_plaintext));
         let err = decrypt_secret_strict(shaped_plaintext)
             .expect_err("cipher-shaped undecryptable input is refused");
-        assert!(err.to_string().contains("janux rekey"), "{err}");
+        assert!(err.to_string().contains("janux rotate-key"), "{err}");
 
         // And the floor itself: a value below MIN_CIPHERTEXT_BYTES is never
         // shaped like ciphertext — this is what keeps legacy base32 TOTP

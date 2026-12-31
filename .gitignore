@@ -13,7 +13,7 @@ janux.toml
 .venv/
 __pycache__/
 *.pyc
-
+superpowers/
 # JS tooling (pages-kit, editor, frontend build artifacts)
 node_modules/
 dist/

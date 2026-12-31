@@ -30,6 +30,8 @@ database_url = "turso:./data/janux.db"
 
 encryption_key = "03f2d584b9d7d0e74a390effea0ca23594010ac1ee8de40997d5c78b30b4dd45"
 
+debug = true
+
 # TRUE: Caddy overwrites X-Forwarded-* (Host / X-Forwarded-Host), and janux
 # resolves the tenant from them — required for app.local to work behind Caddy.
 trust_forwarded_headers = true
@@ -40,7 +42,8 @@ trust_forwarded_headers = true
 
 # Verbose 401/403 diagnostics — see config/janux.toml; keep OFF on any host
 # that is reachable beyond your machine.
-# debug = false
+# (debug is declared above — it is the environment switch, not just a
+#  diagnostics toggle.)
 
 [bind]
 address = "0.0.0.0"

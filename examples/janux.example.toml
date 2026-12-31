@@ -47,12 +47,14 @@ database_url = "turso:./data/janux.db"
 # social provider secrets, TOTP, mail delivery keys).
 encryption_key = "1234567812345678123456781234567812345678123456781234567812345678"
 
-# Deployment environment name — CONFIG, not an env var. "production" (any
-# case) turns the well-known example key above into a boot FATAL (otherwise a
-# loud WARN): a deployment that forgot the gate must not boot with
-# effectively-plaintext secrets at rest. Set it in the same file as the key
-# so the pair is explicit and reviewable:
-# run_env = "production"
+# THE environment switch. debug = false (the default when unset) IS the
+# production posture: the well-known example key this template ships becomes a boot
+# FATAL, and on_conflict = "update" / disable_rate_limits are coerced to
+# their safe values with a boot WARN. debug = true is development: the
+# example key only WARNs and both flags work as written. This template
+# ships debug = true so the quickstart boots; a real deployment sets
+# debug = false AND replaces the example key (openssl rand -hex 32).
+debug = true
 
 # Platform-wide default for the seed `on_conflict` policy (contract in the
 # seed section below): applied to every [[seed]] entry that does not declare
@@ -80,8 +82,9 @@ forward_auth_redirect = true
 # reason in `detail` (which token check failed, which role is missing) — a big
 # help while developing, but it lets a client learn how to defeat a gate, so
 # NEVER leave it on a reachable host. Opt-in (P2-15): OFF unless set
-# explicitly — local development sets `debug = true`:
-# debug = false
+# explicitly — local development sets `debug = true`.
+# (debug is declared above — it is the environment switch, not just a
+# diagnostics toggle.)
 
 # Captcha posture for NEW tenants (default: true). The dispatch ceremonies
 # (email/request, otp/request, totp/onboard) demand a solved ALTCHA

@@ -84,7 +84,7 @@ JWTs · React/Vite UI embedded in the binary.
 - Forward-auth gating of existing apps (`/api/v1/auth/verify` behind Caddy
   or nginx — see [`examples/`](examples/)).
 - Prometheus metrics endpoint and health/readiness probes.
-- Cold CLI operations — `janux rekey` (encryption-key rotation) and
+- Cold CLI operations — `janux rotate-key` (encryption-key rotation) and
   `janux dump-frontend` (UI override scaffold) — [docs/cli.md](docs/cli.md).
 
 ## Quickstart
@@ -120,8 +120,9 @@ mkdir -p config && cp examples/janux.example.toml config/janux.toml
 Edit `config/janux.toml`:
 
 - `encryption_key` — generate your own with `openssl rand -hex 32`. The
-  template ships the well-known dev key: the server warns loudly, and refuses
-  to boot entirely once `run_env = "production"` is set.
+  template ships the well-known dev key WITH `debug = true`, so the server
+  warns loudly and boots; a production config (`debug = false`, the default)
+  refuses to boot entirely on that key.
 - `[seed.smtp]` / `[seed.resend]` — your mail backend. The template's
   `mailpit` host only exists inside the demo stack.
 - `[[seed]]` — your tenant `name`, `domains`, and the bootstrap admin's
@@ -179,7 +180,7 @@ half-boot.
 |---|---|
 | `janux [--config <file>]` | Start the auth server |
 | `janux dump-frontend <dir>` | Extract the embedded frontend as an override scaffold, then exit (no config or DB needed) |
-| `janux rekey <new-key>` | Re-encrypt every at-rest secret under a new encryption key, then exit (cold — stop the server first) |
+| `janux rotate-key <new-key>` | Re-encrypt every at-rest secret under a new encryption key, then exit (cold — stop the server first) |
 
 Full usage — Docker invocation, exit codes, when to use which:
 **[docs/cli.md](docs/cli.md)**.
@@ -190,7 +191,7 @@ Full usage — Docker invocation, exit codes, when to use which:
 
 - No passwords exist. Every at-rest secret (signing-key privates, provider
   secrets, TOTP/API-key/SCIM secrets, mail/SMS credentials) is encrypted with
-  AES-256-GCM under `encryption_key`; rotation is `janux rekey`.
+  AES-256-GCM under `encryption_key`; rotation is `janux rotate-key`.
 - RSA-signed JWTs; refresh rotation with reuse detection; durable revocation
   store; API keys die with their owner.
 - RBAC is default-deny with a bounded role hierarchy; redirects and verify
@@ -202,9 +203,9 @@ Full usage — Docker invocation, exit codes, when to use which:
 ### Operator checklist
 
 - Generate your own `encryption_key`; prefer `JANUX__encryption_key` in the
-  environment over the file, and set `run_env = "production"` in the same
-  reviewable place.
-- Keep `debug = false` off reachable hosts — it puts the full failure reason
+  environment over the file, and keep `debug = false` (the production
+  posture) in the same reviewable place.
+- Keep `debug = true` off reachable hosts — it puts the full failure reason
   (which check failed, which role is missing) into 401/403 responses.
 - `trust_forwarded_headers` only when *every* request passes a reverse proxy
   that overwrites `X-Forwarded-*` and janux's port is not directly reachable.

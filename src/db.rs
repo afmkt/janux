@@ -1881,10 +1881,21 @@ impl Storage {
                     root_tenants
                 ));
             }
+            // Production clamp for the fleet-wide key: `debug = false` coerces
+            // `update` to `warning` once, here — per-tenant overrides clamp
+            // (and WARN) inside TenantDTO::save.
+            let (platform, platform_coerced) =
+                crate::config::clamp_on_conflict(config.on_conflict, config.debug);
+            if platform_coerced {
+                tracing::warn!(
+                    "on_conflict = \"update\" ignored — production mode (debug = false) \
+                     always seeds as \"warning\"; existing rows win over the config file"
+                );
+            }
             for d in data {
                 // The platform-level default (`JanuxConfig::on_conflict`);
                 // each entry's explicit `on_conflict` overrides it.
-                d.save(self, config.on_conflict).await?;
+                d.save(self, platform, config.debug).await?;
             }
         }
         // Rebuild the router + caches from the shared DB, REUSING this
@@ -2034,7 +2045,7 @@ impl Storage {
 
 // ─── Encryption-key rotation (G-150) ─────────────────────────────────────────
 
-/// What `janux rekey` rewrote.
+/// What `janux rotate-key` rewrote.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct RekeyReport {
     pub tenants: usize,
@@ -4637,7 +4648,7 @@ mod tests {
         }
     }
 
-    /// G-150/H-6: `janux rekey` re-encrypts every at-rest secret under the
+    /// G-150/H-6: `janux rotate-key` re-encrypts every at-rest secret under the
     /// new key — the old process key no longer decrypts, the new cipher
     /// decrypts everything, and the signing-key PEM / API-key token /
     /// driver settings survive intact.
@@ -5367,7 +5378,7 @@ mod tests {
 
     /// H-6: revocation must be LOUD, not silent. A token stored as ciphertext
     /// under a DIFFERENT encryption key (the state after rotating
-    /// `encryption_key` without `janux rekey`) cannot be blacklisted
+    /// `encryption_key` without `janux rotate-key`) cannot be blacklisted
     /// correctly — the old `decrypt_secret_or_legacy` fallback poisoned the
     /// revocation store with `SHA256(ciphertext)` while the real JWT kept
     /// verifying until `exp`, with the registry reporting `revoked: true`.

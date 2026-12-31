@@ -28,6 +28,9 @@ trust_forwarded_headers = false
 # G-136 enabler #1: the suite drives every flow from one IP and would
 # exhaust the per-minute quotas in seconds. TEST CONFIG ONLY.
 disable_rate_limits = true
+# Test-only: NON-production posture — the example-key gate and the
+# production coercions key off debug. TEST CONFIG ONLY.
+debug = true
 
 [bind]
 address = "127.0.0.1"

@@ -261,12 +261,12 @@ static CACHE_EVICTIONS: LazyLock<IntCounterVec> = LazyLock::new(|| {
 
 /// M-8: secret reads that fell back to the stored value as legacy
 /// plaintext (unmarked, not ciphertext-shaped). Every occurrence fires this
-/// counter + a WARN — the legacy corpus stays visible until `janux rekey`
+/// counter + a WARN — the legacy corpus stays visible until `janux rotate-key`
 /// marks every row, after which the fallback can be retired entirely.
 static SECRET_LEGACY_FALLBACK: LazyLock<IntCounter> = LazyLock::new(|| {
     IntCounter::new(
         "janux_secret_legacy_fallback_total",
-        "Secret reads that fell back to legacy plaintext (unmarked, not ciphertext-shaped) — run `janux rekey` to mark every row",
+        "Secret reads that fell back to legacy plaintext (unmarked, not ciphertext-shaped) — run `janux rotate-key` to mark every row",
     )
     .expect("valid metric definition")
 });

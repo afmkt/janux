@@ -50,8 +50,7 @@ mod tenancy_isolation;
 #[cfg(all(test, janux_internal_tests))]
 mod test_gate;
 
-use crate::server::JanuxConfig;
-use crate::server::ServerState;
+use crate::server::{ExampleKeyGate, JanuxConfig, ServerState};
 use clap::Parser;
 
 /// CLI arguments parsed with clap derive.
@@ -89,7 +88,7 @@ enum Commands {
     /// with the new one or nothing decrypts at the next boot. Legacy
     /// plaintext rows are upgraded to ciphertext on the way through
     /// (G-150/H-6).
-    Rekey {
+    RotateKey {
         /// New encryption key: 64 hex chars (32 bytes), e.g. `openssl rand -hex 32`
         new_key: String,
     },
@@ -98,7 +97,7 @@ enum Commands {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    // Cold subcommands (`rekey`, `dump-frontend`) print machine-readable
+    // Cold subcommands (`rotate-key`, `dump-frontend`) print machine-readable
     // output on stdout; tracing's default fmt writer is ALSO stdout, so INFO
     // logs would interleave into it. Route logs to stderr for cold runs; the
     // serving path (no subcommand) keeps the historical stdout logging.
@@ -162,35 +161,34 @@ async fn main() {
         std::process::exit(1);
     }
 
-    // G-150: the example key is public knowledge — accepting it silently
-    // would mean at-rest encryption protects nothing. P2-15: a config
-    // declaring `run_env = "production"` is a HARD FAIL — a deployment that
-    // forgot the gate must not boot with effectively-plaintext secrets at
-    // rest; other environments keep the loud WARN. The environment is CONFIG
-    // (explicit, reviewable, versioned with the deployment), not an env var
-    // that is easy to forget to set.
-    let is_production = server_config
-        .run_env
-        .as_deref()
-        .is_some_and(|v| v.eq_ignore_ascii_case("production"));
-    if server_config.encryption_key.as_deref()
-        == Some("1234567812345678123456781234567812345678123456781234567812345678")
-    {
-        if is_production {
+    // G-150 / P2-15: the example key is public knowledge — serving with it
+    // would mean at-rest encryption protects nothing. `debug = false` (the
+    // default) IS the production posture: a HARD FAIL there; `debug = true`
+    // keeps the loud WARN. The COLD `rotate-key` command is the remedy for a
+    // config carrying the example key, so it takes the WARN and proceeds —
+    // FATALing it would deadlock the repair (crypto.rs points operators at it).
+    let cold_rotate_key = matches!(cli.command, Some(Commands::RotateKey { .. }));
+    match server_config.example_key_gate() {
+        ExampleKeyGate::Fatal if !cold_rotate_key => {
             eprintln!(
                 "FATAL: encryption_key is the well-known example key from `janux.example.toml` \
-                 and the config declares run_env = \"production\" — refusing to start with \
-                 effectively-plaintext secrets at rest. Generate a fresh 32-byte hex key \
-                 (e.g. `openssl rand -hex 32`)."
+                 and the config is in production mode (debug = false, the default) — refusing \
+                 to start with effectively-plaintext secrets at rest. Generate a fresh 32-byte \
+                 hex key (e.g. `openssl rand -hex 32`), or set debug = true for local development."
             );
             std::process::exit(1);
         }
-        tracing::warn!(
-            "encryption_key is the well-known example key from the example template `janux.example.toml` — \
-             secrets at \
-             rest are effectively plaintext. Generate a fresh 32-byte hex key (e.g. `openssl \
-             rand -hex 32`) before any real deployment."
-        );
+        ExampleKeyGate::Fatal => tracing::warn!(
+            "encryption_key is the well-known example key — rotate-key proceeds (it is the \
+             remedy for this config), but the server itself refuses to boot in production mode \
+             (debug = false)"
+        ),
+        ExampleKeyGate::Warn => tracing::warn!(
+            "encryption_key is the well-known example key from the example template \
+             `janux.example.toml` — secrets at rest are effectively plaintext. Generate a \
+             fresh 32-byte hex key (e.g. `openssl rand -hex 32`) before any real deployment."
+        ),
+        ExampleKeyGate::Ok => {}
     }
 
     if let Some(ref key) = server_config.encryption_key {
@@ -206,7 +204,7 @@ async fn main() {
     // G-150: key rotation runs AFTER the old key is installed (decryption
     // side) and BEFORE the server boots — it re-encrypts every at-rest
     // secret under the new key and exits.
-    if let Some(Commands::Rekey { new_key }) = &cli.command {
+    if let Some(Commands::RotateKey { new_key }) = &cli.command {
         match db::rekey(&server_config.database_url, new_key).await
         {
             Ok(report) => {
@@ -298,7 +296,7 @@ async fn main() {
     // invaluable while developing, so warn loudly: it leaks "which check
     // failed / which role is missing" to any client and must never stay on a
     // reachable host.
-    let debug = server_config.debug.unwrap_or(false);
+    let debug = server_config.debug;
     crate::ops::set_debug(debug);
     if debug {
         tracing::warn!(
@@ -313,7 +311,13 @@ async fn main() {
     // built (existing TenantRecord rows keep their stored column value).
     crate::captcha::set_default_enabled(server_config.captcha_default_enabled);
 
-    let disable_rate_limits = server_config.disable_rate_limits;
+    let (disable_rate_limits, coerced) = server_config.effective_disable_rate_limits();
+    if coerced {
+        tracing::warn!(
+            "disable_rate_limits ignored — production mode (debug = false) keeps every \
+             per-IP rate limit enforced"
+        );
+    }
     let result = server_config
         .run(item_config, move || {
             // Inject ServerState by value (it is a cheap Arc clone). Do NOT
