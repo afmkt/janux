@@ -30,6 +30,8 @@ mod dns;
 mod driver;
 #[path = "../../src/email.rs"]
 mod email;
+#[path = "../../src/group.rs"]
+mod group;
 #[path = "../../src/idp.rs"]
 mod idp;
 #[path = "../../src/jwt.rs"]

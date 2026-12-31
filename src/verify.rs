@@ -615,6 +615,7 @@ mod tests {
                 domain: "example.com".into(),
                 mfa: HashSet::new(),
                 roles: HashSet::from(["user".to_string()]),
+                groups: Vec::new(),
                 typ: None,
             },
             expect_mfa: false,

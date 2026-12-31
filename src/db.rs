@@ -164,6 +164,12 @@ pub struct JwtData {
     pub domain: String,
     pub mfa: HashSet<String>,
     pub roles: HashSet<String>,
+    /// Group name-paths at mint/refresh (one root→leaf path per direct
+    /// membership, e.g. "Company/Engineering/Backend" — D-G3). Omitted from
+    /// the wire when empty; `serde(default)` keeps pre-field tokens
+    /// verifiable — the `typ` field's pattern.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     /// Token-type marker in the payload: `None` for ordinary sessions;
     /// `Some(API_KEY_TYP)` for a long-lived API key. Read via
     /// `TokenPayload::typ()` so `ValidateOpts::reject_typ` can refuse the
@@ -354,13 +360,17 @@ impl Tenant {
         if !user.active {
             return Err(anyhow::anyhow!("user '{label}' is deactivated"));
         }
-        let roles = self.user_roles(user.id).await?;
+        let roles = self.effective_roles(user.id).await?;
+        // D-G3: group-derived claims re-derive on every mint — the same two
+        // calls feed the refresh path on rotation (G-128 posture).
+        let groups = self.group_name_paths(user.id).await.unwrap_or_default();
         let data = JwtData {
             user: user.id.to_string(),
             username: label,
             mfa: mfa.clone(),
             domain: domain.to_string(),
             roles: HashSet::from_iter(roles.into_iter().map(|a| a.id)),
+            groups,
             typ: None,
         };
         let jwt = jwt_authenticate(
@@ -410,6 +420,7 @@ impl Tenant {
             domain: domain.to_string(),
             mfa: session.mfa.clone(),
             roles,
+            groups: session.groups.clone(),
             typ: Some(API_KEY_TYP.to_string()),
         };
         let jwt = jwt_authenticate(
@@ -535,12 +546,16 @@ impl Tenant {
         // up on the next refresh. `mfa` deliberately stays as-minted: it
         // records the factors proven at `auth_time` (and feeds amr/acr),
         // not the current credential inventory.
-        let roles = self.user_roles(user.id).await?;
+        let roles = self.effective_roles(user.id).await?;
         let mut d = decision.claims.data;
         // Re-derive the label on rotation (D2) — the claim tracks the
         // credential chain, not a stored name.
         d.username = self.get_username(&user).await;
         d.roles = HashSet::from_iter(roles.into_iter().map(|a| a.id));
+        // REVIEW-FOCUS #1 (G-128 extended): group-derived claims re-derive on
+        // rotation — without this, group roles and paths silently drop out of
+        // every token at the first refresh.
+        d.groups = self.group_name_paths(user.id).await.unwrap_or_default();
         // G-90: a client-shortened session stays shortened across
         // rotation — re-mint with the lifetime the presented token
         // itself carried (exp − iat), clamped into [1, `minutes`].
@@ -1142,6 +1157,88 @@ async fn migrate_provision_tables(path: &Path) {
     }
 }
 
+/// Group-module tables (design doc D-G1/D-G2: `groups`, `user_groups`,
+/// `group_roles`). Same convention as [`migrate_provision_tables`]: a FRESH db
+/// gets them from `push_schema` (the models are registered via `models!`) and
+/// this is a no-op; on an UPGRADED db the push rolls back wholesale and this
+/// is the ONLY creator. DDL dumped verbatim from a fresh `push_schema` run
+/// (uuid → BLOB, jiff timestamps → TEXT), so migrated and fresh DBs end
+/// byte-identical. Same tolerance rules as [`migrate_provision_tables`];
+/// `IF NOT EXISTS` makes re-runs no-ops by construction.
+async fn migrate_group_tables(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            r#"CREATE TABLE IF NOT EXISTS "groups" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "name" TEXT NOT NULL, "parent_id" BLOB, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_groups_by_tenant_id" ON "groups" ("tenant_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_groups_by_parent_id" ON "groups" ("parent_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "user_groups" ("tenant_id" TEXT NOT NULL, "user_id" BLOB NOT NULL, "group_id" BLOB NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("tenant_id", "user_id", "group_id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_user_groups_by_tenant_id" ON "user_groups" ("tenant_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_user_groups_by_user_id" ON "user_groups" ("user_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_user_groups_by_group_id" ON "user_groups" ("group_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "group_roles" ("tenant_id" TEXT NOT NULL, "group_id" BLOB NOT NULL, "role_id" TEXT NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("tenant_id", "group_id", "role_id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_group_roles_by_group_id" ON "group_roles" ("group_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_group_roles_by_role_id" ON "group_roles" ("role_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_group_roles_by_tenant_id" ON "group_roles" ("tenant_id")"#,
+        ] {
+            conn.execute(sql, ()).await?;
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("already exists") || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "group module migration skipped: {msg}"
+            );
+        }
+    }
+}
+
+/// Group-provisioning tables (plan Task 4 / design D-G5: `scim_group_bindings`,
+/// `scim_group_outbox_events`). Same convention as [`migrate_provision_tables`]:
+/// a FRESH db gets them from `push_schema` (models registered via `models!`)
+/// and this is a no-op; on an UPGRADED db the push rolls back wholesale and
+/// this is the ONLY creator. DDL dumped verbatim from a fresh `push_schema`
+/// run (uuid → BLOB, jiff timestamps → TEXT — `user_id` is nullable BLOB:
+/// `group_delete` events carry no member), so migrated and fresh DBs end
+/// byte-identical. Same tolerance rules as [`migrate_provision_tables`];
+/// `IF NOT EXISTS` makes re-runs no-ops by construction.
+async fn migrate_group_provision_tables(path: &Path) {
+    async fn run(path: &Path) -> anyhow::Result<()> {
+        let path_str = path.display().to_string();
+        let db = turso::Builder::new_local(&path_str).build().await?;
+        let conn = db.connect()?;
+        for sql in [
+            r#"CREATE TABLE IF NOT EXISTS "scim_group_bindings" ("target_id" BLOB NOT NULL, "group_id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "target_resource_id" TEXT NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("target_id", "group_id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_bindings_by_group_id" ON "scim_group_bindings" ("group_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_bindings_by_target_id" ON "scim_group_bindings" ("target_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_bindings_by_tenant_id" ON "scim_group_bindings" ("tenant_id")"#,
+            r#"CREATE TABLE IF NOT EXISTS "scim_group_outbox_events" ("id" BLOB NOT NULL, "tenant_id" TEXT NOT NULL, "target_id" BLOB NOT NULL, "group_id" BLOB NOT NULL, "user_id" BLOB, "op" TEXT NOT NULL, "snapshot" TEXT NOT NULL, "attempts" INTEGER NOT NULL, "next_attempt_at" TEXT, "last_error" TEXT, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, PRIMARY KEY ("id"))"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_outbox_events_by_group_id" ON "scim_group_outbox_events" ("group_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_outbox_events_by_target_id" ON "scim_group_outbox_events" ("target_id")"#,
+            r#"CREATE INDEX IF NOT EXISTS "index_scim_group_outbox_events_by_tenant_id" ON "scim_group_outbox_events" ("tenant_id")"#,
+        ] {
+            conn.execute(sql, ()).await?;
+        }
+        Ok(())
+    }
+    if let Err(e) = run(path).await {
+        let msg = e.to_string();
+        let tolerated = msg.contains("already exists") || msg.contains("no such table");
+        if !tolerated {
+            tracing::warn!(
+                db = %path.display(),
+                "group provisioning migration skipped: {msg}"
+            );
+        }
+    }
+}
+
 /// D3 label-uniqueness micro-migration: backfills legacy EMPTY `label`s on
 /// `api_keys`, then adds the `(label, tenant_id)` unique index.
 ///
@@ -1452,6 +1549,8 @@ async fn open_shared_db(database_url: &str) -> toasty::Result<toasty::Db> {
     // create.
     if let Some(db_path) = &local_path {
         migrate_provision_tables(db_path).await;
+        migrate_group_tables(db_path).await;
+        migrate_group_provision_tables(db_path).await;
         migrate_api_key_label_unique(db_path).await;
         migrate_user_external_id_unique(db_path).await;
         migrate_driver_tables(db_path).await;
@@ -2534,6 +2633,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::new(),
+            groups: Vec::new(),
             typ: None,
         };
         let token = crate::jwt::jwt_authenticate(
@@ -2580,6 +2680,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::new(),
+            groups: Vec::new(),
             typ: None,
         };
         let token = crate::jwt::jwt_authenticate(
@@ -2834,6 +2935,7 @@ mod tests {
             domain: DOMAIN.to_string(),
             mfa: HashSet::new(),
             roles: roles.iter().map(|s| s.to_string()).collect(),
+            groups: Vec::new(),
             typ: None,
         })
     }
@@ -3690,6 +3792,7 @@ mod tests {
                     domain: DOMAIN.into(),
                     mfa: HashSet::new(),
                     roles: HashSet::new(),
+                    groups: Vec::new(),
                     typ: None,
                 },
                 &key,
@@ -5086,6 +5189,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::from(["email".to_string()]),
             roles: HashSet::from(["user".to_string(), "admin".to_string()]),
+            groups: Vec::new(),
             typ: None,
         };
         let (jwt, secs) = tenant
@@ -5164,6 +5268,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::from(["user".to_string()]),
+            groups: Vec::new(),
             typ: None,
         };
         let (jwt, _) = tenant
@@ -5198,6 +5303,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::from(["user".to_string()]),
+            groups: Vec::new(),
             typ: None,
         };
         let (jwt, _) = tenant
@@ -5243,6 +5349,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::from(["user".to_string()]),
+            groups: Vec::new(),
             typ: None,
         };
         let (jwt, _) = tenant
@@ -5286,6 +5393,7 @@ mod tests {
             domain: DOMAIN.into(),
             mfa: HashSet::new(),
             roles: HashSet::from(["user".to_string()]),
+            groups: Vec::new(),
             typ: None,
         };
         let roles = HashSet::from(["user".to_string()]);

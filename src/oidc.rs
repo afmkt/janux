@@ -568,6 +568,8 @@ async fn handle_client_credentials(
         domain: domain.to_string(),
         mfa: std::collections::HashSet::new(),
         roles,
+        // Machine principal: no group membership, no paths claim (D-G3).
+        groups: Vec::new(),
         typ: None,
     };
     // G-90: a machine client may request a SHORTER principal lifetime;
@@ -7678,6 +7680,7 @@ mod tests {
                         domain: "localhost".into(),
                         mfa: std::collections::HashSet::new(),
                         roles: std::collections::HashSet::new(),
+                        groups: Vec::new(),
                         typ: None,
                     },
                     &key,

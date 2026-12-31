@@ -56,6 +56,9 @@ pub mod aliclient;
 #[path = "../role.rs"]
 pub mod role;
 
+#[path = "../group.rs"]
+pub mod group;
+
 #[path = "../policy.rs"]
 pub mod policy;
 

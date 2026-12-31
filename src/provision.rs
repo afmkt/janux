@@ -128,6 +128,13 @@ pub struct ScimTarget {
     pub bindings: Deferred<Vec<ScimBinding>>,
     #[has_many(pair = target)]
     pub outbox_events: Deferred<Vec<ScimOutboxEvent>>,
+    /// Group-module rows die with the target too (final-review fix, Important
+    /// 2): orphaned group events are never drained — the worker iterates live
+    /// targets only — and orphaned bindings misreport what the target holds.
+    #[has_many(pair = target)]
+    pub group_bindings: Deferred<Vec<ScimGroupBinding>>,
+    #[has_many(pair = target)]
+    pub group_outbox_events: Deferred<Vec<ScimGroupOutboxEvent>>,
 }
 
 /// The outbound join key: janux user ↔ target-side SCIM resource id.
@@ -229,6 +236,99 @@ struct EmailValue {
     value: String,
     #[serde(default)]
     primary: Option<bool>,
+}
+
+/// The outbound join key for GROUPS: janux group ↔ target-side SCIM Group
+/// resource id. Mirrors [`ScimBinding`]; the E6 discipline applies —
+/// `externalId` (the janux group uuid) is what the target stores, this row is
+/// what janux remembers, and a lost binding is repaired by `externalId`
+/// lookup.
+#[derive(Debug, Clone, toasty::Model)]
+pub struct ScimGroupBinding {
+    /// Composite key = the natural join, mirroring [`ScimBinding`]'s
+    /// `(target_id, user_id)`: exactly one binding per (target, group).
+    #[key]
+    #[index]
+    pub target_id: Uuid,
+    #[key]
+    #[index]
+    pub group_id: Uuid,
+
+    #[index]
+    pub tenant_id: String,
+
+    /// The `id` the target assigned on create (the create response's `id` /
+    /// the lookup result after a conflict repair).
+    pub target_resource_id: String,
+
+    #[auto]
+    pub created_at: jiff::Timestamp,
+    #[auto]
+    pub updated_at: jiff::Timestamp,
+
+    #[belongs_to(key = target_id, references = id)]
+    pub target: Deferred<ScimTarget>,
+}
+
+/// One pending group membership/lifecycle operation:
+/// (target, group, member?, op, snapshot). Mirrors [`ScimOutboxEvent`];
+/// `user_id` is None for `group_delete` (no member — plan Task 4 ruling).
+/// The snapshot is captured at WRITE time; applied events are DELETED,
+/// failures stay pending with [`Self::next_attempt_at`] backoff.
+#[derive(Debug, Clone, toasty::Model)]
+pub struct ScimGroupOutboxEvent {
+    #[key]
+    #[auto]
+    pub id: Uuid,
+
+    #[index]
+    pub tenant_id: String,
+
+    #[index]
+    pub target_id: Uuid,
+
+    #[index]
+    pub group_id: Uuid,
+
+    /// The member this event concerns. None for `group_delete`.
+    pub user_id: Option<Uuid>,
+
+    /// "member_add" | "member_remove" | "group_delete"
+    pub op: String,
+
+    /// JSON [`GroupSnapshot`].
+    pub snapshot: String,
+
+    /// Retry bookkeeping: attempts since creation, next eligible time
+    /// (exponential backoff), last error detail (truncated).
+    pub attempts: i32,
+    #[default(None)]
+    pub next_attempt_at: Option<jiff::Timestamp>,
+    #[default(None)]
+    pub last_error: Option<String>,
+
+    #[auto]
+    pub created_at: jiff::Timestamp,
+    #[auto]
+    pub updated_at: jiff::Timestamp,
+
+    #[belongs_to(key = target_id, references = id)]
+    pub target: Deferred<ScimTarget>,
+}
+
+/// Provision-relevant group membership state captured at event-write time.
+/// The member fields are None on `group_delete` snapshots (no member).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupSnapshot {
+    /// "{tenant}/{path}" — namespaced for humans (E6); matching is by
+    /// `externalId`, never by this label.
+    pub display_name: String,
+    /// The janux group uuid — the outbound join key.
+    pub group_external: String,
+    /// The member's SCIM userName, for `display` on member PATCHes.
+    pub user_name: Option<String>,
+    /// The janux user uuid — the member-resolution key (apply-time lookup).
+    pub user_external: Option<String>,
 }
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
@@ -586,6 +686,501 @@ async fn provision_fanout(
         .await?;
     }
     Ok(())
+}
+
+/// Write-time fan-out for GROUP events: one event row per ENABLED, un-paused
+/// target of the tenant, inside the caller's transaction — mirrors
+/// [`provision_fanout`] exactly. `user_id` is None on `group_delete` (no
+/// member). Zero targets is the fast path, as for users.
+pub(crate) async fn group_fanout(
+    tenant_name: &str,
+    group_id: Uuid,
+    user_id: Option<Uuid>,
+    op: &str,
+    snapshot: &GroupSnapshot,
+    txn: &mut toasty::Transaction<'_>,
+) -> Result<()> {
+    let targets: Vec<ScimTarget> = ScimTarget::filter(
+        ScimTarget::fields()
+            .tenant_id()
+            .eq(tenant_name.to_string()),
+    )
+    .exec(txn)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|t| t.enabled && !t.paused)
+    .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let snapshot_json = serde_json::to_string(snapshot)?;
+    for target in targets {
+        toasty::create!(ScimGroupOutboxEvent {
+            tenant_id: tenant_name.to_string(),
+            target_id: target.id,
+            group_id,
+            user_id,
+            op: op.to_string(),
+            snapshot: snapshot_json.clone(),
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+        })
+        .exec(txn)
+        .await?;
+    }
+    Ok(())
+}
+
+// ── Group-event application (Task 10 / D-G5 target lifecycle) ────────────────
+//
+// The mirror of the user-event pipeline: bindings keyed (target, group),
+// create-on-first-member, externalId repair, one shared breaker with the user
+// pass. Member ops resolve the USER first and fail before side effects when
+// the member hasn't reached the target — the event retries (REVIEW-FOCUS #5:
+// retry, never a bogus member).
+
+async fn group_binding_get(
+    storage: &Storage,
+    tenant_name: &str,
+    target_id: Uuid,
+    group_id: Uuid,
+) -> Option<String> {
+    let mut t = storage.tenant_by_id(tenant_name)?;
+    ScimGroupBinding::get_by_target_id_and_group_id(&mut t.database, &target_id, &group_id)
+        .await
+        .ok()
+        .map(|b| b.target_resource_id)
+}
+
+async fn group_binding_put(
+    storage: &Storage,
+    tenant_name: &str,
+    target_id: Uuid,
+    group_id: Uuid,
+    rid: String,
+) {
+    let Some(mut t) = storage.tenant_by_id(tenant_name) else {
+        return;
+    };
+    if ScimGroupBinding::get_by_target_id_and_group_id(&mut t.database, &target_id, &group_id)
+        .await
+        .is_ok()
+    {
+        let _ = ScimGroupBinding::update_by_target_id_and_group_id(target_id, group_id)
+            .target_resource_id(rid)
+            .exec(&mut t.database)
+            .await;
+    } else {
+        let _ = toasty::create!(ScimGroupBinding {
+            target_id,
+            group_id,
+            tenant_id: tenant_name.to_string(),
+            target_resource_id: rid,
+        })
+        .exec(&mut t.database)
+        .await;
+    }
+}
+
+async fn group_binding_del(storage: &Storage, tenant_name: &str, target_id: Uuid, group_id: Uuid) {
+    let Some(mut t) = storage.tenant_by_id(tenant_name) else {
+        return;
+    };
+    let _ =
+        ScimGroupBinding::delete_by_target_id_and_group_id(&mut t.database, &target_id, &group_id)
+            .await;
+}
+
+/// D-G5 lifecycle: the target-side group materializes with its first member.
+/// Mirrors `create_call` for users, including the 409 → filter-lookup bind.
+#[allow(clippy::too_many_arguments)] // house precedent: apply_event carries the same allow.
+async fn ensure_target_group(
+    http: &HttpClient,
+    storage: &Storage,
+    tenant_name: &str,
+    target: &ScimTarget,
+    secret: &str,
+    groups: &str,
+    snap: &GroupSnapshot,
+    group_id: Uuid,
+) -> Result<String, String> {
+    let body = json!({
+        "schemas": [crate::scim::GROUP_SCHEMA],
+        "displayName": snap.display_name,
+        "externalId": snap.group_external,
+    });
+    let resp = http
+        .post(groups.to_string())
+        .header("authorization", format!("Bearer {secret}"))
+        .header("content-type", crate::scim::SCIM_CONTENT_TYPE)
+        .header("accept", crate::scim::SCIM_CONTENT_TYPE)
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| format!("POST /Groups failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if is_2xx(status) {
+        let rid = serde_json::from_str::<JsonValue>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("id")
+                    .and_then(|i| i.as_str())
+                    .map(String::from)
+            })
+            .ok_or_else(|| format!("group create response has no id: {}", snippet(&text)))?;
+        group_binding_put(storage, tenant_name, target.id, group_id, rid.clone()).await;
+        Ok(rid)
+    } else if status == 409 {
+        // Already exists on the target: bind via the join key instead of
+        // failing forever (create_call's conflict posture).
+        let rid = filter_lookup(http, groups, secret, &snap.group_external).await?;
+        group_binding_put(storage, tenant_name, target.id, group_id, rid.clone()).await;
+        Ok(rid)
+    } else {
+        Err(format!("POST /Groups -> {status}: {}", snippet(&text)))
+    }
+}
+
+/// Apply ONE group event. `Ok(())` = applied (caller deletes the row and
+/// clears the breaker); `Err(msg)` = failed (caller backs off and counts
+/// toward the SHARED circuit breaker). No tenant write guard is held across
+/// the HTTP calls (G-153/H6).
+#[allow(clippy::too_many_arguments)]
+async fn apply_group_event(
+    http: &HttpClient,
+    storage: &Storage,
+    tenant_name: &str,
+    target: &ScimTarget,
+    secret: &str,
+    event: &ScimGroupOutboxEvent,
+) -> Result<(), String> {
+    let snap: GroupSnapshot =
+        serde_json::from_str(&event.snapshot).map_err(|e| format!("snapshot parse: {e}"))?;
+    let base = target.base_url.trim_end_matches('/');
+    let groups = format!("{base}/Groups");
+    let users = format!("{base}/Users");
+
+    match event.op.as_str() {
+        "group_delete" => {
+            let Some(rid) = group_binding_get(storage, tenant_name, target.id, event.group_id).await
+            else {
+                // Never provisioned: nothing to delete.
+                return Ok(());
+            };
+            let resp = http
+                .delete(format!("{groups}/{rid}"))
+                .header("authorization", format!("Bearer {secret}"))
+                .send()
+                .await
+                .map_err(|e| format!("DELETE failed: {e}"))?;
+            let status = resp.status().as_u16();
+            if is_2xx(status) || status == 404 {
+                // 404 = already gone: the intent (no resource) is satisfied.
+                // The DELETE removes the group WITH its members (D-G5).
+                group_binding_del(storage, tenant_name, target.id, event.group_id).await;
+                Ok(())
+            } else {
+                Err(format!(
+                    "DELETE -> {status}: {}",
+                    snippet(&resp.text().await.unwrap_or_default())
+                ))
+            }
+        }
+        "member_add" | "member_remove" => {
+            let user_id = event
+                .user_id
+                .ok_or_else(|| format!("'{}' event without a member", event.op))?;
+            let add = event.op == "member_add";
+
+            // 1. Member resolution FIRST — a failure here must happen before
+            //    any side effect, so a not-yet-provisioned user produces a
+            //    retry, never a half-created group or a bogus member.
+            let member_rid =
+                match binding_get(storage, tenant_name, target.id, user_id).await {
+                    Some(rid) => rid,
+                    None if add => {
+                        let external = snap
+                            .user_external
+                            .clone()
+                            .ok_or_else(|| "member_add without user_external".to_string())?;
+                        filter_lookup(http, &users, secret, &external)
+                            .await
+                            .map_err(|e| {
+                                format!("member lookup failed ({e}) — user may not be provisioned yet; will retry")
+                            })?
+                    }
+                    None => {
+                        // member_remove for a never-provisioned user: nothing
+                        // to strip (coalesce drops these before apply anyway).
+                        return Ok(());
+                    }
+                };
+
+            // 2. Group binding: create-on-first-member for adds; a remove
+            //    with no binding is a no-op.
+            let group_rid = match group_binding_get(storage, tenant_name, target.id, event.group_id).await
+            {
+                Some(rid) => rid,
+                None if add => {
+                    ensure_target_group(http, storage, tenant_name, target, secret, &groups, &snap, event.group_id)
+                        .await?
+                }
+                None => return Ok(()),
+            };
+
+            // 3. The member PATCH (Okta/Entra-standard PatchOp dialect).
+            let mut value = json!([{"value": member_rid}]);
+            if add && let Some(un) = &snap.user_name {
+                value[0]["display"] = json!(un);
+            }
+            let ops = json!({
+                "schemas": [crate::scim::PATCH_OP_SCHEMA],
+                "Operations": [{
+                    "op": if add { "add" } else { "remove" },
+                    "path": "members",
+                    "value": value,
+                }],
+            });
+            let url = format!("{groups}/{group_rid}");
+            let (status, text) = patch_call(http, &url, secret, &ops).await?;
+            if is_2xx(status) {
+                return Ok(());
+            }
+            if status == 404 {
+                // Drift repair: re-find the group by the join key, rebind,
+                // retry once (apply_event's update-repair pattern).
+                if let Ok(new_rid) =
+                    filter_lookup(http, &groups, secret, &snap.group_external).await
+                {
+                    group_binding_put(storage, tenant_name, target.id, event.group_id, new_rid.clone()).await;
+                    let (s2, t2) =
+                        patch_call(http, &format!("{groups}/{new_rid}"), secret, &ops).await?;
+                    if is_2xx(s2) {
+                        return Ok(());
+                    }
+                    return Err(format!("PATCH (repaired) -> {s2}: {}", snippet(&t2)));
+                }
+                return Err(format!(
+                    "PATCH -> {status}: {} (and the repair lookup failed)",
+                    snippet(&text)
+                ));
+            }
+            Err(format!("PATCH -> {status}: {}", snippet(&text)))
+        }
+        other => Err(format!("unknown group op '{other}'")),
+    }
+}
+
+/// Per-target coalescing for group events (id-sorted = apply order):
+/// - a pending `group_delete` for a group DROPS that group's member events —
+///   the DELETE removes the group with its members (D-G5);
+/// - a chain whose last op is `member_remove` and whose user has no binding
+///   DROPS entirely (mirrors delete-without-binding cancellation: the user
+///   never reached the target, so there is nothing to strip);
+/// - everything else applies in order — member diffs converge.
+fn coalesce_group_events(
+    events: Vec<ScimGroupOutboxEvent>,
+    user_bound: &std::collections::HashSet<Uuid>,
+) -> (Vec<ScimGroupOutboxEvent>, Vec<Uuid>) {
+    let mut chains: Vec<(Uuid, Option<Uuid>, Vec<ScimGroupOutboxEvent>)> = Vec::new();
+    for e in events {
+        match chains
+            .iter_mut()
+            .find(|(g, u, _)| *g == e.group_id && *u == e.user_id)
+        {
+            Some((_, _, g)) => g.push(e),
+            None => chains.push((e.group_id, e.user_id, vec![e])),
+        }
+    }
+    let deleted_groups: std::collections::HashSet<Uuid> = chains
+        .iter()
+        .filter(|(_, _, g)| g.last().is_some_and(|e| e.op == "group_delete"))
+        .map(|(gid, _, _)| *gid)
+        .collect();
+    let mut keep: Vec<ScimGroupOutboxEvent> = Vec::new();
+    let mut dropped: Vec<Uuid> = Vec::new();
+    for (gid, uid, chain) in chains {
+        let last = chain.last().expect("chain non-empty");
+        if deleted_groups.contains(&gid) {
+            if last.op == "group_delete" {
+                keep.push(last.clone());
+                dropped.extend(chain.iter().take(chain.len() - 1).map(|e| e.id));
+            } else {
+                dropped.extend(chain.into_iter().map(|e| e.id));
+            }
+            continue;
+        }
+        if last.op == "member_remove" && uid.is_none_or(|u| !user_bound.contains(&u)) {
+            dropped.extend(chain.into_iter().map(|e| e.id));
+            continue;
+        }
+        keep.extend(chain);
+    }
+    (keep, dropped)
+}
+
+async fn record_group_success(
+    storage: &Storage,
+    tenant_name: &str,
+    target_id: Uuid,
+    event: &ScimGroupOutboxEvent,
+) {
+    let Some(mut t) = storage.tenant_by_id(tenant_name) else {
+        return;
+    };
+    // Applied events are DELETED (the backchannel pattern) — same machine as
+    // record_success, over the group table, SHARING the target breaker.
+    let _ = ScimGroupOutboxEvent::delete_by_id(&mut t.database, event.id).await;
+    let now = jiff::Timestamp::now();
+    let _ = ScimTarget::update_by_id(target_id)
+        .consecutive_failures(0)
+        .last_error(None::<String>)
+        .last_sync_at(Some(now))
+        .exec(&mut t.database)
+        .await;
+}
+
+async fn record_group_failure(
+    storage: &Storage,
+    tenant_name: &str,
+    target_id: Uuid,
+    event: Option<&ScimGroupOutboxEvent>,
+    msg: &str,
+    pause_now: bool,
+) {
+    let Some(mut t) = storage.tenant_by_id(tenant_name) else {
+        return;
+    };
+    let now = jiff::Timestamp::now();
+    if let Some(event) = event {
+        let attempts = event.attempts + 1;
+        // 30s, 60s, 120s … capped at 30 min — the record_failure curve.
+        let backoff = 30u64
+            .saturating_mul(1u64 << attempts.saturating_sub(1).min(6))
+            .min(1800);
+        let next = now
+            .checked_add((backoff as i64).seconds())
+            .unwrap_or(now);
+        let _ = ScimGroupOutboxEvent::update_by_id(event.id)
+            .attempts(attempts)
+            .next_attempt_at(Some(next))
+            .last_error(Some(snippet(msg)))
+            .exec(&mut t.database)
+            .await;
+    }
+    let current = ScimTarget::get_by_id(&mut t.database, target_id)
+        .await
+        .ok()
+        .map(|row| row.consecutive_failures)
+        .unwrap_or(0);
+    // A decrypt failure is permanent until an admin acts: pause immediately.
+    let fails = if pause_now {
+        MAX_CONSECUTIVE_FAILURES
+    } else {
+        current + 1
+    };
+    let paused = pause_now || fails >= MAX_CONSECUTIVE_FAILURES;
+    let _ = ScimTarget::update_by_id(target_id)
+        .consecutive_failures(fails)
+        .last_error(Some(snippet(msg)))
+        .paused(paused)
+        .exec(&mut t.database)
+        .await;
+}
+
+/// One drain pass over every loaded tenant's GROUP events — the structural
+/// mirror of [`provision_pass`]: PHASE 1 (guard held) plans due events per
+/// enabled, un-paused target + coalescing; PHASE 2 (guard dropped) applies
+/// over HTTP; PHASE 3 records outcomes under a re-acquired guard.
+pub async fn provision_group_pass(storage: &Storage) {
+    let now = jiff::Timestamp::now();
+    for tenant_id in storage.tenant_ids() {
+        let plan: Vec<(ScimTarget, Vec<ScimGroupOutboxEvent>)> = {
+            let Some(mut tenant) = storage.tenant_by_id(&tenant_id) else {
+                continue;
+            };
+            let targets: Vec<ScimTarget> = ScimTarget::filter(
+                ScimTarget::fields()
+                    .tenant_id()
+                    .eq(tenant.name.clone()),
+            )
+            .exec(&mut tenant.database)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.enabled && !t.paused)
+            .collect();
+            let mut plan = Vec::new();
+            for target in targets {
+                let mut pending: Vec<ScimGroupOutboxEvent> = ScimGroupOutboxEvent::filter(
+                    ScimGroupOutboxEvent::fields().target_id().eq(target.id),
+                )
+                .exec(&mut tenant.database)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.next_attempt_at.is_none_or(|at| at <= now))
+                .collect();
+                pending.sort_by_key(|e| e.id);
+                if pending.is_empty() {
+                    continue;
+                }
+                let user_bound: std::collections::HashSet<Uuid> = ScimBinding::filter(
+                    ScimBinding::fields().target_id().eq(target.id),
+                )
+                .exec(&mut tenant.database)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| b.user_id)
+                .collect();
+                let (keep, dropped) = coalesce_group_events(pending, &user_bound);
+                for id in dropped {
+                    let _ = ScimGroupOutboxEvent::delete_by_id(&mut tenant.database, id).await;
+                }
+                // Pass-length bound: overflow stays pending (as for users).
+                let mut keep = keep;
+                keep.truncate(EVENTS_PER_PASS);
+                if !keep.is_empty() {
+                    plan.push((target, keep));
+                }
+            }
+            plan
+        }; // guard released here — no network under it
+
+        for (target, events) in plan {
+            let secret = match decrypt_secret(&target.auth_secret) {
+                Ok(s) => s,
+                Err(e) => {
+                    record_group_failure(
+                        storage,
+                        &tenant_id,
+                        target.id,
+                        None,
+                        &format!("secret decrypt failed: {e}"),
+                        true,
+                    )
+                    .await;
+                    continue;
+                }
+            };
+            let http = crate::social::social_http_client();
+            for event in &events {
+                let outcome =
+                    apply_group_event(&http, storage, &tenant_id, &target, &secret, event).await;
+                match outcome {
+                    Ok(()) => record_group_success(storage, &tenant_id, target.id, event).await,
+                    Err(msg) => {
+                        record_group_failure(storage, &tenant_id, target.id, Some(event), &msg, false)
+                            .await
+                    }
+                }
+            }
+        }
+    }
 }
 // ── Outbound SCIM client ─────────────────────────────────────────────────────
 
@@ -994,7 +1589,19 @@ fn coalesce(
 
 // ── The drain worker ─────────────────────────────────────────────────────────
 
-/// Interval wrapper around [`provision_pass`] — the backchannel pattern.
+/// One tick of the drain worker: GROUP pass first, then the user pass.
+/// The order is load-bearing (final review, Important 3): the user pass
+/// deletes a deleted user's binding, and binding-less member removals are
+/// dropped by design — so the group pass must run first for D-G5's explicit
+/// member strip to execute while the binding still exists. member_add for a
+/// not-yet-provisioned user rides the retry machinery either way
+/// (REVIEW-FOCUS #5).
+pub async fn provision_tick(storage: &Storage) {
+    provision_group_pass(storage).await;
+    provision_pass(storage).await;
+}
+
+/// Interval wrapper around [`provision_tick`] — the backchannel pattern.
 /// `scim/outbound/sync` wakes the loop immediately via [`PROVISION_NOTIFY`].
 pub async fn run_scim_provision_worker(state: crate::server::ServerState) {
     let mut ticker =
@@ -1004,7 +1611,7 @@ pub async fn run_scim_provision_worker(state: crate::server::ServerState) {
             _ = ticker.tick() => {}
             _ = PROVISION_NOTIFY.notified() => {}
         }
-        provision_pass(&state.storage).await;
+        provision_tick(&state.storage).await;
     }
 }
 
@@ -1510,6 +2117,15 @@ pub async fn delete_target(req: &mut Request, depot: &mut Depot, res: &mut Respo
         .delete()
         .exec(&mut tenant.database)
         .await;
+    // Group-module rows: same belt-and-braces over the relation cascade.
+    let _ = ScimGroupOutboxEvent::filter(ScimGroupOutboxEvent::fields().target_id().eq(body.id))
+        .delete()
+        .exec(&mut tenant.database)
+        .await;
+    let _ = ScimGroupBinding::filter(ScimGroupBinding::fields().target_id().eq(body.id))
+        .delete()
+        .exec(&mut tenant.database)
+        .await;
     let _ = ScimTarget::delete_by_id(&mut tenant.database, body.id).await;
     crate::audit::record_target_detail(res, "scim_target", &target.name, "delete");
     res.status_code(StatusCode::OK);
@@ -1843,6 +2459,1149 @@ mod tests {
         // UUIDv7 ids are time-ordered — insertion order.
         rows.sort_by_key(|e| e.id);
         rows
+    }
+
+    // ── Task 4: group outbox fan-out ──
+
+    async fn group_events(tenant: &mut Tenant) -> Vec<ScimGroupOutboxEvent> {
+        let mut rows: Vec<ScimGroupOutboxEvent> = ScimGroupOutboxEvent::filter(
+            ScimGroupOutboxEvent::fields().tenant_id().eq(tenant.name.clone()),
+        )
+        .exec(&mut tenant.database)
+        .await
+        .unwrap_or_default();
+        rows.sort_by_key(|e| e.id);
+        rows
+    }
+
+    #[tokio::test]
+    async fn group_fanout_writes_one_event_per_enabled_target() {
+        let (storage, _tmp) = provision_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let t_on1 = seed_target(&mut tenant, "g-on1", true).await;
+        let t_on2 = seed_target(&mut tenant, "g-on2", true).await;
+        let t_paused = seed_target(&mut tenant, "g-paused", true).await;
+        seed_target(&mut tenant, "g-off", false).await;
+        ScimTarget::update_by_id(t_paused)
+            .paused(true)
+            .exec(&mut tenant.database)
+            .await
+            .expect("pause");
+
+        let group_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let snap = GroupSnapshot {
+            display_name: "test-tenant/Engineering".to_string(),
+            group_external: group_id.to_string(),
+            user_name: Some("alice".to_string()),
+            user_external: Some(user_id.to_string()),
+        };
+        let tenant_name = tenant.name.clone();
+        {
+            let mut txn = tenant
+                .database
+                .transaction_builder()
+                .begin()
+                .await
+                .expect("txn");
+            group_fanout(
+                &tenant_name,
+                group_id,
+                Some(user_id),
+                "member_add",
+                &snap,
+                &mut txn,
+            )
+            .await
+            .expect("fanout");
+            txn.commit().await.expect("commit");
+        }
+
+        let evs = group_events(&mut tenant).await;
+        assert_eq!(
+            evs.len(),
+            2,
+            "only enabled, un-paused targets receive events (paused + disabled get none)"
+        );
+        let mut target_ids: Vec<Uuid> = evs.iter().map(|e| e.target_id).collect();
+        target_ids.sort();
+        let mut expected = vec![t_on1, t_on2];
+        expected.sort();
+        assert_eq!(target_ids, expected);
+        for e in &evs {
+            assert_eq!(e.op, "member_add");
+            assert_eq!(e.group_id, group_id);
+            assert_eq!(e.user_id, Some(user_id));
+            assert_eq!(e.attempts, 0);
+            let parsed: GroupSnapshot =
+                serde_json::from_str(&e.snapshot).expect("snapshot json");
+            assert_eq!(parsed.display_name, "test-tenant/Engineering");
+            assert_eq!(parsed.group_external, group_id.to_string());
+            assert_eq!(parsed.user_name.as_deref(), Some("alice"));
+            assert_eq!(parsed.user_external, Some(user_id.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn group_fanout_no_targets_is_ok() {
+        let (storage, _tmp) = provision_env().await;
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        let group_id = Uuid::new_v4();
+        // group_delete carries NO member (plan Task 4 ruling): user_id None,
+        // snapshot user fields None.
+        let snap = GroupSnapshot {
+            display_name: "test-tenant/Solo".to_string(),
+            group_external: group_id.to_string(),
+            user_name: None,
+            user_external: None,
+        };
+        let tenant_name = tenant.name.clone();
+        {
+            let mut txn = tenant
+                .database
+                .transaction_builder()
+                .begin()
+                .await
+                .expect("txn");
+            group_fanout(&tenant_name, group_id, None, "group_delete", &snap, &mut txn)
+                .await
+                .expect("fanout with zero targets is Ok");
+            txn.commit().await.expect("commit");
+        }
+        assert!(group_events(&mut tenant).await.is_empty());
+    }
+
+    /// Upgrade path: a database predating group provisioning gains the two
+    /// tables from `migrate_group_provision_tables` on re-init (mirror of the
+    /// scim upgrade test above).
+    #[tokio::test]
+    async fn upgrade_db_gains_group_provision_tables_on_reinit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        {
+            let storage = Storage::init(tmp.path()).await.expect("init");
+            storage.new_tenant("test-tenant").await.expect("tenant");
+        }
+        {
+            let db = turso::Builder::new_local(
+                tmp.path().join("janux.db").display().to_string().as_str(),
+            )
+            .build()
+            .await
+            .expect("open");
+            let conn = db.connect().expect("connect");
+            for table in ["scim_group_bindings", "scim_group_outbox_events"] {
+                conn.execute(&format!("DROP TABLE IF EXISTS {table}"), ())
+                    .await
+                    .expect("drop");
+            }
+        }
+        let storage = Storage::init(tmp.path()).await.expect("re-init");
+        let mut tenant = storage.tenant_by_id("test-tenant").expect("tenant");
+        seed_target(&mut tenant, "upgraded", true).await;
+        let group_id = Uuid::new_v4();
+        let snap = GroupSnapshot {
+            display_name: "test-tenant/Up".to_string(),
+            group_external: group_id.to_string(),
+            user_name: None,
+            user_external: None,
+        };
+        let tenant_name = tenant.name.clone();
+        {
+            let mut txn = tenant
+                .database
+                .transaction_builder()
+                .begin()
+                .await
+                .expect("txn");
+            group_fanout(&tenant_name, group_id, None, "group_delete", &snap, &mut txn)
+                .await
+                .expect("fanout on migrated db");
+            txn.commit().await.expect("commit");
+        }
+        let evs = group_events(&mut tenant).await;
+        assert_eq!(evs.len(), 1, "the fan-out writes to the migrated table");
+        assert_eq!(evs[0].op, "group_delete");
+        assert_eq!(evs[0].group_id, group_id);
+        assert!(evs[0].user_id.is_none());
+    }
+
+    // ── Task 10: group-event worker application (D-G5 target lifecycle) ──
+
+    /// Seed one group outbox event directly (fixture row — the way the funnel
+    /// tests seed targets directly).
+    async fn seed_group_event(
+        t: &mut Tenant,
+        target_id: Uuid,
+        group_id: Uuid,
+        user_id: Option<Uuid>,
+        op: &str,
+        snap: &GroupSnapshot,
+    ) {
+        toasty::create!(ScimGroupOutboxEvent {
+            tenant_id: t.name.clone(),
+            target_id,
+            group_id,
+            user_id,
+            op: op.to_string(),
+            snapshot: serde_json::to_string(snap).expect("snapshot json"),
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+        })
+        .exec(&mut t.database)
+        .await
+        .expect("group event");
+    }
+
+    fn snap(display: &str, group_id: Uuid, user: Option<(Uuid, &str)>) -> GroupSnapshot {
+        GroupSnapshot {
+            display_name: display.to_string(),
+            group_external: group_id.to_string(),
+            user_name: user.map(|(_, n)| n.to_string()),
+            user_external: user.map(|(u, _)| u.to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn member_add_creates_group_on_first_member() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (_user_id, target_id, group_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("ext-1"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            // The user is ALREADY on the target: binding seeded directly
+            // (fixture row), so member resolution needs no lookup.
+            toasty::create!(ScimBinding {
+                target_id: tid,
+                user_id: u.id,
+                tenant_id: t.name.clone(),
+                target_resource_id: "user-rid-1".to_string(),
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("binding");
+            // The join emits the member_add fan-out — and NOTHING else: the
+            // target group materializes with its first member (D-G5).
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join");
+            (u.id, tid, g.id)
+        };
+
+        provision_group_pass(&storage).await;
+
+        assert_eq!(
+            mock_calls(),
+            vec!["POST /Groups".to_string(), "PATCH /Groups/rid-1".to_string()]
+        );
+        let created = &mock_groups()[0];
+        assert_eq!(created["displayName"], json!("test-tenant/Engineering"));
+        assert_eq!(
+            created["externalId"],
+            json!(group_id.to_string()),
+            "E6: the join key is the janux group uuid"
+        );
+        assert_eq!(
+            created["schemas"],
+            json!(["urn:ietf:params:scim:schemas:core:2.0:Group"])
+        );
+        assert_eq!(
+            group_binding_get(&storage, "test-tenant", target_id, group_id)
+                .await
+                .as_deref(),
+            Some("rid-1")
+        );
+        let ops = mock_group_patch_ops();
+        assert_eq!(ops[0]["Operations"][0]["op"], json!("add"));
+        assert_eq!(ops[0]["Operations"][0]["path"], json!("members"));
+        assert_eq!(ops[0]["Operations"][0]["value"][0]["value"], json!("user-rid-1"));
+        assert_eq!(ops[0]["Operations"][0]["value"][0]["display"], json!("ext-1"));
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            assert!(group_events(&mut t).await.is_empty(), "applied event is deleted");
+        }
+    }
+
+    #[tokio::test]
+    async fn member_add_resolves_unbound_user_via_external_id() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (target_id, group_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("alice-ext"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join");
+            (tid, g.id)
+        };
+        // No user binding: resolution falls to the externalId filter lookup.
+        mock_mut(|m| m.filter_resources = vec![json!({"id": "user-rid-9"})]);
+
+        provision_group_pass(&storage).await;
+
+        let calls = mock_calls();
+        assert!(
+            calls[0].starts_with("GET /Users?filter="),
+            "member resolved by externalId lookup first: {calls:?}"
+        );
+        assert!(calls.contains(&"POST /Groups".to_string()), "{calls:?}");
+        assert!(calls.contains(&"PATCH /Groups/rid-1".to_string()), "{calls:?}");
+        let ops = mock_group_patch_ops();
+        assert_eq!(ops[0]["Operations"][0]["value"][0]["value"], json!("user-rid-9"));
+        assert_eq!(
+            group_binding_get(&storage, "test-tenant", target_id, group_id)
+                .await
+                .as_deref(),
+            Some("rid-1")
+        );
+    }
+
+    /// REVIEW-FOCUS #5: a member event whose user never reached the target
+    /// RETRIES (pending row, backoff armed) — never fails permanently, never
+    /// emits a bogus member, and performs no side effects until the member
+    /// resolves.
+    #[tokio::test]
+    async fn member_add_waits_for_unprovisioned_user() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (user_id, target_id, _group_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("late-ext"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join");
+            (u.id, tid, g.id)
+        };
+        // filter_resources stays EMPTY: the lookup finds no user.
+
+        provision_group_pass(&storage).await;
+
+        let calls = mock_calls();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("POST /Groups") || c.starts_with("PATCH")),
+            "resolution failure happens BEFORE state changes — no group created: {calls:?}"
+        );
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let evs = group_events(&mut t).await;
+            assert_eq!(evs.len(), 1, "event stays pending");
+            assert_eq!(evs[0].attempts, 1);
+            assert!(evs[0].next_attempt_at.is_some(), "backoff armed");
+        }
+
+        // The user lands later: binding seeded → the retry applies cleanly.
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            toasty::create!(ScimBinding {
+                target_id,
+                user_id,
+                tenant_id: t.name.clone(),
+                target_resource_id: "user-rid-1".to_string(),
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("binding");
+        }
+        unblock_group_events(&storage, "test-tenant", target_id).await;
+        provision_group_pass(&storage).await;
+        let calls = mock_calls();
+        assert_eq!(
+            calls.len(),
+            3,
+            "one failed lookup in pass 1, then the clean retry in pass 2: {calls:?}"
+        );
+        assert!(calls[0].starts_with("GET /Users?filter="), "{calls:?}");
+        assert_eq!(calls[1], "POST /Groups");
+        assert_eq!(calls[2], "PATCH /Groups/rid-1");
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            assert!(group_events(&mut t).await.is_empty(), "retry consumed the event");
+        }
+    }
+
+    #[tokio::test]
+    async fn member_remove_strips_and_repairs_on_404() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (_user_id, target_id, group_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("alice-ext"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            toasty::create!(ScimBinding {
+                target_id: tid,
+                user_id: u.id,
+                tenant_id: t.name.clone(),
+                target_resource_id: "user-rid-1".to_string(),
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("binding");
+            seed_group_event(
+                &mut t,
+                tid,
+                g.id,
+                Some(u.id),
+                "member_remove",
+                &snap("test-tenant/Engineering", g.id, Some((u.id, "alice-ext"))),
+            )
+            .await;
+            (u.id, tid, g.id)
+        };
+        // Guard dropped — the binding write re-acquires the tenant (house rule).
+        group_binding_put(&storage, "test-tenant", target_id, group_id, "rid-1".to_string()).await;
+        mock_mut(|m| {
+            m.patch_fail.push("rid-1".to_string());
+            m.filter_resources = vec![json!({"id": "rid-5"})];
+        });
+
+        provision_group_pass(&storage).await;
+
+        let calls = mock_calls();
+        assert_eq!(calls[0], "PATCH /Groups/rid-1", "first attempt hits the drifted rid");
+        assert!(calls[1].starts_with("GET /Groups?filter="), "repair re-looks-up by externalId: {calls:?}");
+        assert_eq!(calls[2], "PATCH /Groups/rid-5", "retried once against the repaired rid");
+        assert_eq!(
+            group_binding_get(&storage, "test-tenant", target_id, group_id)
+                .await
+                .as_deref(),
+            Some("rid-5"),
+            "rebound to the repaired resource"
+        );
+        let ops = mock_group_patch_ops();
+        assert_eq!(ops[0]["Operations"][0]["op"], json!("remove"));
+        assert_eq!(ops[0]["Operations"][0]["value"][0]["value"], json!("user-rid-1"));
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            assert!(group_events(&mut t).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn group_delete_removes_target_group_and_unbinds() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (target_id, g1, g2) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let g1 = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("g1");
+            let g2 = t
+                .group_create(&crate::role::Caller::Bootstrap, "Ghost", None)
+                .await
+                .expect("g2");
+            // g1 exists on the target (DELETE succeeds); g2's binding points
+            // at a rid the mock does NOT know (DELETE 404s — tolerated).
+            mock_mut(|m| {
+                m.groups.push(json!({
+                    "id": "rid-1",
+                    "displayName": "test-tenant/Engineering",
+                    "externalId": g1.id.to_string(),
+                }));
+            });
+            let s1 = snap("test-tenant/Engineering", g1.id, None);
+            let s2 = snap("test-tenant/Ghost", g2.id, None);
+            seed_group_event(&mut t, tid, g1.id, None, "group_delete", &s1).await;
+            seed_group_event(&mut t, tid, g2.id, None, "group_delete", &s2).await;
+            (tid, g1.id, g2.id)
+        };
+        // Guard dropped — binding writes re-acquire the tenant (house rule).
+        group_binding_put(&storage, "test-tenant", target_id, g1, "rid-1".to_string()).await;
+        group_binding_put(&storage, "test-tenant", target_id, g2, "ghost-rid".to_string()).await;
+
+        provision_group_pass(&storage).await;
+
+        let calls = mock_calls();
+        assert!(calls.contains(&"DELETE /Groups/rid-1".to_string()), "{calls:?}");
+        assert!(calls.contains(&"DELETE /Groups/ghost-rid".to_string()), "{calls:?}");
+        let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+        let bindings: Vec<ScimGroupBinding> = ScimGroupBinding::filter(
+            ScimGroupBinding::fields().target_id().eq(target_id),
+        )
+        .exec(&mut t.database)
+        .await
+        .unwrap_or_default();
+        assert!(bindings.is_empty(), "both bindings removed: {bindings:?}");
+        assert!(group_events(&mut t).await.is_empty(), "both delete events consumed");
+    }
+
+    #[tokio::test]
+    async fn coalesce_delete_subsumes_member_events() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (target_id, group_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("ext-1"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            toasty::create!(ScimBinding {
+                target_id: tid,
+                user_id: u.id,
+                tenant_id: t.name.clone(),
+                target_resource_id: "user-rid-1".to_string(),
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("binding");
+            mock_mut(|m| {
+                m.groups.push(json!({
+                    "id": "rid-1",
+                    "displayName": "test-tenant/Engineering",
+                    "externalId": g.id.to_string(),
+                }));
+            });
+            let s = snap("test-tenant/Engineering", g.id, Some((u.id, "ext-1")));
+            // Queued in order: add, remove, then the delete — the delete
+            // subsumes the member chain (the DELETE removes members with it).
+            seed_group_event(&mut t, tid, g.id, Some(u.id), "member_add", &s).await;
+            seed_group_event(&mut t, tid, g.id, Some(u.id), "member_remove", &s).await;
+            seed_group_event(&mut t, tid, g.id, None, "group_delete", &s).await;
+            (tid, g.id)
+        };
+        // Guard dropped — binding writes re-acquire the tenant (house rule).
+        group_binding_put(&storage, "test-tenant", target_id, group_id, "rid-1".to_string()).await;
+
+        provision_group_pass(&storage).await;
+
+        assert_eq!(
+            mock_calls(),
+            vec!["DELETE /Groups/rid-1".to_string()],
+            "member events subsumed by the pending group_delete"
+        );
+        let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+        assert!(group_events(&mut t).await.is_empty(), "all three consumed/dropped");
+    }
+
+    #[tokio::test]
+    async fn coalesce_drops_remove_without_user_binding() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let _target_id = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("never-provisioned"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            // NO user binding: the user never reached the target, so there is
+            // nothing to strip — the whole chain drops with zero HTTP.
+            let s = snap("test-tenant/Engineering", g.id, Some((u.id, "never-provisioned")));
+            seed_group_event(&mut t, tid, g.id, Some(u.id), "member_add", &s).await;
+            seed_group_event(&mut t, tid, g.id, Some(u.id), "member_remove", &s).await;
+            tid
+        };
+
+        provision_group_pass(&storage).await;
+
+        assert!(
+            mock_calls().is_empty(),
+            "zero HTTP for an unprovisioned member chain"
+        );
+        let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+        assert!(group_events(&mut t).await.is_empty(), "chain dropped");
+    }
+
+    #[tokio::test]
+    async fn group_pass_shares_breaker_with_user_pass() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(500).await; // every POST fails
+        let (storage, _tmp) = provision_env().await;
+        let target_id = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            // A user CREATE event (emit=true) AND a group member_add event:
+            // both fail against the same target — one breaker, one counter.
+            let u = t
+                .funnel_insert_user(Some("ext-1"), true)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join");
+            tid
+        };
+
+        for _ in 0..4 {
+            provision_pass(&storage).await; // user create → POST /Users → 500
+            unblock_events(&storage, "test-tenant", target_id).await;
+            provision_group_pass(&storage).await; // member_add → lookup/POST → fail
+            unblock_group_events(&storage, "test-tenant", target_id).await;
+        }
+
+        let row = target_row(&storage, target_id).await.expect("target row");
+        assert_eq!(
+            row.consecutive_failures, 8,
+            "4 user + 4 group failures accumulate on ONE breaker counter"
+        );
+        assert!(
+            row.paused,
+            "MAX_CONSECUTIVE_FAILURES pauses the target for BOTH passes"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_tenants_one_target_isolated() {
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        // Members resolve via the externalId lookup (no bindings seeded).
+        mock_mut(|m| m.filter_resources = vec![json!({"id": "user-rid-1"})]);
+        let (storage, _tmp) = provision_env().await;
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            seed_target_at(&mut t, "t-a", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("a-ext"), false)
+                .await
+                .expect("user a");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Eng", None)
+                .await
+                .expect("group a");
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join a");
+        }
+        storage.new_tenant("other-tenant").await.expect("other tenant");
+        {
+            let mut t = storage.tenant_by_id("other-tenant").expect("other");
+            seed_target_at(&mut t, "t-b", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("b-ext"), false)
+                .await
+                .expect("user b");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Eng", None)
+                .await
+                .expect("group b");
+            t.group_join(&crate::role::Caller::Bootstrap, u.id, g.id)
+                .await
+                .expect("join b");
+        }
+
+        provision_group_pass(&storage).await;
+
+        let groups = mock_groups();
+        assert_eq!(groups.len(), 2, "one target group per tenant: {groups:?}");
+        let mut displays: Vec<String> = groups
+            .iter()
+            .map(|g| g["displayName"].as_str().unwrap_or_default().to_string())
+            .collect();
+        displays.sort();
+        assert_eq!(
+            displays,
+            vec!["other-tenant/Eng".to_string(), "test-tenant/Eng".to_string()],
+            "E6 namespacing keeps same-named groups apart on a shared target"
+        );
+        let mut externals: Vec<String> = groups
+            .iter()
+            .map(|g| g["externalId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        externals.sort();
+        assert_ne!(externals[0], externals[1], "distinct join keys");
+    }
+
+    // ── Task 12: golden integration — the full loop (plan Task 12) ──
+    //
+    // The spec's running example, end to end: joins fan out flattened
+    // coverage, the worker materializes target groups on first member, the
+    // JWT surface carries the derived claims, a move diffs coverage, a leave
+    // strips what is lost, a delete tears down the target group, and the tree
+    // validates clean throughout. (Ledger rulings: lives HERE because every
+    // fixture — mock, env, bindings — is a provision-test item; mint-only,
+    // because refresh+rotation is already pinned by Task 9's store-gated
+    // tests; alice takes a direct Company membership at join time so the
+    // leave phase's "Company retained via remaining coverage" holds.)
+
+    #[tokio::test]
+    async fn golden_group_lifecycle_end_to_end() {
+        use crate::group::{GroupRole, UserGroup};
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+
+        let boot = crate::role::Caller::Bootstrap;
+        let (target_id, company, engineering, backend, sales, alice) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "golden", &base, true).await;
+            t.key_create(DOMAIN, "key1").await.expect("signing key");
+            t.role_create(&boot, "deployer", 50).await.expect("deployer");
+            t.role_create(&boot, "admin", 80).await.expect("admin");
+            let c = t.group_create(&boot, "Company", None).await.expect("company");
+            let e = t.group_create(&boot, "Engineering", Some(c.id)).await.expect("eng");
+            let b = t.group_create(&boot, "Backend", Some(e.id)).await.expect("backend");
+            let s = t.group_create(&boot, "Sales", Some(c.id)).await.expect("sales");
+            t.group_role_add(&boot, e.id, "deployer").await.expect("carry deployer");
+            let u = t
+                .funnel_insert_user(Some("alice-ext"), true)
+                .await
+                .expect("alice");
+            (tid, c.id, e.id, b.id, s.id, u.id)
+        };
+        let tenant_name = "test-tenant";
+
+        // Alice is provisioned as a SCIM user FIRST — the realistic order.
+        // The user pass binds her target resource, so every member op
+        // resolves through the binding (a remove for an unbound user is a
+        // designed no-op: the target never knew her).
+        provision_pass(&storage).await;
+        assert_eq!(mock_calls(), vec!["POST /Users".to_string()]);
+
+        // ── Phase 1: joins fan out the flattened coverage ──
+        {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            t.group_join(&boot, alice, company).await.expect("join company");
+            t.group_join(&boot, alice, backend).await.expect("join backend");
+            assert!(
+                t.validate_group_tree().await.is_empty(),
+                "tree validates clean after joins"
+            );
+            let triples: Vec<(String, Uuid, Option<Uuid>)> = group_events(&mut t)
+                .await
+                .iter()
+                .map(|e| (e.op.clone(), e.group_id, e.user_id))
+                .collect();
+            assert_eq!(triples.len(), 3, "three flattened member_adds: {triples:?}");
+            for g in [company, engineering, backend] {
+                assert!(
+                    triples
+                        .iter()
+                        .any(|(op, gid, uid)| op == "member_add" && *gid == g && *uid == Some(alice)),
+                    "member_add for {g}: {triples:?}"
+                );
+            }
+        }
+
+        // ── Phase 2: the worker materializes the target groups ──
+        provision_group_pass(&storage).await;
+        {
+            let groups = mock_groups();
+            assert_eq!(groups.len(), 3, "three target groups created: {groups:?}");
+            let mut displays: Vec<String> = groups
+                .iter()
+                .map(|g| g["displayName"].as_str().unwrap_or_default().to_string())
+                .collect();
+            displays.sort();
+            assert_eq!(
+                displays,
+                vec![
+                    "test-tenant/Company".to_string(),
+                    "test-tenant/Company/Engineering".to_string(),
+                    "test-tenant/Company/Engineering/Backend".to_string(),
+                ],
+                "E6 namespaced display names, root→leaf paths"
+            );
+            let mut externals: Vec<String> = groups
+                .iter()
+                .map(|g| g["externalId"].as_str().unwrap_or_default().to_string())
+                .collect();
+            externals.sort();
+            let mut expected: Vec<String> =
+                [company, engineering, backend].map(|g| g.to_string()).to_vec();
+            expected.sort();
+            assert_eq!(externals, expected, "join keys are the janux group uuids");
+            let ops = mock_group_patch_ops();
+            assert_eq!(ops.len(), 3, "one members-add per group: {ops:?}");
+            let alice_rid = binding_get(&storage, tenant_name, target_id, alice)
+                .await
+                .expect("alice bound by the user pass");
+            for op in &ops {
+                assert_eq!(op["Operations"][0]["op"], json!("add"));
+                assert_eq!(op["Operations"][0]["path"], json!("members"));
+                assert_eq!(op["Operations"][0]["value"][0]["value"], json!(alice_rid));
+                assert_eq!(op["Operations"][0]["value"][0]["display"], json!("alice-ext"));
+            }
+            for g in [company, engineering, backend] {
+                assert!(
+                    group_binding_get(&storage, tenant_name, target_id, g).await.is_some(),
+                    "binding recorded for {g}"
+                );
+            }
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            assert!(group_events(&mut t).await.is_empty(), "phase-1 events consumed");
+        }
+
+        // ── Phase 3: the JWT surface carries the derived claims ──
+        let session = {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            t.authenticate_jwt_by_id(
+                &std::collections::HashSet::new(),
+                "http://provision.test",
+                DOMAIN,
+                alice,
+                15,
+            )
+            .await
+            .expect("mint")
+        };
+        let claims: crate::db::JwtData = {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            crate::jwt::jwt_decode(
+                &session,
+                crate::jwt::VERIFICATION_GRACE_MINUTES,
+                &mut t,
+            )
+            .await
+            .expect("decode")
+            .claims
+            .data
+        };
+        assert!(
+            claims.roles.contains("deployer"),
+            "group-derived role on the token: {:?}",
+            claims.roles
+        );
+        assert_eq!(
+            claims.groups,
+            vec!["Company".to_string(), "Company/Engineering/Backend".to_string()],
+            "one path per DIRECT membership (alice holds Company and Backend), sorted"
+        );
+
+        // ── Phase 4: a move diffs the flattened coverage ──
+        let eng_rid = group_binding_get(&storage, tenant_name, target_id, engineering)
+            .await
+            .expect("eng binding");
+        {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            t.group_move(&boot, backend, Some(sales)).await.expect("move");
+            assert!(
+                t.validate_group_tree().await.is_empty(),
+                "tree validates clean after move"
+            );
+            let triples: Vec<(String, Uuid)> = group_events(&mut t)
+                .await
+                .iter()
+                .map(|e| (e.op.clone(), e.group_id))
+                .collect();
+            assert_eq!(
+                triples,
+                vec![
+                    ("member_add".to_string(), sales),
+                    ("member_remove".to_string(), engineering),
+                ],
+                "gained Sales, lost Engineering — Company untouched: {triples:?}"
+            );
+        }
+        let calls_before = mock_calls().len();
+        provision_group_pass(&storage).await;
+        {
+            let new_calls = &mock_calls()[calls_before..];
+            assert!(
+                new_calls.contains(&format!("PATCH /Groups/{eng_rid}")),
+                "Engineering group patched: {new_calls:?}"
+            );
+            let ops = mock_group_patch_ops();
+            let last_two = &ops[ops.len() - 2..];
+            assert_eq!(last_two[0]["Operations"][0]["op"], json!("add"), "Sales gained alice");
+            assert_eq!(last_two[1]["Operations"][0]["op"], json!("remove"), "Engineering lost alice");
+            assert!(
+                mock_groups().len() == 4,
+                "Sales materialized on first member: {:?}",
+                mock_groups()
+            );
+        }
+
+        // ── Phase 5: a leave strips exactly what is lost ──
+        let admin_caller = crate::role::Caller::Jwt(crate::db::JwtData {
+            roles: ["admin".to_string()].into_iter().collect(),
+            ..Default::default()
+        });
+        {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            t.group_leave(&admin_caller, alice, backend)
+                .await
+                .expect("leave");
+            let triples: Vec<(String, Uuid)> = group_events(&mut t)
+                .await
+                .iter()
+                .map(|e| (e.op.clone(), e.group_id))
+                .collect();
+            let mut groups_removed: Vec<Uuid> = triples
+                .iter()
+                .filter(|(op, _)| op == "member_remove")
+                .map(|(_, g)| *g)
+                .collect();
+            groups_removed.sort();
+            let mut expected: Vec<Uuid> = vec![backend, sales];
+            expected.sort();
+            assert_eq!(
+                groups_removed, expected,
+                "Backend+Sales stripped; Company retained via her direct membership: {triples:?}"
+            );
+        }
+        let calls_before = mock_calls().len();
+        provision_group_pass(&storage).await;
+        {
+            let new_calls = &mock_calls()[calls_before..];
+            assert!(
+                new_calls.iter().all(|c| c.starts_with("PATCH /Groups/")),
+                "removes need no group creation: {new_calls:?}"
+            );
+            assert_eq!(new_calls.len(), 2, "two member strips: {new_calls:?}");
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            let remaining: Vec<Uuid> = UserGroup::filter(
+                UserGroup::fields()
+                    .tenant_id()
+                    .eq(tenant_name)
+                    .and(UserGroup::fields().user_id().eq(alice)),
+            )
+            .exec(&mut t.database)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.group_id)
+            .collect();
+            assert_eq!(remaining, vec![company], "Company membership intact");
+        }
+
+        // ── Phase 6: deleting Engineering tears down its target group ──
+        {
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            t.group_delete(&boot, engineering).await.expect("delete eng");
+            assert!(
+                t.validate_group_tree().await.is_empty(),
+                "tree validates clean after delete"
+            );
+            let evs = group_events(&mut t).await;
+            assert_eq!(evs.len(), 1, "only the group_delete event: {evs:?}");
+            assert_eq!(evs[0].op, "group_delete");
+            assert_eq!(evs[0].group_id, engineering);
+            assert!(evs[0].user_id.is_none());
+        }
+        let calls_before = mock_calls().len();
+        provision_group_pass(&storage).await;
+        {
+            assert!(
+                mock_calls()[calls_before..].contains(&format!("DELETE /Groups/{eng_rid}")),
+                "target group deleted: {:?}",
+                mock_calls()
+            );
+            assert!(
+                group_binding_get(&storage, tenant_name, target_id, engineering)
+                    .await
+                    .is_none(),
+                "binding removed"
+            );
+            let mut t = storage.tenant_by_id(tenant_name).expect("tenant");
+            // The carried role died with the group (G-154 discipline).
+            let carried: Vec<GroupRole> = GroupRole::filter(
+                GroupRole::fields()
+                    .tenant_id()
+                    .eq(tenant_name)
+                    .and(GroupRole::fields().group_id().eq(engineering)),
+            )
+            .exec(&mut t.database)
+            .await
+            .unwrap_or_default();
+            assert!(carried.is_empty(), "group_role cascaded with the group");
+            assert!(group_events(&mut t).await.is_empty(), "queue drained");
+        }
+
+        // ── Final state ──
+        let groups = mock_groups();
+        assert_eq!(
+            groups.len(),
+            3,
+            "Company, Backend, Sales survive; Engineering is gone: {groups:?}"
+        );
+    }
+
+    /// Final-review fix (Important 2): target teardown must take the group
+    /// rows with it. Orphaned group events are never drained (the worker
+    /// iterates live targets only) and orphaned bindings misreport what the
+    /// target holds.
+    #[tokio::test]
+    async fn target_delete_cascades_group_rows() {
+        let (storage, _tmp) = provision_env().await;
+        let (target_id, group_id, user_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", "https://cascade.test", true).await;
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Eng", None)
+                .await
+                .expect("group");
+            let u = t
+                .funnel_insert_user(Some("ext"), false)
+                .await
+                .expect("user");
+            (tid, g.id, u.id)
+        };
+        // Guard dropped — the binding writes happen outside the tenant scope.
+        group_binding_put(&storage, "test-tenant", target_id, group_id, "rid-9".to_string()).await;
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            seed_group_event(
+                &mut t,
+                target_id,
+                group_id,
+                Some(user_id),
+                "member_add",
+                &snap("test-tenant/Eng", group_id, Some((user_id, "ext"))),
+            )
+            .await;
+        }
+
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            ScimTarget::delete_by_id(&mut t.database, target_id)
+                .await
+                .expect("delete target");
+        }
+
+        let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+        let bindings: Vec<ScimGroupBinding> = ScimGroupBinding::filter(
+            ScimGroupBinding::fields().target_id().eq(target_id),
+        )
+        .exec(&mut t.database)
+        .await
+        .unwrap_or_default();
+        assert!(bindings.is_empty(), "group bindings cascaded with the target");
+        let evs: Vec<ScimGroupOutboxEvent> = ScimGroupOutboxEvent::filter(
+            ScimGroupOutboxEvent::fields().target_id().eq(target_id),
+        )
+        .exec(&mut t.database)
+        .await
+        .unwrap_or_default();
+        assert!(evs.is_empty(), "group events cascaded with the target");
+    }
+
+    /// Final-review fix (Important 3): the tick must run the GROUP pass
+    /// BEFORE the user pass. The user pass deletes a deleted user's binding,
+    /// and binding-less member removals are dropped by design — so under the
+    /// old order D-G5's explicit member strip was a no-op in the normal
+    /// success path (it only executed if a worker tick landed inside the
+    /// microsecond window between the two commits). member_add for a
+    /// not-yet-provisioned user rides the retry machinery either way.
+    #[tokio::test]
+    async fn user_delete_member_strip_executes_before_user_gone() {
+        use crate::group::UserGroup;
+        let _gate = crate::test_gate::provision().await;
+        let base = spawn_mock_scim(201).await;
+        let (storage, _tmp) = provision_env().await;
+        let (target_id, group_id, user_id) = {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            let tid = seed_target_at(&mut t, "t", &base, true).await;
+            let u = t
+                .funnel_insert_user(Some("ext-1"), false)
+                .await
+                .expect("user");
+            let g = t
+                .group_create(&crate::role::Caller::Bootstrap, "Engineering", None)
+                .await
+                .expect("group");
+            toasty::create!(UserGroup {
+                tenant_id: t.name.clone(),
+                user_id: u.id,
+                group_id: g.id,
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("membership");
+            toasty::create!(ScimBinding {
+                target_id: tid,
+                user_id: u.id,
+                tenant_id: t.name.clone(),
+                target_resource_id: "user-rid-1".to_string(),
+            })
+            .exec(&mut t.database)
+            .await
+            .expect("binding");
+            (tid, g.id, u.id)
+        };
+        // Guard dropped — the binding writes and mock state happen outside.
+        group_binding_put(
+            &storage,
+            "test-tenant",
+            target_id,
+            group_id,
+            "group-rid-1".to_string(),
+        )
+        .await;
+        mock_mut(|m| {
+            m.groups.push(json!({
+                "id": "group-rid-1",
+                "displayName": "test-tenant/Engineering",
+                "externalId": group_id.to_string(),
+            }));
+        });
+
+        {
+            let mut t = storage.tenant_by_id("test-tenant").expect("tenant");
+            t.user_delete_by_id(&crate::role::Caller::Bootstrap, user_id)
+                .await
+                .expect("delete");
+        }
+
+        provision_tick(&storage).await;
+
+        let ops = mock_group_patch_ops();
+        assert!(
+            !ops.is_empty(),
+            "the member strip must reach the target (D-G5 explicit removal): {:?}",
+            mock_calls()
+        );
+        assert_eq!(ops[0]["Operations"][0]["op"], json!("remove"));
+        assert_eq!(
+            ops[0]["Operations"][0]["value"][0]["value"],
+            json!("user-rid-1")
+        );
+        assert!(
+            mock_calls().contains(&"DELETE /Users/user-rid-1".to_string()),
+            "the user delete still applies in the same tick: {:?}",
+            mock_calls()
+        );
     }
 
     fn snapshot_of(event: &ScimOutboxEvent) -> ProvisionSnapshot {
@@ -2240,6 +3999,11 @@ mod tests {
         /// The Authorization header of the most recent request — rotation
         /// tests assert the worker presents the CURRENT secret.
         last_auth: Option<String>,
+        /// Groups created via POST /Groups (mirrors `users`).
+        groups: Vec<JsonValue>,
+        /// Bodies of every successful PATCH /Groups call, in order —
+        /// member-op assertions read this.
+        group_patch_ops: Vec<JsonValue>,
     }
 
     static MOCK_SCIM: LazyLock<std::sync::Mutex<MockScim>> =
@@ -2254,6 +4018,8 @@ mod tests {
             patch_fail: Vec::new(),
             filter_resources: Vec::new(),
             last_auth: None,
+            groups: Vec::new(),
+            group_patch_ops: Vec::new(),
         };
     }
 
@@ -2267,6 +4033,14 @@ mod tests {
 
     fn mock_last_auth() -> Option<String> {
         MOCK_SCIM.lock().expect("mock lock").last_auth.clone()
+    }
+
+    fn mock_groups() -> Vec<JsonValue> {
+        MOCK_SCIM.lock().expect("mock lock").groups.clone()
+    }
+
+    fn mock_group_patch_ops() -> Vec<JsonValue> {
+        MOCK_SCIM.lock().expect("mock lock").group_patch_ops.clone()
     }
 
     /// Record the Authorization header of one request (called at the top of
@@ -2386,6 +4160,102 @@ mod tests {
         res.status_code(StatusCode::NO_CONTENT);
     }
 
+    // ── /Groups mock surface (Task 10: group-event worker tests) ──
+
+    #[handler]
+    async fn mock_group_list(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
+        let query = req.uri().query().unwrap_or("").to_string();
+        let resources = {
+            let mut m = MOCK_SCIM.lock().expect("mock lock");
+            m.calls.push(format!("GET /Groups?{query}"));
+            m.filter_resources.clone()
+        };
+        let n = resources.len();
+        res.render(Json(json!({
+            "totalResults": n,
+            "startIndex": 1,
+            "itemsPerPage": n,
+            "Resources": resources,
+        })));
+    }
+
+    #[handler]
+    async fn mock_group_create(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
+        let body: JsonValue = req
+            .payload()
+            .await
+            .ok()
+            .and_then(|p| serde_json::from_slice::<JsonValue>(p.as_ref()).ok())
+            .unwrap_or(JsonValue::Null);
+        let mut m = MOCK_SCIM.lock().expect("mock lock");
+        m.calls.push("POST /Groups".to_string());
+        if m.post_status != 201 {
+            let status = StatusCode::from_u16(m.post_status).unwrap_or(StatusCode::CONFLICT);
+            drop(m);
+            res.status_code(status);
+            res.render(Json(json!({ "scimType": "uniqueness", "detail": "mock" })));
+            return;
+        }
+        let rid = format!("rid-{}", m.next_rid);
+        m.next_rid += 1;
+        let mut resource = body;
+        if let Some(obj) = resource.as_object_mut() {
+            obj.insert("id".to_string(), json!(rid));
+        }
+        m.groups.push(resource.clone());
+        drop(m);
+        res.status_code(StatusCode::CREATED);
+        res.render(Json(resource));
+    }
+
+    #[handler]
+    async fn mock_group_patch(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
+        let id = req.param::<String>("id").unwrap_or_default();
+        let body: JsonValue = req
+            .payload()
+            .await
+            .ok()
+            .and_then(|p| serde_json::from_slice::<JsonValue>(p.as_ref()).ok())
+            .unwrap_or(JsonValue::Null);
+        let mut m = MOCK_SCIM.lock().expect("mock lock");
+        m.calls.push(format!("PATCH /Groups/{id}"));
+        if m.patch_fail.contains(&id) {
+            drop(m);
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(Json(json!({ "scimType": "notFound", "detail": "mock" })));
+            return;
+        }
+        m.group_patch_ops.push(body);
+        drop(m);
+        res.status_code(StatusCode::OK);
+        res.render(Json(json!({ "id": id })));
+    }
+
+    #[handler]
+    async fn mock_group_delete(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
+        mock_capture_auth(req);
+        let id = req.param::<String>("id").unwrap_or_default();
+        let mut m = MOCK_SCIM.lock().expect("mock lock");
+        m.calls.push(format!("DELETE /Groups/{id}"));
+        // Realistic target behaviour: deleting an absent resource 404s —
+        // the worker must tolerate it (D-G5: the intent is satisfied).
+        let existed = m
+            .groups
+            .iter()
+            .any(|g| g.get("id").and_then(|i| i.as_str()) == Some(id.as_str()));
+        m.groups
+            .retain(|g| g.get("id").and_then(|i| i.as_str()) != Some(id.as_str()));
+        drop(m);
+        if existed {
+            res.status_code(StatusCode::NO_CONTENT);
+        } else {
+            res.status_code(StatusCode::NOT_FOUND);
+        }
+    }
+
     /// Spawn the mock target and return its base URL.
     async fn spawn_mock_scim(post_status: u16) -> String {
         reset_mock(post_status);
@@ -2395,6 +4265,12 @@ mod tests {
                 Router::with_path("Users/{id}")
                     .patch(mock_scim_patch)
                     .delete(mock_scim_delete),
+            )
+            .push(Router::with_path("Groups").get(mock_group_list).post(mock_group_create))
+            .push(
+                Router::with_path("Groups/{id}")
+                    .patch(mock_group_patch)
+                    .delete(mock_group_delete),
             );
         let acceptor = TcpListener::new("127.0.0.1:0").bind().await;
         let addr = acceptor.local_addr().expect("bound addr");
@@ -2418,6 +4294,25 @@ mod tests {
         .unwrap_or_default();
         for e in pending {
             let _ = ScimOutboxEvent::update_by_id(e.id)
+                .next_attempt_at(None)
+                .exec(&mut t.database)
+                .await;
+        }
+    }
+
+    /// Group analogue of `unblock_events`.
+    async fn unblock_group_events(storage: &Storage, tenant_name: &str, target_id: Uuid) {
+        let Some(mut t) = storage.tenant_by_id(tenant_name) else {
+            return;
+        };
+        let pending: Vec<ScimGroupOutboxEvent> = ScimGroupOutboxEvent::filter(
+            ScimGroupOutboxEvent::fields().target_id().eq(target_id),
+        )
+        .exec(&mut t.database)
+        .await
+        .unwrap_or_default();
+        for e in pending {
+            let _ = ScimGroupOutboxEvent::update_by_id(e.id)
                 .next_attempt_at(None)
                 .exec(&mut t.database)
                 .await;

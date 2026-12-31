@@ -759,6 +759,7 @@ mod tests {
                         roles: std::collections::HashSet::from([
                             $($role.to_string()),*
                         ]),
+                        groups: Vec::new(),
                         typ: None,
                     },
                     expect_mfa: false,
@@ -1086,6 +1087,7 @@ mod tests {
                 domain: DOMAIN_A.into(),
                 mfa: std::collections::HashSet::new(),
                 roles: std::collections::HashSet::new(),
+                groups: Vec::new(),
                 typ: None,
             },
             &k1,

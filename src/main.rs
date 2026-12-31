@@ -12,6 +12,7 @@ mod dns;
 mod domain;
 mod driver;
 mod email;
+mod group;
 mod idp;
 mod jwt;
 mod jwt_decode;
@@ -270,6 +271,20 @@ async fn main() {
     // funnel writes (provision.rs). Same shape as the back-channel worker:
     // interval sweep plus an immediate wakeup for `scim/outbound/sync`.
     tokio::spawn(crate::provision::run_scim_provision_worker(state.clone()));
+
+    // Group-tree boot safety net (design D-G4, third enforcement part):
+    // validate every loaded tenant and LOG violations — warn-only, a bad tree
+    // never blocks boot. Edit-time preconditions block every API-reachable
+    // violation; this catches manual DB edits and migration bugs.
+    for (tenant, v) in crate::group::collect_group_violations(&state.storage).await {
+        tracing::warn!(
+            tenant = %tenant,
+            kind = ?v.kind,
+            role = ?v.role,
+            "group tree violation at boot: {}",
+            v.detail
+        );
+    }
 
     // Hourly garbage collection of expired revocation records: keeps the
     // persistent InvalidJwt store and its in-memory cache bounded to the

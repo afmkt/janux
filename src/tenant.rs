@@ -1,6 +1,7 @@
 use crate::apikey::ApiKey;
 use crate::domain::Domain;
 use crate::email::Email;
+use crate::group::{Group, GroupRole, UserGroup};
 use crate::key::Key;
 use crate::oidc_ext::BackchannelTask;
 use crate::otp::OTP;
@@ -121,4 +122,19 @@ pub struct TenantRecord {
     /// completeness pairing as the children above.
     #[has_many]
     pub scim_targets: Deferred<Vec<ScimTarget>>,
+
+    /// Group-module tables (group.rs). `delete_tenant` lowers the tenant graph
+    /// through toasty's ORM cascade, so WITHOUT these pairs the group rows
+    /// survive a tenant delete — and re-creating the tenant name resurrects
+    /// the tree and dangling GroupRole bindings (a G-154-class resurrection
+    /// vector through the tenant lifecycle). The child halves are the
+    /// `belongs_to tenant_record` on Group/UserGroup/GroupRole.
+    #[has_many]
+    pub groups: Deferred<Vec<Group>>,
+
+    #[has_many]
+    pub user_groups: Deferred<Vec<UserGroup>>,
+
+    #[has_many]
+    pub group_roles: Deferred<Vec<GroupRole>>,
 }

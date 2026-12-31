@@ -98,6 +98,7 @@ fn admin_caller_a(user_id: uuid::Uuid) -> Caller {
         domain: DOMAIN_A.to_string(),
         mfa: HashSet::new(),
         roles: HashSet::from(["admin".to_string()]),
+        groups: Vec::new(),
         typ: None,
     })
 }

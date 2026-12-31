@@ -547,6 +547,10 @@ impl Tenant {
         // rows removed) BEFORE the user goes; a revocation failure aborts the
         // deletion, same posture as G-123.
         self.revoke_user_api_keys(user_id).await?;
+        // Group cascade (D-G5): the explicit member removals must land BEFORE
+        // the user row goes — snapshots need the user + group rows, and a
+        // failure aborts the deletion (same posture as the key cascade).
+        self.group_detach_user_cascade(user_id).await?;
         // Funnel (provision.rs): the only writer of User row removal.
         self.funnel_delete_user(user_id).await
     }
@@ -599,6 +603,8 @@ impl Tenant {
         Self::require_self(caller, &user)?;
         self.oauth2client_cascade_delete_owned(user.id).await?;
         self.revoke_user_api_keys(user.id).await?;
+        // Group cascade (D-G5) — same posture as the admin delete path.
+        self.group_detach_user_cascade(user.id).await?;
         self.funnel_delete_user(user.id).await
     }
 
@@ -1589,6 +1595,7 @@ mod tests {
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::new(),
                 roles: HashSet::new(),
+                groups: Vec::new(),
                 typ: None,
             },
             expect_mfa: false,
@@ -1760,6 +1767,7 @@ mod tests {
                         domain: DOMAIN.to_string(),
                         mfa: HashSet::new(),
                         roles: HashSet::from([$($role.to_string()),+]),
+                        groups: Vec::new(),
                         typ: None,
                     },
                     expect_mfa: false,

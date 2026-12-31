@@ -145,6 +145,7 @@ fn test_jwt_data_with_multiple_roles() {
             .iter()
             .map(|s| s.to_string())
             .collect(),
+        groups: Vec::new(),
         typ: None,
     };
 
@@ -162,6 +163,7 @@ fn test_jwt_data_empty_mfa() {
         domain: "example.com".to_string(),
         mfa: HashSet::new(),
         roles: ["user"].iter().map(|s| s.to_string()).collect(),
+        groups: Vec::new(),
         typ: None,
     };
 
@@ -180,6 +182,7 @@ fn test_jwt_verify_data_complete() {
             domain: "example.com".into(),
             mfa: ["pwd", "totp"].iter().map(|s| s.to_string()).collect(),
             roles: ["admin"].iter().map(|s| s.to_string()).collect(),
+            groups: Vec::new(),
             typ: None,
         },
         expect_mfa: false,
@@ -202,6 +205,7 @@ fn test_jwt_verify_expect_mfa_flag() {
             domain: "example.com".into(),
             mfa: ["pwd"].iter().map(|s| s.to_string()).collect(),
             roles: HashSet::new(),
+            groups: Vec::new(),
             typ: None,
         },
         expect_mfa: true,

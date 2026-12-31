@@ -1124,6 +1124,7 @@ mod tests {
             domain: DOMAIN.to_string(),
             mfa: HashSet::new(),
             roles: HashSet::new(),
+            groups: Vec::new(),
             typ: None,
         };
         crate::jwt::jwt_authenticate(
@@ -1242,6 +1243,7 @@ mod tests {
                 domain: DOMAIN.to_string(),
                 mfa: HashSet::new(),
                 roles: HashSet::from(["admin".to_string()]),
+                groups: Vec::new(),
                 typ: None,
             },
             expect_mfa: false,

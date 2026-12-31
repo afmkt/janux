@@ -399,7 +399,7 @@ impl ApiKeySeedDTO {
         // empty copies the user's full role set; a role they do not hold is a
         // boot failure (no escalation).
         let held: std::collections::HashSet<String> = tenant
-            .user_roles(user.id)
+            .effective_roles(user.id)
             .await?
             .into_iter()
             .map(|r| r.id)
@@ -489,6 +489,7 @@ impl ApiKeySeedDTO {
             domain: domain.to_string(),
             mfa: std::collections::HashSet::new(),
             roles: roles.clone(),
+            groups: Vec::new(),
             typ: None,
         };
         // Fresh labels mint; expired own-labels rotate in place from the

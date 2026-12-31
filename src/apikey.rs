@@ -470,6 +470,7 @@ impl Tenant {
             domain: row.domain_id.clone(),
             mfa: claims.mfa,
             roles: roles.clone(),
+            groups: Vec::new(),
             typ: None,
         };
         let (token, _secs, _row_id) = self
@@ -605,6 +606,7 @@ impl Tenant {
             domain: row.domain_id.clone(),
             mfa: claims.mfa,
             roles: stored_roles.clone(),
+            groups: Vec::new(),
             typ: None,
         };
         let (token, secs, row_id) = self
@@ -869,6 +871,7 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             domain: v.jwt_data.domain.clone(),
             mfa: v.jwt_data.mfa.clone(),
             roles: v.jwt_data.roles.clone(),
+            groups: Vec::new(),
             typ: None,
         }),
         Err(_) => None,
@@ -1405,7 +1408,9 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
     // the caller's levels" hardening — every role here has level ≤ the
     // target's, which is < the caller's, so a minted key can never carry a
     // role at or above the minter's.
-    let target_roles = match tenant.user_roles(target.id).await {
+    // D-G2 reroute: the subset universe is the target's EFFECTIVE set —
+    // group-derived roles are subsumable; unheld roles still are not.
+    let target_roles = match tenant.effective_roles(target.id).await {
         Ok(rows) => rows.into_iter().map(|r| r.id).collect(),
         Err(e) => {
             tracing::warn!(
@@ -1437,6 +1442,7 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
         domain: domain.clone(),
         mfa: HashSet::new(),
         roles: roles.clone(),
+        groups: Vec::new(),
         typ: None,
     };
     crate::audit::record_target_detail(res, "credential", "mint", &format!("user={label}"));
@@ -1701,6 +1707,7 @@ mod tests {
                 domain: "localhost".into(),
                 mfa: HashSet::new(),
                 roles: api_roles.clone(),
+                groups: Vec::new(),
                 typ: None,
             };
             let (jwt, secs) = tenant
@@ -1812,6 +1819,7 @@ mod tests {
                 domain: "localhost".into(),
                 mfa: HashSet::new(),
                 roles: api_roles.clone(),
+                groups: Vec::new(),
                 typ: None,
             };
             let (jwt, secs) = tenant
@@ -1980,6 +1988,7 @@ mod tests {
             domain: "localhost".to_string(),
             mfa: HashSet::new(),
             roles: roles("user", &[]),
+            groups: Vec::new(),
             typ: None,
         }
     }
@@ -2192,6 +2201,7 @@ mod tests {
                 domain: "localhost".to_string(),
                 mfa: HashSet::new(),
                 roles: roles("admin", &[]),
+                groups: Vec::new(),
                 typ: None,
             },
             expect_mfa: false,

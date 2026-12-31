@@ -41,6 +41,7 @@ fn make_jwt(user: &str, domain: &str, mfa_factors: &[&str], roles: &[&str]) -> J
         domain: domain.to_string(),
         mfa: mfa_factors.iter().map(|s| s.to_string()).collect(),
         roles: roles.iter().map(|s| s.to_string()).collect(),
+        groups: Vec::new(),
         typ: None,
     }
 }

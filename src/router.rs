@@ -682,6 +682,71 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(crate::audit::audit)
                         .post(crate::role::delete_role),
                 )
+                // groups (design D-G4: structure acts are admin-tier behind the
+                // hoop + ceiling; member acts are batch role assignment and
+                // carry the M-13 step-up like user/add_role|remove_role).
+                .push(
+                    Router::with_path("group/list")
+                        .hoop(crate::verify::protect_admin)
+                        .get(crate::group::list_groups),
+                )
+                .push(
+                    Router::with_path("group/create")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::create_group),
+                )
+                .push(
+                    Router::with_path("group/rename")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::rename_group),
+                )
+                .push(
+                    Router::with_path("group/move")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::move_group),
+                )
+                .push(
+                    Router::with_path("group/delete")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::delete_group),
+                )
+                .push(
+                    Router::with_path("group/role/add")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::add_group_role),
+                )
+                .push(
+                    Router::with_path("group/role/remove")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .post(crate::group::remove_group_role),
+                )
+                .push(
+                    // M-13 step-up: join is batch role assignment (D-G4 Part 2).
+                    Router::with_path("group/member/add")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
+                        .post(crate::group::add_group_member),
+                )
+                .push(
+                    Router::with_path("group/member/remove")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .hoop(crate::verify::require_fresh_auth)
+                        .post(crate::group::remove_group_member),
+                )
+                .push(
+                    Router::with_path("group/validate")
+                        .hoop(crate::verify::protect_admin)
+                        .hoop(crate::audit::audit)
+                        .get(crate::group::validate_groups),
+                )
                 // social login providers
                 .push(
                     Router::with_path("provider/list")

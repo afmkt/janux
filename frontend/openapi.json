@@ -649,6 +649,202 @@
         ],
         "type": "object"
       },
+      "openapi.group.AddGroupMember": {
+        "properties": {
+          "group_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ],
+        "type": "object"
+      },
+      "openapi.group.AddGroupRole": {
+        "properties": {
+          "group_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "role"
+        ],
+        "type": "object"
+      },
+      "openapi.group.CreateGroup": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "openapi.group.DeleteGroup": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "openapi.group.GroupEntry": {
+        "description": "Wire entry for a group — `id` is the outbound join key (E6); timestamps\nrender as RFC 9555 strings (no jiff in the OpenAPI schema).",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "openapi.group.GroupViolation": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "group_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/openapi.group.ViolationKind"
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "openapi.group.MoveGroup": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "new_parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "openapi.group.RemoveGroupMember": {
+        "properties": {
+          "group_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "user_id"
+        ],
+        "type": "object"
+      },
+      "openapi.group.RemoveGroupRole": {
+        "properties": {
+          "group_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "role"
+        ],
+        "type": "object"
+      },
+      "openapi.group.RenameGroup": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "openapi.group.ViolationKind": {
+        "description": "What a validation pass found: the ceiling (a group carries a role at or\nabove the admin tier) or a tree-shape break (cycle, dangling parent).",
+        "enum": [
+          "Ceiling",
+          "Cycle",
+          "DanglingParent"
+        ],
+        "type": "string"
+      },
       "openapi.idp.DeleteOauth2Client": {
         "properties": {
           "client_id": {
@@ -2298,6 +2494,24 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.group.GroupViolation_3E_3E": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.group.GroupViolation"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.provision.ScimTargetEntry_3E_3E": {
         "properties": {
           "data": {
@@ -2562,6 +2776,21 @@
         ],
         "type": "object"
       },
+      "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.group.GroupEntry_3E_3E": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/openapi.utils.Page_3Copenapi.group.GroupEntry_3E"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
+        "type": "object"
+      },
       "openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.idp.OAuth2ClientDto_3E_3E": {
         "properties": {
           "data": {
@@ -2784,6 +3013,38 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/openapi.email.EmailEntry"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_offset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "openapi.utils.Page_3Copenapi.group.GroupEntry_3E": {
+        "description": "Pagination envelope for list endpoints. `next_offset` is `Some` only when\nmore rows follow this page, so clients can loop without a total count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.group.GroupEntry"
             },
             "type": "array"
           },
@@ -4243,6 +4504,478 @@
           }
         },
         "summary": "Remove Magic Link"
+      }
+    },
+    "/api/v1/admin/group/create": {
+      "post": {
+        "operationId": "openapi.group.create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.CreateGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Group created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Structure gate refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Group name already exists"
+          }
+        },
+        "summary": "Create a group"
+      }
+    },
+    "/api/v1/admin/group/delete": {
+      "post": {
+        "operationId": "openapi.group.delete_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.DeleteGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Group deleted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Delete a group (children orphan to root; targets get group_delete + coverage removes)"
+      }
+    },
+    "/api/v1/admin/group/list": {
+      "get": {
+        "operationId": "openapi.group.list_groups",
+        "parameters": [
+          {
+            "description": "Max items per page (server-enforced default and cap)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Copenapi.utils.Page_3Copenapi.group.GroupEntry_3E_3E"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "List groups in a tenant"
+      }
+    },
+    "/api/v1/admin/group/member/add": {
+      "post": {
+        "operationId": "openapi.group.add_group_member",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.AddGroupMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Member added (or already a member)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Level gate refused the batch"
+          }
+        },
+        "summary": "Add a member to a group (batch role assignment — R1 gate; M-13 step-up on the route)"
+      }
+    },
+    "/api/v1/admin/group/member/remove": {
+      "post": {
+        "operationId": "openapi.group.remove_group_member",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.RemoveGroupMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Member removed (or never a member)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Level gate refused: cannot strip what you couldn't grant"
+          }
+        },
+        "summary": "Remove a member from a group (batch role revoke — R2 gate on roles actually lost; M-13 step-up on the route)"
+      }
+    },
+    "/api/v1/admin/group/move": {
+      "post": {
+        "operationId": "openapi.group.move_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.MoveGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Group moved; coverage-diff events emitted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Cycle refused"
+          }
+        },
+        "summary": "Move a group in the hierarchy (None = orphan to root)"
+      }
+    },
+    "/api/v1/admin/group/rename": {
+      "post": {
+        "operationId": "openapi.group.rename_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.RenameGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Group renamed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Structure gate refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Group name already exists"
+          }
+        },
+        "summary": "Rename a group"
+      }
+    },
+    "/api/v1/admin/group/role/add": {
+      "post": {
+        "operationId": "openapi.group.add_group_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.AddGroupRole"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Role attached"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Ceiling refused (role at/above admin tier)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Group already carries the role"
+          }
+        },
+        "summary": "Attach a role to a group (flows UP to effective members; roles never export)"
+      }
+    },
+    "/api/v1/admin/group/role/remove": {
+      "post": {
+        "operationId": "openapi.group.remove_group_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.group.RemoveGroupRole"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3C_28_29_3E"
+                }
+              }
+            },
+            "description": "Role detached (or never carried)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Detach a role from a group (idempotent; emits nothing — E4)"
+      }
+    },
+    "/api/v1/admin/group/validate": {
+      "get": {
+        "operationId": "openapi.group.validate_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiResponse_3Calloc.vec.Vec_3Copenapi.group.GroupViolation_3E_3E"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.utils.ApiProblem"
+                }
+              }
+            },
+            "description": "Bad request"
+          }
+        },
+        "summary": "Validate the group tree (audit/repair surface — enforcement lives in the write helpers)"
       }
     },
     "/api/v1/admin/key/create": {

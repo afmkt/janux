@@ -60,6 +60,10 @@ pub fn builtin_level(name: &str) -> Option<i64> {
 }
 /// The principal performing a role-administration operation (gate).
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant // Inherent asymmetry: Bootstrap is the unit trust
+                               // anchor; Jwt carries the full claims payload.
+)]
 pub enum Caller {
     /// The seed / tenant-bootstrap path — the trust anchor, unrestricted.
     Bootstrap,
@@ -190,7 +194,10 @@ impl Tenant {
     /// their role assignments, resolved against the live Role table (not a
     /// JWT snapshot). A user with no resolvable roles has no level.
     pub async fn user_effective_level(&mut self, user_id: uuid::Uuid) -> Option<i64> {
-        match self.user_roles(user_id).await {
+        // D-G2 reroute: the lifecycle gate must see GROUP-derived roles —
+        // reading only direct UserRole rows would let a peer act on a user
+        // whose authority arrives through a group.
+        match self.effective_roles(user_id).await {
             Ok(roles) => roles.into_iter().map(|r| r.level).max(),
             Err(_) => None,
         }
@@ -376,6 +383,28 @@ impl Tenant {
                 &self.name,
                 m.user_id,
                 m.role_id.clone(),
+            )
+            .await?;
+        }
+
+        // D-G7: group bindings ride the same G-154 discipline — a dangling
+        // GroupRole resurrects at a NEW level when a same-named role is
+        // re-created (a silent mass role-delta). Bindings die with the role.
+        // This is the ONLY group concept role.rs ever sees.
+        let group_bindings: Vec<crate::group::GroupRole> = crate::group::GroupRole::filter(
+            crate::group::GroupRole::fields()
+                .role_id()
+                .eq(name.to_string())
+                .and(crate::group::GroupRole::fields().tenant_id().eq(&self.name)),
+        )
+        .exec(&mut self.database)
+        .await?;
+        for b in group_bindings {
+            crate::group::GroupRole::delete_by_tenant_id_and_group_id_and_role_id(
+                &mut self.database,
+                &self.name,
+                &b.group_id,
+                &b.role_id,
             )
             .await?;
         }
