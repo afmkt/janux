@@ -1126,6 +1126,9 @@ mod tests {
             roles: HashSet::new(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         crate::jwt::jwt_authenticate(
             TEST_ISSUER,
@@ -1245,6 +1248,9 @@ mod tests {
                 roles: HashSet::from(["admin".to_string()]),
                 groups: Vec::new(),
                 typ: None,
+                scope: None,
+                jti: None,
+                client_id: None,
             },
             expect_mfa: false,
             domain: DOMAIN.to_string(),

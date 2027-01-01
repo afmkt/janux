@@ -571,6 +571,9 @@ async fn handle_client_credentials(
         // Machine principal: no group membership, no paths claim (D-G3).
         groups: Vec::new(),
         typ: None,
+        scope: None,
+        jti: None,
+        client_id: None,
     };
     // G-90: a machine client may request a SHORTER principal lifetime;
     // the 90-day constant is the ceiling (the G-123 kill-chain marker
@@ -7682,6 +7685,9 @@ mod tests {
                         roles: std::collections::HashSet::new(),
                         groups: Vec::new(),
                         typ: None,
+                        scope: None,
+                        jti: None,
+                        client_id: None,
                     },
                     &key,
                     15,

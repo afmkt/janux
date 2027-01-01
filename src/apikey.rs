@@ -472,6 +472,9 @@ impl Tenant {
             roles: roles.clone(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (token, _secs, _row_id) = self
             .rotate_labelled_row(label, &issuer, &row.domain_id, &identity, Some(lifetime), &roles)
@@ -608,6 +611,9 @@ impl Tenant {
             roles: stored_roles.clone(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (token, secs, row_id) = self
             .rotate_labelled_row(
@@ -873,6 +879,9 @@ pub async fn mint(req: &mut Request, depot: &mut Depot, res: &mut Response) {
             roles: v.jwt_data.roles.clone(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         }),
         Err(_) => None,
     };
@@ -1444,6 +1453,9 @@ pub async fn admin_mint(req: &mut Request, depot: &mut Depot, res: &mut Response
         roles: roles.clone(),
         groups: Vec::new(),
         typ: None,
+        scope: None,
+        jti: None,
+        client_id: None,
     };
     crate::audit::record_target_detail(res, "credential", "mint", &format!("user={label}"));
     // 5. Label (D3): REQUIRED, trimmed — as the self mint.
@@ -1709,6 +1721,9 @@ mod tests {
                 roles: api_roles.clone(),
                 groups: Vec::new(),
                 typ: None,
+                scope: None,
+                jti: None,
+                client_id: None,
             };
             let (jwt, secs) = tenant
                 .mint_api_key(
@@ -1821,6 +1836,9 @@ mod tests {
                 roles: api_roles.clone(),
                 groups: Vec::new(),
                 typ: None,
+                scope: None,
+                jti: None,
+                client_id: None,
             };
             let (jwt, secs) = tenant
                 .mint_api_key(
@@ -1990,6 +2008,9 @@ mod tests {
             roles: roles("user", &[]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         }
     }
 
@@ -2203,6 +2224,9 @@ mod tests {
                 roles: roles("admin", &[]),
                 groups: Vec::new(),
                 typ: None,
+                scope: None,
+                jti: None,
+                client_id: None,
             },
             expect_mfa: false,
             domain: "localhost".to_string(),

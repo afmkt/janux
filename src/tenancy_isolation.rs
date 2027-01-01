@@ -100,6 +100,9 @@ fn admin_caller_a(user_id: uuid::Uuid) -> Caller {
         roles: HashSet::from(["admin".to_string()]),
         groups: Vec::new(),
         typ: None,
+        scope: None,
+        jti: None,
+        client_id: None,
     })
 }
 

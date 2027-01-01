@@ -3210,6 +3210,9 @@ mod tests {
             roles: HashSet::from(["deployer".to_string()]),
             groups: vec!["Company/Backend".to_string()],
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let json = serde_json::to_string(&d).expect("serialize");
         assert!(json.contains("\"groups\""), "non-empty groups serialize: {json}");

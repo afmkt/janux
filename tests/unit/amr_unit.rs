@@ -135,6 +135,9 @@ fn jwt_data(mfa: HashSet<String>) -> JwtData {
         roles: ["user"].iter().map(|s| s.to_string()).collect(),
         groups: Vec::new(),
         typ: None,
+        scope: None,
+        jti: None,
+        client_id: None,
     }
 }
 

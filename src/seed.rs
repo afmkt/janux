@@ -491,6 +491,9 @@ impl ApiKeySeedDTO {
             roles: roles.clone(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         // Fresh labels mint; expired own-labels rotate in place from the
         // stored token's own claims (D3). The pre-checked state above means

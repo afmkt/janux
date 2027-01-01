@@ -178,12 +178,27 @@ pub struct JwtData {
     /// tokens verify unchanged and `serde(default)` keeps them deserializable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typ: Option<String>,
+    /// OIDC scope string (bearer access tokens); None for sessions/keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Token jti (bearer access tokens); None for sessions/keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
+    /// Registered client_id the token was minted for (OIDC flows); None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 /// The payload `typ` marker stamped on a long-lived API key (see
 /// `apikey::mint`). An API key is a session JWT carrying this marker; every
 /// accept/reject path discriminates on it via `TokenPayload::typ()`.
 pub const API_KEY_TYP: &str = "api_key+jwt";
+
+/// Informational marker on OIDC access tokens (paths 5-7). Read by no gate (U11).
+// Stamped by the OIDC access-token mint paths, which migrate onto it in the
+// follow-up unification tasks; the allow keeps clippy `-D warnings` green until then.
+#[allow(dead_code)]
+pub const OIDC_ACCESS_TYP: &str = "oidc_access+jwt";
 
 pub trait TokenPayload {
     fn bound_domain(&self) -> Option<&str>;
@@ -372,6 +387,9 @@ impl Tenant {
             roles: HashSet::from_iter(roles.into_iter().map(|a| a.id)),
             groups,
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let jwt = jwt_authenticate(
             issuer,
@@ -422,6 +440,9 @@ impl Tenant {
             roles,
             groups: session.groups.clone(),
             typ: Some(API_KEY_TYP.to_string()),
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let jwt = jwt_authenticate(
             issuer,
@@ -2635,6 +2656,9 @@ mod tests {
             roles: HashSet::new(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let token = crate::jwt::jwt_authenticate(
             TEST_ISSUER,
@@ -2682,6 +2706,9 @@ mod tests {
             roles: HashSet::new(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let token = crate::jwt::jwt_authenticate(
             TEST_ISSUER,
@@ -2762,6 +2789,128 @@ mod tests {
             key.private_pem().expect("legacy fallback"),
             pem,
             "a plaintext row must load unchanged"
+        );
+    }
+
+    /// R7: a token minted before the `JwtData` superset existed carries no
+    /// `scope`/`jti`/`client_id` on the wire. `serde(default)` must keep it
+    /// verifiable at the session-validation surface, with the new fields
+    /// reading as `None`.
+    #[tokio::test]
+    async fn pre_superset_tokens_still_validate() {
+        let _gate = crate::test_gate::store().await;
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let key = tenant.current_key(DOMAIN).expect("signing key");
+        // The pre-superset wire shape: none of the new fields present.
+        let payload = serde_json::json!({
+            "user": "u1",
+            "username": "alice",
+            "domain": DOMAIN,
+            "mfa": [],
+            "roles": ["user"],
+        });
+        let token = crate::jwt::jwt_authenticate(
+            TEST_ISSUER,
+            "u1",
+            &payload,
+            &key,
+            15,
+            crate::jwt::JwtOidcParams {
+                client_id: DOMAIN.to_string(),
+                nonce: None,
+                amr: None,
+                acr: None,
+                access_token: None,
+                auth_time: None,
+            },
+        )
+        .expect("mint pre-superset token");
+
+        let decision = match crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            TEST_ISSUER,
+            DOMAIN,
+            &token,
+            crate::utils::ValidateOpts::default(),
+        )
+        .await
+        {
+            Ok(d) => d,
+            Err(e) => panic!("pre-superset token must still validate: {e}"),
+        };
+        let data = decision.claims.data;
+        assert!(data.scope.is_none(), "scope must default to None");
+        assert!(data.jti.is_none(), "jti must default to None");
+        assert!(data.client_id.is_none(), "client_id must default to None");
+    }
+
+    /// R1: the superset fields round-trip through the single encoder and
+    /// appear on the wire only when set (`skip_serializing_if`), so session
+    /// and API-key tokens keep their existing wire shape.
+    #[tokio::test]
+    async fn jwt_data_superset_round_trips() {
+        let _gate = crate::test_gate::store().await;
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let key = tenant.current_key(DOMAIN).expect("signing key");
+        let mut data = JwtData {
+            user: "u1".into(),
+            username: "alice".into(),
+            domain: DOMAIN.into(),
+            mfa: HashSet::new(),
+            roles: HashSet::from(["user".to_string()]),
+            groups: Vec::new(),
+            typ: None,
+            scope: Some("openid profile".into()),
+            jti: Some("jti-abc".into()),
+            client_id: Some("client-a".into()),
+        };
+        let token = crate::jwt::jwt_authenticate(
+            TEST_ISSUER,
+            "u1",
+            &data,
+            &key,
+            15,
+            crate::jwt::JwtOidcParams {
+                client_id: "client-a".to_string(),
+                nonce: None,
+                amr: None,
+                acr: None,
+                access_token: None,
+                auth_time: None,
+            },
+        )
+        .expect("mint superset token");
+
+        let decoded = crate::jwt::jwt_decode::<JwtData>(
+            &token,
+            crate::jwt::VERIFICATION_GRACE_MINUTES,
+            &mut tenant,
+        )
+        .await
+        .expect("decode superset token");
+        let claims = decoded.claims.data;
+        assert_eq!(claims.scope.as_deref(), Some("openid profile"));
+        assert_eq!(claims.jti.as_deref(), Some("jti-abc"));
+        assert_eq!(claims.client_id.as_deref(), Some("client-a"));
+
+        // Wire JSON carries the keys when set...
+        let wire = serde_json::to_value(&data).expect("serialize superset JwtData");
+        assert_eq!(wire["scope"], "openid profile");
+        assert_eq!(wire["jti"], "jti-abc");
+        assert_eq!(wire["client_id"], "client-a");
+
+        // ...and omits them when None (the session/API-key wire shape).
+        data.scope = None;
+        data.jti = None;
+        data.client_id = None;
+        let wire = serde_json::to_value(&data).expect("serialize session JwtData");
+        assert!(wire.get("scope").is_none(), "scope omitted when None");
+        assert!(wire.get("jti").is_none(), "jti omitted when None");
+        assert!(
+            wire.get("client_id").is_none(),
+            "client_id omitted when None"
         );
     }
 
@@ -2937,6 +3086,9 @@ mod tests {
             roles: roles.iter().map(|s| s.to_string()).collect(),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         })
     }
 
@@ -3794,6 +3946,9 @@ mod tests {
                     roles: HashSet::new(),
                     groups: Vec::new(),
                     typ: None,
+                    scope: None,
+                    jti: None,
+                    client_id: None,
                 },
                 &key,
                 15,
@@ -5191,6 +5346,9 @@ mod tests {
             roles: HashSet::from(["user".to_string(), "admin".to_string()]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (jwt, secs) = tenant
             .mint_api_key(
@@ -5270,6 +5428,9 @@ mod tests {
             roles: HashSet::from(["user".to_string()]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (jwt, _) = tenant
             .mint_api_key(TEST_ISSUER, DOMAIN, &session, None, HashSet::new())
@@ -5305,6 +5466,9 @@ mod tests {
             roles: HashSet::from(["user".to_string()]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (jwt, _) = tenant
             .mint_api_key(TEST_ISSUER, DOMAIN, &session, None, HashSet::new())
@@ -5351,6 +5515,9 @@ mod tests {
             roles: HashSet::from(["user".to_string()]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let (jwt, _) = tenant
             .mint_api_key(TEST_ISSUER, DOMAIN, &session, None, HashSet::new())
@@ -5395,6 +5562,9 @@ mod tests {
             roles: HashSet::from(["user".to_string()]),
             groups: Vec::new(),
             typ: None,
+            scope: None,
+            jti: None,
+            client_id: None,
         };
         let roles = HashSet::from(["user".to_string()]);
         let (jwt, secs) = tenant
