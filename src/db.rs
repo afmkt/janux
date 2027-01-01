@@ -195,9 +195,6 @@ pub struct JwtData {
 pub const API_KEY_TYP: &str = "api_key+jwt";
 
 /// Informational marker on OIDC access tokens (paths 5-7). Read by no gate (U11).
-// Stamped by the OIDC access-token mint paths, which migrate onto it in the
-// follow-up unification tasks; the allow keeps clippy `-D warnings` green until then.
-#[allow(dead_code)]
 pub const OIDC_ACCESS_TYP: &str = "oidc_access+jwt";
 
 pub trait TokenPayload {
@@ -409,6 +406,49 @@ impl Tenant {
         )?;
         crate::ops::token_issued("session");
         Ok(jwt)
+    }
+
+    /// OIDC-family payload assembly (R5/U6) — the twin of
+    /// [`Self::authenticate_jwt_by_id`] for bearer access tokens: the same
+    /// deactivated-user boundary and the same role/group/label source
+    /// (everything re-derives at every mint, G-128 posture), stamped with
+    /// [`OIDC_ACCESS_TYP`] and echoing the `scope`/`jti`/`client_id`
+    /// superset fields. The caller owns the envelope (`iss`/`aud`/`exp`/…)
+    /// and signs through `crate::jwt::jwt_authenticate`.
+    pub async fn oidc_token_data(
+        &mut self,
+        user_id: uuid::Uuid,
+        domain: &str,
+        mfa: &HashSet<String>,
+        scope: &str,
+        jti: &str,
+        client_id: &str,
+    ) -> Result<JwtData> {
+        let user = self.user_by_id(user_id).await?;
+        // D2: the transitional `username` claim carries the DERIVED label,
+        // exactly as the session path does — `sub` (the UUID) is the only
+        // security input.
+        let label = self.get_username(&user).await;
+        // boundary: mirrors the session path — a deactivated user cannot
+        // mint a NEW token from a parked code, an approved device entry, or
+        // a refresh. Already-issued tokens are left to expire on their own.
+        if !user.active {
+            return Err(anyhow::anyhow!("user '{label}' is deactivated"));
+        }
+        let roles = self.effective_roles(user.id).await?;
+        let groups = self.group_name_paths(user.id).await.unwrap_or_default();
+        Ok(JwtData {
+            user: user.id.to_string(),
+            username: label,
+            mfa: mfa.clone(),
+            domain: domain.to_string(),
+            roles: HashSet::from_iter(roles.into_iter().map(|r| r.id)),
+            groups,
+            typ: Some(OIDC_ACCESS_TYP.to_string()),
+            scope: Some(scope.to_string()),
+            jti: Some(jti.to_string()),
+            client_id: Some(client_id.to_string()),
+        })
     }
 
     /// Mint a long-lived API key: a session-shaped JWT stamped with
@@ -5879,6 +5919,66 @@ mod tests {
         assert!(
             !rebuilt.router.contains_key("held.test"),
             "pending domains are never rebuilt into the router"
+        );
+    }
+
+    /// R5/U6: the OIDC-family assembly is the session-mint twin — same
+    /// deactivated-user boundary, same role/group/label source — stamped
+    /// with `OIDC_ACCESS_TYP` and echoing the scope/jti/client_id superset.
+    #[tokio::test]
+    async fn oidc_token_data_assembles_session_parity() {
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        tenant
+            .role_create(&bootstrap, "user", 0)
+            .await
+            .expect("role");
+        tenant
+            .user_add_role(&bootstrap, "alice", "user")
+            .await
+            .expect("grant");
+        // A derived label needs a credential: the oldest email wins.
+        tenant
+            .email_create("alice", "alice@example.com")
+            .await
+            .expect("email attach");
+        let alice = tenant.user("alice").await.expect("alice");
+
+        let mfa: HashSet<String> = HashSet::new();
+        let jti = uuid::Uuid::new_v4().to_string();
+        let data = tenant
+            .oidc_token_data(alice.id, DOMAIN, &mfa, "openid profile", &jti, "client-a")
+            .await
+            .expect("assembly");
+
+        assert_eq!(data.user, alice.id.to_string());
+        assert_eq!(data.domain, DOMAIN);
+        assert!(
+            data.roles.contains("user"),
+            "effective role ids ride the token: {:?}",
+            data.roles
+        );
+        assert_eq!(
+            data.username, "alice@example.com",
+            "username is the DERIVED label (oldest email), not the stored name"
+        );
+        assert_eq!(data.typ.as_deref(), Some(OIDC_ACCESS_TYP));
+        assert_eq!(data.scope.as_deref(), Some("openid profile"));
+        assert_eq!(data.jti.as_deref(), Some(jti.as_str()));
+        assert_eq!(data.client_id.as_deref(), Some("client-a"));
+
+        // boundary: the deactivated-user refusal mirrors the session path.
+        tenant
+            .user_deactivate_by_id(&bootstrap, alice.id)
+            .await
+            .expect("deactivate");
+        assert!(
+            tenant
+                .oidc_token_data(alice.id, DOMAIN, &mfa, "openid", &jti, "client-a")
+                .await
+                .is_err(),
+            "a deactivated user must not assemble OIDC token data"
         );
     }
 }

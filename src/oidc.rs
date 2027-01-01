@@ -2760,6 +2760,21 @@ async fn handle_auth_code(
         token_error(res, StatusCode::BAD_REQUEST, "invalid_grant", &e);
         return;
     }
+    // The mint assembly keys on the surrogate UUID. require_active_user has
+    // already refused unparseable ids, so the Err arm is unreachable — kept
+    // fail-closed regardless.
+    let user_uuid = match uuid::Uuid::parse_str(&user_id) {
+        Ok(id) => id,
+        Err(_) => {
+            token_error(
+                res,
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Authorization code entry is malformed",
+            );
+            return;
+        }
+    };
     let scope = entry["scope"].as_str().unwrap_or_default().to_string();
     let nonce = entry["nonce"].as_str().map(String::from);
     let jti = entry["jti"]
@@ -2837,10 +2852,22 @@ async fn handle_auth_code(
     // the refresh family stays bound to its 30-day window.
     let access_minutes = crate::utils::clamped_token_lifetime_minutes(params.lifetime, 60);
 
-    let at_data = OidcAccessTokenData {
-        scope: scope.clone(),
-        jti: jti.clone(),
-        client_id: client.id.clone(),
+    // R5/U6: the access token rides the unified JwtData shape — the session
+    // assembly (deactivated-user boundary, derived label, effective roles,
+    // group paths) stamped with OIDC_ACCESS_TYP and echoing the
+    // scope/jti/client_id superset. The helper re-resolves the user, so this
+    // assembly cannot drift from the re-check above.
+    let at_data = match tenant
+        .oidc_token_data(user_uuid, domain, &mfa, &scope, &jti, client.id.as_str())
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            // Deactivated or deleted between the re-check above and here —
+            // fail closed, exactly like the re-check itself.
+            token_error(res, StatusCode::BAD_REQUEST, "invalid_grant", &e.to_string());
+            return;
+        }
     };
     let access_token = match jwt_authenticate(
         issuer,
@@ -2849,7 +2876,8 @@ async fn handle_auth_code(
         &key,
         access_minutes,
         JwtOidcParams {
-            client_id: client.id.clone(),
+            // R3: aud honors the client's aud_is_domain column.
+            client_id: aud_from_client(client, domain),
             nonce: None,
             amr: amr.clone(),
             acr: acr.clone(),
@@ -7318,6 +7346,76 @@ mod tests {
             "a deactivated user must not receive tokens: {body}"
         );
         assert_eq!(body["error"], "invalid_grant");
+    }
+
+    /// R5/U6 + R3: the auth-code exchange mints its access token through
+    /// the unified `JwtData` assembly — the real minted token from the
+    /// exchange response, decoded, not a hand-built struct: request domain,
+    /// the user's effective roles, the `OIDC_ACCESS_TYP` stamp, `aud`
+    /// honoring the client's `aud_is_domain` column, and the
+    /// scope/jti/client_id superset echoed.
+    #[tokio::test]
+    async fn auth_code_access_token_carries_unified_shape() {
+        let (state, _tmp) = revoke_test_env().await;
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("alice").await.expect("user");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            tenant
+                .role_create(&bootstrap, "user", 0)
+                .await
+                .expect("role");
+            tenant
+                .user_add_role(&bootstrap, "alice", "user")
+                .await
+                .expect("grant");
+            tenant.user("alice").await.expect("alice").id.to_string()
+        };
+        let service = device_service(state.clone());
+
+        seed_auth_code("code-shape", &alice_id).await;
+        let (status, body) = post_token(
+            &service,
+            "grant_type=authorization_code&code=code-shape&client_id=client-a&client_secret=secret-a",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "exchange must succeed: {body}");
+        let access_token = body["access_token"]
+            .as_str()
+            .expect("access_token in the response")
+            .to_string();
+
+        // client-a registers with aud_is_domain = true, so the expected aud
+        // is the tenant domain — derived from the client row, not assumed.
+        let expected_aud = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let client = tenant.oauth2client_get("client-a").await.expect("client");
+            aud_from_client(&client, "localhost")
+        };
+        let claims = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            crate::jwt::jwt_decode::<crate::db::JwtData>(
+                &access_token,
+                crate::jwt::VERIFICATION_GRACE_MINUTES,
+                &mut tenant,
+            )
+            .await
+            .expect("the minted access token must decode as JwtData")
+        };
+
+        assert_eq!(claims.claims.aud, expected_aud);
+        assert_eq!(claims.claims.sub, alice_id);
+        let data = &claims.claims.data;
+        assert_eq!(data.domain, "localhost");
+        assert!(
+            data.roles.contains("user"),
+            "alice's effective role rides the token: {:?}",
+            data.roles
+        );
+        assert_eq!(data.typ.as_deref(), Some(crate::db::OIDC_ACCESS_TYP));
+        assert_eq!(data.scope.as_deref(), Some("openid"));
+        assert!(data.jti.as_deref().is_some_and(|j| !j.is_empty()));
+        assert_eq!(data.client_id.as_deref(), Some("client-a"));
     }
 
     /// regression G-142: replaying a consumed authorization code must
