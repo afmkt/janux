@@ -1356,18 +1356,36 @@ mod tests {
         );
     }
 
-    /// A request with no usable host at all still 404s — the skeleton needs
-    /// at least a Host header to derive an issuer from.
+    /// A request with no usable host at all still 404s — no Host header AND
+    /// no authority on the request URI. (h2/h3 carry the host as
+    /// `:authority`, surfaced as an absolute-form URI — that shape is the
+    /// skeleton case below, not a 404.)
     #[tokio::test]
     async fn discovery_without_host_is_not_found() {
         let service = public_service(empty_state().await);
-        let res = service
+        let mut req = get_from("203.0.113.34:5000", "/.well-known/openid-configuration");
+        *req.uri_mut() = "/.well-known/openid-configuration".parse().unwrap();
+        let res = service.handle(req).await;
+        assert_eq!(res.status_code, Some(StatusCode::NOT_FOUND));
+    }
+
+    /// h2/h3 shape: NO Host header — the client's host arrives as
+    /// `:authority` (get_from's absolute-form URI stands in for it).
+    /// Discovery must answer with the unprovisioned-host skeleton instead
+    /// of 404ing — the regression that broke the login page over HTTP/2.
+    #[tokio::test]
+    async fn discovery_h2_style_request_without_host_header_gets_skeleton() {
+        use salvo::test::ResponseExt;
+        let service = public_service(empty_state().await);
+        let mut res = service
             .handle(get_from(
                 "203.0.113.34:5000",
                 "/.well-known/openid-configuration",
             ))
             .await;
-        assert_eq!(res.status_code, Some(StatusCode::NOT_FOUND));
+        assert_eq!(res.status_code, Some(StatusCode::OK));
+        let doc: serde_json::Value = res.take_json().await.expect("json body");
+        assert_eq!(doc["janux_provisioned"], serde_json::json!(false));
     }
 
     /// JWKS for an unprovisioned host stays a valid, empty key set — the

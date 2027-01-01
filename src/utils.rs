@@ -382,9 +382,20 @@ fn strip_default_port<'a>(host: &'a str, scheme: &str) -> &'a str {
 
 /// Client-visible host candidates in trust order: the proxy-forwarded host
 /// first (only when forwarding headers are trusted), then the raw `Host`
-/// header. Shared by tenant resolution ([`resolve_host`]) and the
-/// registration-free issuer derivation ([`raw_issuer`]) so both always see
-/// the same host the client used.
+/// header, then the request URI's authority. Shared by tenant resolution
+/// ([`resolve_host`]) and the registration-free issuer derivation
+/// ([`raw_issuer`]) so both always see the same host the client used.
+///
+/// The URI-authority fallback covers HTTP/2 and HTTP/3, which carry NO
+/// `Host` header: the client's host arrives as the `:authority` pseudo-header
+/// and the h2 stack surfaces it as an absolute-form request URI (scheme +
+/// authority + path). Without it, host-based resolution sees nothing on
+/// h2/h3 — discovery 404s, tenant lookup misses. The fallback is consulted
+/// only when no header supplied a host, so HTTP/1 behavior is unchanged.
+/// The trust model is unchanged too: `:authority` is client-supplied exactly
+/// like `Host`, and [`resolve_host`] still matches registered domains only.
+/// Userinfo is never a host — an authority carrying `@` is dropped rather
+/// than leaking into an issuer.
 fn host_candidates<'a>(req: &'a Request, state: &ServerState) -> Vec<&'a str> {
     let mut candidates: Vec<&'a str> = Vec::new();
     if state.trust_forwarded_headers
@@ -404,6 +415,18 @@ fn host_candidates<'a>(req: &'a Request, state: &ServerState) -> Vec<&'a str> {
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         && !host.is_empty()
+    {
+        candidates.push(host);
+    }
+    // h2/h3 carry no `Host` header — the client's host arrives as
+    // `:authority` and is surfaced as an absolute-form request URI. Consult
+    // it only when no header supplied a host, so HTTP/1 behavior is
+    // unchanged; drop userinfo-bearing authorities (never a host).
+    if candidates.is_empty()
+        && let Some(authority) = req.uri().authority()
+        && let host = authority.as_str()
+        && !host.is_empty()
+        && !host.contains('@')
     {
         candidates.push(host);
     }
@@ -1690,6 +1713,62 @@ mod tests {
             "/",
         );
         assert_eq!(get_domain(&req, &state), Some("tenant.example.com"));
+    }
+
+    // ── get_domain: HTTP/2 / HTTP/3 — no Host header, absolute-form URI ─────
+
+    #[tokio::test]
+    async fn domain_h2_authority_resolves_without_host_header() {
+        // h2/h3 requests carry no `Host` header: the h2 stack surfaces
+        // `:authority` as an absolute-form request URI. Tenant resolution
+        // must find the host there exactly as it would in the header —
+        // without it, discovery 404s and every lookup misses on h2.
+        let state = test_state(false, &["tenant.example.com"]).await;
+        let req = req_with(
+            None,
+            None,
+            None,
+            None,
+            "https://tenant.example.com/.well-known/openid-configuration",
+        );
+        assert_eq!(get_domain(&req, &state), Some("tenant.example.com"));
+    }
+
+    #[tokio::test]
+    async fn domain_h2_authority_with_port_resolves_bare_domain() {
+        let state = test_state(false, &["tenant.example.com"]).await;
+        let req = req_with(
+            None,
+            None,
+            None,
+            None,
+            "https://tenant.example.com:8443/path",
+        );
+        assert_eq!(get_domain(&req, &state), Some("tenant.example.com"));
+    }
+
+    #[tokio::test]
+    async fn domain_host_header_still_wins_over_uri_authority() {
+        // Both present (h1 absolute-form target): the Host header keeps
+        // steering resolution; the fallback is never consulted.
+        let state = test_state(false, &["tenant.example.com", "other.example.com"]).await;
+        let req = req_with(
+            Some("tenant.example.com"),
+            None,
+            None,
+            None,
+            "https://other.example.com/",
+        );
+        assert_eq!(get_domain(&req, &state), Some("tenant.example.com"));
+    }
+
+    #[tokio::test]
+    async fn domain_authority_with_userinfo_is_dropped() {
+        // An authority carrying userinfo is never a host: it must not match
+        // a registered domain, nor leak into a derived issuer.
+        let state = test_state(false, &["tenant.example.com"]).await;
+        let req = req_with(None, None, None, None, "https://user@tenant.example.com/");
+        assert_eq!(get_domain(&req, &state), None);
     }
 
     // ── get_jwt: Bearer first, canonical session cookie fallback (G-139) ──
