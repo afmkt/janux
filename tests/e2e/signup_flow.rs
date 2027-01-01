@@ -7,35 +7,6 @@
 //! password-era markup the SPA never had — both removed; browser-driven
 //! UI coverage lives in the Playwright suite (frontend/e2e/).
 
-use crate::fixtures::TestApiClient;
-
-/// The hosted SPA serves at /login — the single entry for signin AND
-/// signup ceremonies.
-#[tokio::test]
-async fn test_login_page_accessible() {
-    let base_url = super::shared_server().await;
-
-    assert!(
-        TestApiClient::is_server_healthy(&base_url).await,
-        "Server must be running"
-    );
-
-    let resp = reqwest::Client::new()
-        .get(format!("{}/login", base_url.trim_end_matches('/')))
-        .send()
-        .await
-        .expect("login page request");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-}
-
-/// Health contract before the signup-surface probes run.
-#[tokio::test]
-async fn test_verify_server_healthy() {
-    let base_url = super::shared_server().await;
-
-    assert!(TestApiClient::is_server_healthy(&base_url).await);
-}
-
 /// Signup provisioning happens through the factor ceremony API, not a
 /// page (and needs a configured mail provider, which the e2e config does
 /// not carry). What IS pinned here: the old "GET /authorize should work

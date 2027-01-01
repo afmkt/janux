@@ -364,4 +364,88 @@ mod tests {
         assert_eq!(plain, "legacy.plain.json");
         assert!(legacy);
     }
+
+    // ── Consolidated from tests/unit/crypto_unit.rs (G-137 suite): the
+    // same product functions, now living with the module they test. The
+    // process key is first-call-wins across the binary, so every test sets
+    // the all-zero convention key like the fixtures above. (The old file's
+    // `m8_strict_reads_...` test dissolved: marked-roundtrip and legacy
+    // fallback are covered above, and its tampered-ciphertext case hits the
+    // same GCM failure path as `marked_row_under_a_foreign_key_...`.)
+
+    #[test]
+    fn setup_rejects_invalid_keys_without_consuming_the_lock() {
+        // Validation runs BEFORE the OnceLock set, so these failures leave
+        // the process key unset and a later valid setup still succeeds.
+        assert!(
+            setup_encryption_key("not hex!!").is_err(),
+            "non-hex must be rejected"
+        );
+        assert!(setup_encryption_key("abcd").is_err(), "too short must fail");
+        assert!(
+            setup_encryption_key(&"0".repeat(62)).is_err(),
+            "31-byte key must be rejected (AES-256 needs exactly 32 bytes)"
+        );
+        assert!(
+            setup_encryption_key(&"0".repeat(66)).is_err(),
+            "33-byte key must be rejected"
+        );
+        // A valid setup afterwards proves the failures consumed nothing —
+        // harmless no-op if an earlier test already won the OnceLock.
+        let _ = setup_encryption_key(&"0".repeat(64));
+    }
+
+    #[test]
+    fn secrets_roundtrip_through_aes_gcm() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let long = "x".repeat(4096);
+        for secret in ["s3cret", "", "unicode: 密钥 🔑", long.as_str()] {
+            let ct = encrypt_secret(secret).expect("encrypt");
+            assert_ne!(ct, secret, "ciphertext must not be the plaintext");
+            assert_eq!(decrypt_secret(&ct).expect("decrypt"), secret);
+        }
+    }
+
+    #[test]
+    fn encryption_is_probabilistic_unique_nonces() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let cts: Vec<String> = (0..64)
+            .map(|_| encrypt_secret("same-secret").expect("encrypt"))
+            .collect();
+        let unique: std::collections::HashSet<&String> = cts.iter().collect();
+        assert_eq!(
+            unique.len(),
+            cts.len(),
+            "random nonce per encryption — identical ciphertexts would leak equality of secrets"
+        );
+    }
+
+    #[test]
+    fn tampered_or_malformed_ciphertext_is_rejected() {
+        let _ = setup_encryption_key(&"0".repeat(64));
+        let ct = encrypt_secret("payload").expect("encrypt");
+
+        // Flip one character of the base64 body (the auth tag covers it).
+        let mut chars: Vec<char> = ct.chars().collect();
+        let last = chars.len() - 1;
+        chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
+        let tampered: String = chars.into_iter().collect();
+        assert_ne!(tampered, ct);
+        assert!(
+            decrypt_secret(&tampered).is_err(),
+            "the AES-GCM auth tag must reject tampering"
+        );
+
+        assert!(
+            decrypt_secret("!!!not base64!!!").is_err(),
+            "non-base64 input must be rejected"
+        );
+        assert!(decrypt_secret("").is_err(), "empty input must be rejected");
+        // Valid base64, but shorter than the 12-byte nonce prefix.
+        let short = BASE64.encode(b"tiny");
+        assert!(
+            decrypt_secret(&short).is_err(),
+            "sub-nonce input must be rejected"
+        );
+    }
 }

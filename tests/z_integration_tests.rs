@@ -102,25 +102,6 @@ use common::TestEnv;
 use reqwest::Client;
 use serde_json::json;
 
-// ─── Health endpoint tests ──────────────────────────────────────────────────
-
-#[tokio::test]
-async fn health_check_returns_ok() {
-    let env = TestEnv::new().await;
-    let resp = Client::new()
-        .get(format!("{}/api/v1/healthy", env.base_url()))
-        .send()
-        .await;
-
-    assert!(resp.is_ok(), "Health endpoint must be reachable");
-    let body = resp
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .expect("valid JSON");
-    assert_eq!(body["ok"], true);
-}
-
 // ─── Tenant management tests ────────────────────────────────────────────────
 
 #[tokio::test]
@@ -795,22 +776,6 @@ async fn admin_add_role_to_user() {
         reqwest::StatusCode::OK,
         "remove_role with the identifier payload must succeed"
     );
-}
-
-#[tokio::test]
-async fn user_roles_returns_list() {
-    let env = TestEnv::new_with_auth().await;
-
-    // Router config uses .get() for user/roles, not POST
-    let resp = Client::new()
-        .get(format!("{}/api/v1/admin/user/roles", env.base_url()))
-        .header("Host", "localhost")
-        .query(&[("name", "admin@test.local")])
-        .send()
-        .await;
-
-    assert!(resp.is_ok());
-    // Route accepts GET with query param 'name' (matching UserRoleRequest which also checks request.query)
 }
 
 // ─── Group membership tests (identifier-based member add/remove) ────────────

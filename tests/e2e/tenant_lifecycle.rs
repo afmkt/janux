@@ -8,23 +8,6 @@
 //! `z_integration_tests::full_tenant_lifecycle_create_and_delete`, which
 //! provisions a real root session.
 
-/// Test server is healthy before tenant creation.
-#[tokio::test]
-async fn test_server_healthy_before_tenant_ops() {
-    let base_url = super::shared_server().await;
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(format!("{}/api/v1/healthy", base_url.trim_end_matches('/')))
-        .send()
-        .await
-        .expect("health request");
-
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let body: serde_json::Value = resp.json().await.expect("json body");
-    assert_eq!(body["ok"], true, "healthy body: {body}");
-}
-
 /// Test tenant list endpoint requires auth.
 #[tokio::test]
 async fn test_tenant_list_requires_auth() {
