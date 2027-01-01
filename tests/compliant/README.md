@@ -39,7 +39,7 @@ oidf/           driver + plan configs for the official OIDF suite
 ```sh
 cd auth/test/compliant
 uv sync
-uv run pytest                          # spawns janux (target/debug/janux) + mock Resend
+uv run pytest                          # spawns janux (JANUX_BIN, else target/release, else target/debug) + mock Resend
 uv run pytest tests_op/test_discovery.py -k "not authorize"   # subset
 uv run pytest --janux-url http://127.0.0.1:18092 --janux-domain conf.local  # attach mode
 ```

@@ -70,6 +70,17 @@ COPY --from=frontend /build/frontend/dist ./frontend/dist
 # the real dist copied above.
 RUN touch src/main.rs && cargo build --release
 
+# ── 4b. Export: the bare release binary, for CI ─────────────────────
+# `docker buildx build --target export --output type=local,dest=binary-out .`
+# extracts JUST the binary: the test tiers spawn it and the image-assembly
+# jobs (Dockerfile.release) wrap it — one compile per arch instead of a
+# separate debug build plus an in-container release build. `scratch` keeps
+# the export to the one file instead of the builder stage's whole
+# filesystem. Never the default target: plain `docker build .` still ends
+# at the runtime stage below.
+FROM scratch AS export
+COPY --from=builder /build/target/release/janux /janux
+
 # ── 5. Runtime ────────────────────────────────────────────────────
 FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
 # curl: HTTP health probes (image HEALTHCHECK + compose healthcheck hit

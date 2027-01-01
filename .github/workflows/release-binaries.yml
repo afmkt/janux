@@ -9,7 +9,9 @@
 #     cargo build --release   # → target/release/janux
 #     gh release upload v1.0.0 target/release/janux#janux-macos-arm64)
 #
-# Docker images are published independently by release-docker.yml.
+# Docker images are published by the CI suite workflow (.github/workflows/
+# ci.yml), merged from the old release-docker.yml: one tested release binary
+# per arch feeds both the test tiers and the image assembly.
 #
 # Triggered by version tags (v1.2.3); workflow_dispatch builds without
 # creating a GitHub Release (artifacts stay on the run).
@@ -189,7 +191,7 @@ jobs:
           generate_release_notes: true
           body: |
             ## Docker images (linux/amd64 + linux/arm64)
-            Published by the "Release Docker" workflow:
+            Published by the CI workflow (`.github/workflows/ci.yml`):
             - `docker pull ghcr.io/afmkt/janux:${{ github.ref_name }}`
             - Aliyun ACR (mainland China): `crpi-zuhwpd6fwca3b0fc.cn-shanghai.personal.cr.aliyuncs.com/afmkt/janux:${{ github.ref_name }}`
             (also tagged `latest` and short-SHA)

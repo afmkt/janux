@@ -114,7 +114,8 @@ protect → policy → handler stack.
 just compliant        # or: cd tests/compliant && uv run pytest -q
 ```
 
-Spawns `target/debug/janux` with a generated config and a mock Resend,
+Spawns the janux binary (`JANUX_BIN` → `target/release` → `target/debug`)
+with a generated config and a mock Resend,
 then runs black-box standards tests. See `tests/compliant/README.md` for
 the spec mapping and the (all-landed) server enablers. The external OIDF
 certification driver under `tests/compliant/oidf/` is manual.
@@ -122,12 +123,14 @@ certification driver under `tests/compliant/oidf/` is manual.
 ## CI
 
 `.github/workflows/ci.yml` runs: clippy (`-D warnings`) + OpenAPI
-drift check + frontend lint/test + in-module/unit suites (single-threaded) →
-integration → e2e → Playwright UI tests → conformance, plus `cargo audit`.
-(The `cargo fmt` step is currently commented out.) The Docker image build
-+ smoke test lives in the `release-docker` workflow. Release workflows
-re-run the lib/unit suite before publishing and smoke-test every artifact
-(G-135).
+drift check + frontend lint/test + in-module/unit suites → integration →
+e2e → Playwright UI tests → conformance, plus `cargo audit`. (The
+`cargo fmt` step is currently commented out.) The workflow also owns the
+Docker release (merged from the old `release-docker`): one release binary
+per arch feeds both the test tiers and the image assembly, and publishing
+waits for the full suite to go green — including on `v*` tags. Release
+workflows re-run the lib/unit suite before publishing and smoke-test every
+artifact (G-135).
 
 ## Adding tests
 

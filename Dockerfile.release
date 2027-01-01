@@ -1,0 +1,44 @@
+# Runtime-only image assembly for CI — the counterpart of the main
+# Dockerfile's runtime stage. Takes the release binary built once per arch
+# (main Dockerfile's `export` target, extracted with
+# `--output type=local,dest=binary-out`) and wraps it in the SAME runtime
+# environment: same pinned base digest, same non-root UID/GID, same
+# volume/healthcheck/config contract.
+#
+# KEEP IN SYNC with the main Dockerfile's runtime stage — a change there is
+# a change here.
+#
+# Locally you need the binary first:
+#   docker buildx build --target export --output type=local,dest=binary-out .
+#   docker build -f Dockerfile.release -t janux:dev .
+FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
+# curl: HTTP health probes (image HEALTHCHECK + compose healthcheck hit
+# /api/v1/health/ready)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 curl \
+    && rm -rf /var/lib/apt/lists/* \
+    # An IdP must not run as root. Fixed UID/GID (no login shell, no
+    # home) so volume ownership is portable across hosts.
+    && groupadd --gid 10001 janux \
+    && useradd --uid 10001 --gid janux --shell /usr/sbin/nologin --no-create-home janux \
+    && mkdir -p /app/data \
+    && chown -R janux:janux /app
+WORKDIR /app
+COPY --chmod=755 binary-out/janux /usr/local/bin/janux
+
+# Tenant DBs, signing keys and the revocation store live here (see the main
+# Dockerfile for the volume-ownership notes).
+VOLUME /app/data
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/v1/health/ready || exit 1
+
+USER janux
+
+# Config is bind-mounted at /app/config (a directory, not a single file) and
+# selected explicitly: `janux --config /app/config/janux.toml` (the image CMD
+# is plain `janux`, which loads ./janux.toml from the working dir). Mounted
+# config files must be readable by UID 10001.
+CMD ["janux"]

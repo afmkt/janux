@@ -14,7 +14,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -276,11 +276,14 @@ export interface Harness {
 }
 
 function binPath(): string {
-    // Overridable so CI can point at a freshly compiled artifact; falls back to
-    // the local debug build (the same binary the Rust e2e tier spawns).
+   // Overridable so CI can point at a freshly compiled artifact; falls back
+   // to a local release build, then the debug build — the same resolution
+   // order as the Rust harness's `janux_binary()`.
    const fromEnv = process.env.JANUX_BIN;
    if (fromEnv) return fromEnv;
    // The harness runs from `frontend/`; the binary is at the repo root.
+   const release = join(REPO_ROOT, 'target', 'release', 'janux');
+   if (existsSync(release)) return release;
    return join(REPO_ROOT, 'target', 'debug', 'janux');
 }
 

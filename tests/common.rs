@@ -368,10 +368,20 @@ fn pick_port(config: &TestConfig) -> u16 {
     panic!("No available port found in range");
 }
 
-/// The janux binary path, building it on demand — every subprocess-based
-/// test (the shared suite server, cold subcommands like `rekey`) goes
-/// through here so a fresh checkout never fails on a missing binary.
+/// The janux binary path. Resolution order: `JANUX_BIN` (CI points this at
+/// the `janux-build` artifact — one release binary shared by the test tiers
+/// and the image assembly), then a local release build, then the debug
+/// build. The last two build on demand so a fresh checkout never fails on a
+/// missing binary; every subprocess-based test (the shared suite server, cold
+/// subcommands like `rekey`) goes through here.
 pub fn janux_binary() -> std::path::PathBuf {
+    if let Ok(from_env) = std::env::var("JANUX_BIN") {
+        return std::path::PathBuf::from(from_env);
+    }
+    let release = std::path::PathBuf::from("./target/release/janux");
+    if release.exists() {
+        return release;
+    }
     let bin = std::path::PathBuf::from("./target/debug/janux");
     if !bin.exists() {
         std::process::Command::new("cargo")

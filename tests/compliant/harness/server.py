@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -9,20 +10,37 @@ import httpx
 from .config import ServerSpec
 
 AUTH_DIR = Path(__file__).resolve().parents[3]
-JANUX_BIN = AUTH_DIR / "target" / "debug" / "janux"
+JANUX_BIN_RELEASE = AUTH_DIR / "target" / "release" / "janux"
+JANUX_BIN_DEBUG = AUTH_DIR / "target" / "debug" / "janux"
+
+
+def _binary_path() -> Path:
+    """JANUX_BIN env (CI points this at the janux-build artifact) → local
+    release build → local debug build — the same resolution order as the Rust
+    harness's ``janux_binary()``."""
+    from_env = os.environ.get("JANUX_BIN")
+    if from_env:
+        return Path(from_env)
+    for candidate in (JANUX_BIN_RELEASE, JANUX_BIN_DEBUG):
+        if candidate.exists():
+            return candidate
+    return JANUX_BIN_DEBUG
 
 
 def ensure_binary(build: bool = True) -> Path:
-    if JANUX_BIN.exists():
-        return JANUX_BIN
+    bin_path = _binary_path()
+    if bin_path.exists():
+        return bin_path
     if not build:
-        raise FileNotFoundError(f"{JANUX_BIN} missing; run `cargo build --bin janux` in {AUTH_DIR}")
+        raise FileNotFoundError(
+            f"{bin_path} missing; run `cargo build --bin janux` in {AUTH_DIR}"
+        )
     subprocess.run(
         ["cargo", "build", "--bin", "janux"],
         cwd=AUTH_DIR,
         check=True,
     )
-    return JANUX_BIN
+    return bin_path
 
 
 class JanuxServer:

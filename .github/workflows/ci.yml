@@ -1,8 +1,29 @@
 name: Janux Auth CI - Test Suite
 
+# Test suite AND the Docker release pipeline in one run (release-docker.yml
+# was merged in): GitHub artifacts cannot cross workflow boundaries, so the
+# image build reuses what the test phase already produced — the SAME release
+# binary the test tiers spawn (built once per arch via the Dockerfile
+# `export` target, inside rust:bookworm so its glibc matches the runtime
+# image). Publishing still waits for the full suite, so every published
+# image — including `v*` tags, which the old workflow_run path never tested
+# — is a tested commit.
+#
+# Image registries:
+#   - GitHub Container Registry (ghcr.io) — public pulls, built-in
+#     GITHUB_TOKEN (`packages: write`, set per job below).
+#   - Aliyun ACR — reliable pulls from mainland China. Requires repo
+#     secrets ALIYUN_USERNAME / ALIYUN_PASSWORD (ACR fixed password).
+#
+# NOTE: the first time the Docker jobs push, GHCR may create a package as
+# PRIVATE. Make it public once:
+#   github.com/users/afmkt/packages/container/janux/settings
+#   → Change visibility → Public
+
 on:
   push:
     branches: [main, develop]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -17,10 +38,17 @@ env:
   # No debug info in CI: full debuginfo for this dependency tree exceeds
   # the ~14GB disk of standard GitHub runners ("No space left on device").
   CARGO_PROFILE_DEV_DEBUG: 0
+  # Docker release targets (see the docker-* jobs at the bottom).
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  ALIYUN_REGISTRY: crpi-zuhwpd6fwca3b0fc.cn-shanghai.personal.cr.aliyuncs.com
+  ALIYUN_IMAGE: crpi-zuhwpd6fwca3b0fc.cn-shanghai.personal.cr.aliyuncs.com/afmkt/janux
 
 # One run per branch/PR: superseded pushes and PR updates cancel their
 # in-progress run instead of burning runner minutes to completion (the
-# newest run tests the newest commit, so the older result is moot).
+# newest run tests the newest commit, so the older result is moot). Note
+# this also cancels an in-flight Docker publish on a newer push — the next
+# run republishes `latest` from the newer commit, which is the intent.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -36,6 +64,7 @@ jobs:
   lint:
     name: Clippy (lint)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -64,14 +93,40 @@ jobs:
       - name: Clippy lint check
         run: JANUX_INTERNAL_TESTS=1 cargo clippy --all-targets --all-features -- -D warnings
 
-  # ═══════════════ UNIT TESTS ═══════════════
+  # ═══════════════ BUILD ARTIFACT ═══════════════
+  #
+  # CI-speedup A: everything that produces the `janux-build` artifact —
+  # OpenAPI contract + drift check, frontend build, the binary, upload —
+  # used to run serially INSIDE unit-tests, work the unit tests never
+  # consume. All four downstream test jobs idled behind it. This job owns
+  # that pipeline and runs fully parallel with unit-tests; the downstream
+  # jobs `need` both, so the artifact is ready by the time the test gate
+  # clears. Division of labour: THIS job regenerates the contract from the
+  # backend and fails on drift (the H11 gate); unit-tests builds its dist
+  # from the committed client instead, since its tests only need a valid
+  # dist, not a fresh one.
+  #
+  # RELEASE ONLY: the artifact binary is a release build, compiled ONCE per
+  # push and shared by everything — the test tiers spawn it (JANUX_BIN) and
+  # docker-amd64 assembles the image from this same artifact. No debug
+  # build, no second in-container compile for the image.
 
-  unit-tests:
-    name: Unit Tests
+  build-artifact:
+    name: Build janux artifact (contract + frontend + release binary)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # registry layer cache push
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -82,19 +137,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
-
-      # frontend/dist is embedded by rust-embed, which checks the folder's
-      # EXISTENCE at compile time — even in debug (verified: `cargo build
-      # --bin openapi` errors with "no method `get` for `Assets`" when dist is
-      # absent, because the openapi binary re-includes src/pages.rs). The spec
-      # generation never reads the embedded assets, so an empty placeholder is
-      # enough to satisfy the compile; the real dist is built from the freshly
-      # generated client, below.
-      - uses: actions/setup-node@v5
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend deps
         working-directory: frontend
@@ -120,8 +162,9 @@ jobs:
           }
 
       # Build the frontend from the freshly generated client (generate-then-
-      # consume): this replaces the empty dist placeholder above. janux embeds
-      # this dist via rust-embed, so it must precede `cargo build --bin janux`.
+      # consume): janux embeds a dist via rust-embed, and the drift check +
+      # lint/vitest below all consume this tree. (The release binary embeds
+      # the CONTAINER's freshly generated dist — see the export build below.)
       - name: Build frontend
         working-directory: frontend
         run: npm run build
@@ -136,6 +179,96 @@ jobs:
         working-directory: frontend
         run: npm run test
 
+      # The release binary, via the Dockerfile `export` target:
+      #   - compiled inside rust:bookworm, so the binary's glibc matches the
+      #     debian-bookworm runtime image (a runner-native build on glibc
+      #     2.39 could emit symbols the bookworm runtime lacks);
+      #   - `scratch`-stage export with `type=local` keeps the output to the
+      #     single binary instead of the builder stage's whole filesystem;
+      #   - registry layer cache in GHCR (no 10GB GHA-cache cap, shared
+      #     across branches/tags — the same buildcache tag the old
+      #     release-docker pipeline used, so the cache carries over): only
+      #     the janux crate recompiles when sources change; deps rebuild only
+      #     when Cargo.toml/lock do.
+      # Fork PRs get a read-only token: no login, no cache (cold build)
+      # rather than a failing cache push.
+      - name: Login to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build release binary (Dockerfile export target)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: export
+          platforms: linux/amd64
+          # ACR Personal Edition rejects buildx attestation manifests
+          # (application/vnd.oci.empty.v1+json) — disable them.
+          provenance: false
+          sbom: false
+          cache-from: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache-amd64', env.REGISTRY, env.IMAGE_NAME) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache-amd64,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
+          outputs: type=local,dest=binary-out
+
+      - name: Upload janux build (release binary + embedded frontend)
+        uses: actions/upload-artifact@v5
+        with:
+          name: janux-build
+          path: |
+            binary-out/janux
+            frontend/dist
+          if-no-files-found: error
+
+  # ═══════════════ UNIT TESTS ═══════════════
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies (libsqlite3, openssl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci
+
+      # CI-speedup B (revised): the unit suite READS the embedded assets at
+      # runtime — the email-template and page-serving tests fail against an
+      # empty dist (verified: 13 failures with a placeholder) — so the real
+      # dist must exist before `cargo test` compiles the rust-embed. But it
+      # does NOT need a fresh contract: this builds from the COMMITTED
+      # generated client, and `build-artifact` (running in parallel) owns the
+      # regenerate-and-drift-check gate. Dropping `cargo run --bin openapi`
+      # here — which recompiles the whole module tree as a separate bin —
+      # takes ~1 min off the critical-path job. The unit suite never spawns
+      # the binary (in-process tests), so it needs no janux binary at all.
+      - name: Build frontend (embedded assets; committed client)
+        working-directory: frontend
+        run: npm run build
+
       # The in-module suite + tests/unit in ONE target: tests/unit_tests.rs
       # re-includes every src/ module via #[path], so `--test unit_tests`
       # covers the whole suite — the old `--bin janux` target re-ran ~609 of
@@ -145,25 +278,8 @@ jobs:
       # concurrent. The explicit flag overrides the RUST_TEST_THREADS=1
       # safety default in .cargo/config.toml (kept serial for the
       # integration/e2e targets below — their fixed base port races).
-      - name:
-          Run unit tests
+      - name: Run unit tests
         run: JANUX_INTERNAL_TESTS=1 cargo test --test unit_tests --no-fail-fast -- --test-threads=4
-      # Build the single janux debug binary + embedded frontend that every
-      # downstream job (integration/e2e/ui/compliance) reuses as the
-      # `janux-build` artifact. Deps are rust-cache'd, so this is a quick
-      # link; CARGO_PROFILE_DEV_DEBUG:0 keeps the artifact small enough to
-      # round-trip as a GitHub artifact.
-      - name: Build janux debug binary
-        run: cargo build --bin janux
-
-      - name: Upload janux build (binary + embedded frontend)
-        uses: actions/upload-artifact@v5
-        with:
-          name: janux-build
-          path: |
-            target/debug/janux
-            frontend/dist
-          if-no-files-found: error
 
       - name: Test report summary
         if: always()
@@ -177,7 +293,13 @@ jobs:
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-latest
-    needs: unit-tests
+    needs: [unit-tests, build-artifact]
+    timeout-minutes: 20
+    env:
+      # The harnesses resolve the binary in this order: JANUX_BIN →
+      # target/release → target/debug. CI points JANUX_BIN at the shared
+      # release binary from the `janux-build` artifact.
+      JANUX_BIN: ${{ github.workspace }}/binary-out/janux
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -192,11 +314,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
 
-      # The janux debug binary + its embedded frontend come from the
-      # `janux-build` artifact built once in `unit-tests`; this job compiles
-      # only its own test target (deps are rust-cache'd), so the runtime
-      # `./target/debug/janux` spawn finds the prebuilt binary and skips the
-      # in-test `cargo build --bin janux` fallback in tests/common.rs.
+      # The janux release binary + frontend dist come from the `janux-build`
+      # artifact built once in `build-artifact`; this job compiles only its
+      # own test target (deps are rust-cache'd), so the runtime spawn finds
+      # the prebuilt binary and skips the in-test `cargo build` fallback in
+      # tests/common.rs.
       - name: Download janux build
         uses: actions/download-artifact@v5
         with:
@@ -204,7 +326,7 @@ jobs:
           path: .
 
       - name: Make janux executable
-        run: chmod +x target/debug/janux
+        run: chmod +x binary-out/janux
 
       - name: Run integration tests (single-threaded)
         run: cargo test --test z_integration_tests -- --test-threads=1
@@ -223,8 +345,10 @@ jobs:
   e2e-tests:
     name: E2E Tests (all_tests)
     runs-on: ubuntu-latest
-    needs: unit-tests
+    needs: [unit-tests, build-artifact]
     timeout-minutes: 30
+    env:
+      JANUX_BIN: ${{ github.workspace }}/binary-out/janux
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -239,11 +363,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
 
-      # The janux debug binary + its embedded frontend come from the
-      # `janux-build` artifact built once in `unit-tests`; this job compiles
-      # only its own test target (deps are rust-cache'd), so the runtime
-      # `./target/debug/janux` spawn finds the prebuilt binary and skips the
-      # in-test `cargo build --bin janux` fallback in tests/common.rs.
+      # The janux release binary + frontend dist come from the `janux-build`
+      # artifact built once in `build-artifact`; this job compiles only its
+      # own test target (deps are rust-cache'd), so the runtime spawn finds
+      # the prebuilt binary and skips the in-test `cargo build` fallback in
+      # tests/common.rs.
       - name: Download janux build
         uses: actions/download-artifact@v5
         with:
@@ -251,7 +375,7 @@ jobs:
           path: .
 
       - name: Make janux executable
-        run: chmod +x target/debug/janux
+        run: chmod +x binary-out/janux
 
       # G-158: this step used to install Chromium for "Playwright-driven"
       # e2e tests that never drove a browser. The tier is HTTP-level.
@@ -273,8 +397,12 @@ jobs:
   ui-tests:
     name: UI E2E Tests (Playwright/Chromium)
     runs-on: ubuntu-latest
-    needs: unit-tests
+    needs: [unit-tests, build-artifact]
     timeout-minutes: 30
+    env:
+      # frontend/e2e/support/harness.ts spawns the server itself and honors
+      # JANUX_BIN — same release binary as every other tier.
+      JANUX_BIN: ${{ github.workspace }}/binary-out/janux
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -297,10 +425,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # The janux debug binary + its embedded frontend come from the
-      # `janux-build` artifact built once in `unit-tests`; this tier only
-      # drives a real browser against the prebuilt server, so it needs no
-      # Rust toolchain or frontend build of its own.
+      # The janux release binary comes from the `janux-build` artifact built
+      # once in `build-artifact`; this tier only drives a real browser
+      # against the prebuilt server, so it needs no Rust toolchain or
+      # frontend build of its own.
       - name: Download janux build
         uses: actions/download-artifact@v5
         with:
@@ -308,7 +436,7 @@ jobs:
           path: .
 
       - name: Make janux executable
-        run: chmod +x target/debug/janux
+        run: chmod +x binary-out/janux
 
       - name: Install Playwright browser (the browser IS driven, per G-158)
         working-directory: frontend
@@ -332,8 +460,12 @@ jobs:
   compliance-tests:
     name: Compliance Suite (OIDC/SCIM conformance)
     runs-on: ubuntu-latest
-    needs: unit-tests
+    needs: [unit-tests, build-artifact]
     timeout-minutes: 30
+    env:
+      # harness/server.py honors JANUX_BIN — same release binary as every
+      # other tier; no Rust toolchain needed in this job.
+      JANUX_BIN: ${{ github.workspace }}/binary-out/janux
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -343,10 +475,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
 
-      # The janux debug binary + its embedded frontend come from the
-      # `janux-build` artifact built once in `unit-tests`; harness/server.py
-      # finds the prebuilt target/debug/janux and skips its `cargo build`
-      # fallback, so this tier needs no Rust toolchain or frontend build.
+      # The janux release binary + frontend dist come from the `janux-build`
+      # artifact built once in `build-artifact`; harness/server.py finds the
+      # prebuilt binary via JANUX_BIN and skips its `cargo build` fallback,
+      # so this tier needs no Rust toolchain or frontend build.
       - name: Download janux build
         uses: actions/download-artifact@v5
         with:
@@ -354,7 +486,7 @@ jobs:
           path: .
 
       - name: Make janux executable
-        run: chmod +x target/debug/janux
+        run: chmod +x binary-out/janux
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -370,12 +502,14 @@ jobs:
         run: |
           echo "### Compliance Suite Results" >> $GITHUB_STEP_SUMMARY
           echo "- Status: ${{ job.status == 'success' && '✅ Passed' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Platform: Ubuntu LTS (GitHub Actions)" >> $GITHUB_STEP_SUMMARY
 
   # ═══════════════ SECURITY AUDIT (G-164) ═══════════════
 
   security-audit:
     name: Cargo Audit (dependency advisories)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -402,3 +536,301 @@ jobs:
 
       - name: cargo-audit
         run: cargo audit
+
+  # ═══════════════ DOCKER IMAGE (linux/amd64 + linux/arm64) ═══════════════
+  #
+  # Merged in from release-docker.yml. Publish policy (the old `gate` job's
+  # role, now expressed as needs + if): images build only from main, `v*`
+  # tags, or a manual dispatch — never from PRs or develop — and only after
+  # the FULL suite is green. Per-arch jobs push BY DIGEST (untagged,
+  # invisible to users); docker-smoke runs the amd64 digest; only a healthy
+  # image gets user-visible tags from docker-publish.
+  #
+  # amd64 compiles NOTHING: it assembles the image from the `janux-build`
+  # artifact — the very binary the test tiers just exercised. arm64 has no
+  # shared artifact, so it builds its own release binary on the native arm
+  # runner (same `export` target, same registry layer cache) — starting at
+  # t=0, in parallel with everything, its untagged digest held until
+  # docker-publish.
+
+  docker-amd64:
+    name: Docker image (linux/amd64, from tested binary)
+    runs-on: ubuntu-latest
+    needs: [lint, security-audit, unit-tests, build-artifact, integration-tests, e2e-tests, ui-tests, compliance-tests]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/tags/')
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.assemble.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # The tested release binary (+ dist), straight from the test phase.
+      - name: Download janux build
+        uses: actions/download-artifact@v5
+        with:
+          name: janux-build
+          path: .
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Cross-border link to the mainland registry is flaky from GitHub
+      # runners — retry the login instead of failing the whole release.
+      - name: Login to Aliyun ACR
+        run: |
+          for i in 1 2 3 4 5; do
+            docker login "$ALIYUN_REGISTRY" -u "$ALIYUN_USERNAME" --password-stdin <<< "$ALIYUN_PASSWORD" && exit 0
+            echo "ACR login attempt $i failed; retrying in 30s..."
+            sleep 30
+          done
+          echo "ACR login failed after 5 attempts" >&2
+          exit 1
+        env:
+          ALIYUN_USERNAME: ${{ secrets.ALIYUN_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_PASSWORD }}
+
+      # No Rust compile here: Dockerfile.release wraps the prebuilt binary in
+      # the same runtime stage as the main Dockerfile. No layer cache — the
+      # only layers are the pinned base image and the binary COPY.
+      - name: Assemble and push by digest
+        id: assemble
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/amd64
+          # ACR Personal Edition rejects buildx attestation manifests.
+          provenance: false
+          sbom: false
+          outputs: |
+            type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+            type=image,name=${{ env.ALIYUN_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+  docker-arm64:
+    name: Docker image (linux/arm64)
+    # Native arm64 runner: no QEMU, so the release build is native speed.
+    # Deliberately NO `needs` on the test tiers: this runs from t=0 in
+    # parallel with the whole suite. Its output is an UNtagged digest —
+    # user-visible tags are attached only by docker-publish, which does wait
+    # for the suite — so nothing untested can become reachable.
+    runs-on: ubuntu-24.04-arm
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/tags/')
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.assemble.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Cross-border link to the mainland registry is flaky from GitHub
+      # runners — retry the login instead of failing the whole release.
+      - name: Login to Aliyun ACR
+        run: |
+          for i in 1 2 3 4 5; do
+            docker login "$ALIYUN_REGISTRY" -u "$ALIYUN_USERNAME" --password-stdin <<< "$ALIYUN_PASSWORD" && exit 0
+            echo "ACR login attempt $i failed; retrying in 30s..."
+            sleep 30
+          done
+          echo "ACR login failed after 5 attempts" >&2
+          exit 1
+        env:
+          ALIYUN_USERNAME: ${{ secrets.ALIYUN_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_PASSWORD }}
+
+      # Release binary via the Dockerfile `export` target — same rationale as
+      # build-artifact's: glibc matched to the runtime image, registry layer
+      # cache (the same buildcache-arm64 tag the old pipeline used, so the
+      # cache carries over).
+      - name: Build release binary (Dockerfile export target)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: export
+          platforms: linux/arm64
+          provenance: false
+          sbom: false
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-arm64
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-arm64,mode=max
+          outputs: type=local,dest=binary-out
+
+      - name: Assemble and push by digest
+        id: assemble
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/arm64
+          provenance: false
+          sbom: false
+          outputs: |
+            type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+            type=image,name=${{ env.ALIYUN_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+  # ═══════════════ Image smoke test (G-135) ═══════════════
+  #
+  # The per-arch jobs push BY DIGEST — untagged and invisible to users.
+  # This job actually RUNS the amd64 image with a minimal config and
+  # probes its health endpoint; only then does docker-publish attach the
+  # user-visible tags. A broken image never receives `latest`/version
+  # tags.
+
+  docker-smoke:
+    name: Smoke-test built image
+    needs: [docker-amd64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    steps:
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run image and probe health
+        env:
+          DIGEST: ${{ needs.docker-amd64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMAGE="$REGISTRY/$IMAGE_NAME@$DIGEST"
+          docker pull "$IMAGE"
+          mkdir -p smoke
+          cat > smoke/janux.toml <<'EOF'
+          database_url = "turso:./data/janux.db"
+          encryption_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          trust_forwarded_headers = false
+
+          [bind]
+          address = "0.0.0.0"
+          port = 8080
+
+          [[seed]]
+          name = "smoke"
+          domains = [{ id = "localhost", cors = [] }]
+          roles = ["root", "admin", "user", "guest"]
+          users = []
+          policies = []
+
+          [seed.resend]
+          from = "noreply@localhost"
+          resend_key = "smoke-key"
+          template = "email-template.html"
+          verify_url = "http://localhost/login"
+          base_url = "http://127.0.0.1:1"
+
+          [seed.alisms]
+          api_secret = "smoke"
+          api_key = "smoke"
+          template_code = "SMOKE"
+          sign_name = "smoke"
+          region_id = "cn-shanghai"
+          endpoint = "dysmsapi.aliyuncs.com"
+          EOF
+          # Strip the heredoc indentation (YAML block scalar adds it).
+          sed -i 's/^          //' smoke/janux.toml
+          docker run -d --name janux-smoke -p 18080:8080 \
+            -v "$PWD/smoke/janux.toml:/app/janux.toml:ro" \
+            "$IMAGE"
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:18080/api/v1/healthy" >/dev/null; then
+              echo "smoke: image is healthy"
+              docker rm -f janux-smoke >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "smoke: image never became healthy; logs:" >&2
+          docker logs janux-smoke >&2 || true
+          docker rm -f janux-smoke >/dev/null || true
+          exit 1
+
+  # ═══════════════ Multi-arch manifest + tags ═══════════════
+
+  docker-publish:
+    name: Publish multi-arch manifest
+    needs: [docker-amd64, docker-arm64, docker-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Aliyun ACR
+        run: |
+          for i in 1 2 3 4 5; do
+            docker login "$ALIYUN_REGISTRY" -u "$ALIYUN_USERNAME" --password-stdin <<< "$ALIYUN_PASSWORD" && exit 0
+            echo "ACR login attempt $i failed; retrying in 30s..."
+            sleep 30
+          done
+          echo "ACR login failed after 5 attempts" >&2
+          exit 1
+        env:
+          ALIYUN_USERNAME: ${{ secrets.ALIYUN_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_PASSWORD }}
+
+      - name: Create and push manifests
+        env:
+          AMD64: ${{ needs.docker-amd64.outputs.digest }}
+          ARM64: ${{ needs.docker-arm64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          TAGS=("latest" "${GITHUB_SHA::12}")
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAGS+=("${GITHUB_REF#refs/tags/}")
+          fi
+          # Retry wrapper: the mainland registry link drops requests
+          # intermittently from GitHub runners.
+          retry() {
+            local n
+            for n in 1 2 3 4 5; do
+              "$@" && return 0
+              echo "attempt $n failed: $*; retrying in 30s..."
+              sleep 30
+            done
+            return 1
+          }
+          for repo in "$REGISTRY/$IMAGE_NAME" "$ALIYUN_IMAGE"; do
+            for tag in "${TAGS[@]}"; do
+              retry docker buildx imagetools create \
+                -t "$repo:$tag" \
+                "$repo@$AMD64" \
+                "$repo@$ARM64"
+            done
+            retry docker buildx imagetools inspect "$repo:latest" | head -20
+          done
