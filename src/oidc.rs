@@ -619,6 +619,12 @@ async fn handle_client_credentials(
     }
 }
 
+/// Mint the device-exchange token set and render the token response.
+///
+/// Survives as the response builder (spec §8.3): it owns the success
+/// response and the error mapping of the device mint, like every other
+/// grant handler in this file. The access token rides the unified
+/// `JwtData` assembly (R5/U6) — see `Tenant::oidc_token_data`.
 #[allow(clippy::too_many_arguments)]
 async fn mint_token_response(
     tenant: &mut crate::db::Tenant,
@@ -633,26 +639,61 @@ async fn mint_token_response(
     // G-90: access-token lifetime in minutes, already clamped by the
     // caller (`clamped_token_lifetime_minutes`).
     access_minutes: i32,
-) -> Result<TokenResponse, String> {
+    res: &mut Response,
+) {
     let now = Timestamp::now().as_second();
     let auth_time = auth_time.unwrap_or(now as usize);
     let jti = uuid::Uuid::new_v4().to_string();
 
-    let key = tenant
-        .current_key(domain)
-        .map_err(|_| "No active signing key for this tenant".to_string())?;
+    let key = match tenant.current_key(domain) {
+        Ok(k) => k,
+        Err(_) => {
+            token_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "No active signing key for this tenant",
+            );
+            return;
+        }
+    };
 
     // The factor set comes from the approval ceremony's session, so
     // amr/acr describe how the user actually authenticated.
     let amr = amr_values(&mfa);
     let acr = acr_value(&mfa);
 
-    let at_data = OidcAccessTokenData {
-        scope: scope.clone(),
-        jti: jti.clone(),
-        client_id: client.id.clone(),
+    // R5/U6: the access token rides the unified JwtData shape — the session
+    // assembly (deactivated-user boundary, derived label, effective roles,
+    // group paths) stamped with OIDC_ACCESS_TYP and echoing the
+    // scope/jti/client_id superset. The caller's require_active_user check
+    // already refused deactivated users; the helper re-resolves the user,
+    // so this assembly cannot drift from that boundary.
+    let user_uuid = match uuid::Uuid::parse_str(user_id) {
+        Ok(id) => id,
+        Err(_) => {
+            token_error(
+                res,
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Device approval entry is malformed",
+            );
+            return;
+        }
     };
-    let access_token = jwt_authenticate(
+    let at_data = match tenant
+        .oidc_token_data(user_uuid, domain, &mfa, &scope, &jti, client.id.as_str())
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            // Deactivated or deleted between the caller's re-check and
+            // here — fail closed, exactly like the re-check itself.
+            token_error(res, StatusCode::BAD_REQUEST, "invalid_grant", &e.to_string());
+            return;
+        }
+    };
+    let access_token = match jwt_authenticate(
         issuer,
         user_id,
         &at_data,
@@ -666,35 +707,53 @@ async fn mint_token_response(
             access_token: None,
             auth_time: Some(auth_time),
         },
-    )
-    .map_err(|_| "Failed to sign access token".to_string())?;
+    ) {
+        Ok(t) => t,
+        Err(_) => {
+            token_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "Failed to sign access token",
+            );
+            return;
+        }
+    };
 
     let id_token = if scope.split_whitespace().any(|s| s == "openid") {
-        Some(
-            jwt_authenticate(
-                issuer,
-                user_id,
-                &serde_json::json!({}),
-                &key,
-                15,
-                JwtOidcParams {
-                    client_id: client.id.clone(),
-                    nonce: nonce.clone(),
-                    amr: amr.clone(),
-                    acr: acr.clone(),
-                    access_token: Some(access_token.clone()),
-                    auth_time: Some(auth_time),
-                },
-            )
-            .map_err(|_| "Failed to sign ID token".to_string())?,
-        )
+        match jwt_authenticate(
+            issuer,
+            user_id,
+            &serde_json::json!({}),
+            &key,
+            15,
+            JwtOidcParams {
+                client_id: client.id.clone(),
+                nonce: nonce.clone(),
+                amr: amr.clone(),
+                acr: acr.clone(),
+                access_token: Some(access_token.clone()),
+                auth_time: Some(auth_time),
+            },
+        ) {
+            Ok(t) => Some(t),
+            Err(_) => {
+                token_error(
+                    res,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "Failed to sign ID token",
+                );
+                return;
+            }
+        }
     } else {
         None
     };
 
     let refresh_token = if scope.split_whitespace().any(|s| s == "offline_access") {
         let family = uuid::Uuid::new_v4().to_string();
-        let rt = issue_refresh_token_jwt(
+        match issue_refresh_token_jwt(
             issuer,
             &key,
             user_id,
@@ -708,9 +767,18 @@ async fn mint_token_response(
             // backdated family window would expire the token on arrival.
             now,
             (OIDC_REFRESH_FAMILY_LIFETIME / 60) as i32,
-        )
-        .map_err(|_| "Failed to sign refresh token".to_string())?;
-        Some(rt)
+        ) {
+            Ok(rt) => Some(rt),
+            Err(_) => {
+                token_error(
+                    res,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "Failed to sign refresh token",
+                );
+                return;
+            }
+        }
     } else {
         None
     };
@@ -745,14 +813,16 @@ async fn mint_token_response(
         "issued tokens via device_code grant"
     );
 
-    Ok(TokenResponse {
+    res.status_code(StatusCode::OK);
+    set_no_store(res);
+    res.render(Json(TokenResponse {
         access_token,
         token_type: "Bearer".into(),
         expires_in: (access_minutes as u64) * 60,
         scope: if scope.is_empty() { None } else { Some(scope) },
         id_token,
         refresh_token,
-    })
+    }));
 }
 
 #[endpoint(
@@ -2329,7 +2399,12 @@ pub async fn token(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         return;
                     }
 
-                    match mint_token_response(
+                    // G-90: device exchanges honor the same clamped
+                    // `lifetime` parameter as the code grant. The mint owns
+                    // its error mapping now (helper refusals are
+                    // `invalid_grant`/400, signing faults `server_error`/500),
+                    // like every other grant handler in this file.
+                    mint_token_response(
                         &mut tenant,
                         &client,
                         &issuer,
@@ -2339,21 +2414,10 @@ pub async fn token(req: &mut Request, depot: &mut Depot, res: &mut Response) {
                         None,
                         Some(auth_time),
                         mfa,
-                        // G-90: device exchanges honor the same clamped
-                        // `lifetime` parameter as the code grant.
                         crate::utils::clamped_token_lifetime_minutes(params.lifetime, 60),
+                        res,
                     )
-                    .await
-                    {
-                        Ok(token_resp) => {
-                            res.status_code(StatusCode::OK);
-                            set_no_store(res);
-                            res.render(Json(token_resp));
-                        }
-                        Err(e) => {
-                            token_error(res, StatusCode::INTERNAL_SERVER_ERROR, "server_error", &e);
-                        }
-                    }
+                    .await;
                 }
             }
         }
@@ -2512,13 +2576,6 @@ async fn authenticate_client(
     };
 
     Ok(client)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct OidcAccessTokenData {
-    pub scope: String,
-    pub jti: String,
-    pub client_id: String,
 }
 
 /// Claims carried inside a refresh-token JWT. The original `auth_time` lives
@@ -3166,10 +3223,37 @@ async fn handle_refresh(
     // 60 min is the ceiling.
     let access_minutes = crate::utils::clamped_token_lifetime_minutes(params.lifetime, 60);
 
-    let at_data = OidcAccessTokenData {
-        scope: scope.clone(),
-        jti: jti.clone(),
-        client_id: client.id.clone(),
+    // R5/U6: the access token rides the unified JwtData shape — the session
+    // assembly (deactivated-user boundary, derived label, effective roles,
+    // group paths) stamped with OIDC_ACCESS_TYP and echoing the
+    // scope/jti/client_id superset. `oidc_token_data` re-derives roles and
+    // group paths at EVERY rotation — the G-128 posture extended to the OIDC
+    // family — so a role change between rotations rides the successor. The
+    // caller's require_active_user check has already refused unparseable ids,
+    // so the Err arm is unreachable — kept fail-closed regardless.
+    let user_uuid = match uuid::Uuid::parse_str(&user_id) {
+        Ok(id) => id,
+        Err(_) => {
+            token_error(
+                res,
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token entry is malformed",
+            );
+            return;
+        }
+    };
+    let at_data = match tenant
+        .oidc_token_data(user_uuid, domain, &mfa, &scope, &jti, client.id.as_str())
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            // Deactivated or deleted between the re-check above and here —
+            // fail closed, exactly like the re-check itself.
+            token_error(res, StatusCode::BAD_REQUEST, "invalid_grant", &e.to_string());
+            return;
+        }
     };
     let access_token = match jwt_authenticate(
         issuer,
@@ -3178,7 +3262,8 @@ async fn handle_refresh(
         &key,
         access_minutes,
         JwtOidcParams {
-            client_id: client.id.clone(),
+            // R3: aud honors the client's aud_is_domain column.
+            client_id: aud_from_client(client, domain),
             nonce: None,
             amr: amr.clone(),
             acr: acr.clone(),
@@ -4931,12 +5016,21 @@ mod tests {
     /// (`http://localhost/...`, `Host: localhost`).
     const TEST_ISSUER: &str = "http://localhost";
 
-    /// Mint an access token exactly the way the /token endpoint does.
+    /// Mint an access token exactly the way the /token endpoint does — the
+    /// unified `JwtData` payload (R5/U6) the userinfo/introspection paths
+    /// decode, stamped with `OIDC_ACCESS_TYP` like every real OIDC mint.
     fn mint_access_token(key: &crate::key::Key, client_id: &str) -> String {
-        let data = OidcAccessTokenData {
-            scope: "openid".into(),
-            jti: uuid::Uuid::new_v4().to_string(),
-            client_id: client_id.to_string(),
+        let data = crate::db::JwtData {
+            user: "user1".to_string(),
+            username: "user1".to_string(),
+            domain: "localhost".to_string(),
+            mfa: std::collections::HashSet::new(),
+            roles: std::collections::HashSet::new(),
+            groups: Vec::new(),
+            typ: Some(crate::db::OIDC_ACCESS_TYP.to_string()),
+            scope: Some("openid".to_string()),
+            jti: Some(uuid::Uuid::new_v4().to_string()),
+            client_id: Some(client_id.to_string()),
         };
         jwt_authenticate(
             TEST_ISSUER,
@@ -5006,10 +5100,17 @@ mod tests {
         let service = userinfo_service(state.clone());
 
         fn mint_email_token(key: &crate::key::Key, sub: &str) -> String {
-            let data = OidcAccessTokenData {
-                scope: "openid email".into(),
-                jti: uuid::Uuid::new_v4().to_string(),
-                client_id: "client-a".into(),
+            let data = crate::db::JwtData {
+                user: sub.to_string(),
+                username: sub.to_string(),
+                domain: "localhost".to_string(),
+                mfa: std::collections::HashSet::new(),
+                roles: std::collections::HashSet::new(),
+                groups: Vec::new(),
+                typ: Some(crate::db::OIDC_ACCESS_TYP.to_string()),
+                scope: Some("openid email".to_string()),
+                jti: Some(uuid::Uuid::new_v4().to_string()),
+                client_id: Some("client-a".to_string()),
             };
             jwt_authenticate(
                 TEST_ISSUER,
@@ -8244,4 +8345,280 @@ mod tests {
             "a single registered URI must satisfy the omitted-redirect_uri rule: {body}"
         );
     }
+
+    /// Mint a refresh token for `username` (client-a, scope
+    /// "openid offline_access") and return it — the same shape
+    /// `mint_user1_refresh` uses, parameterized so the JWT-unification
+    /// tests can drive arbitrary users through the real grant.
+    async fn mint_refresh_for(state: &crate::server::ServerState, username: &str) -> String {
+        let family = uuid::Uuid::new_v4().to_string();
+        let now = Timestamp::now().as_second();
+        let user_id = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user(username).await.expect("user").id.to_string()
+        };
+        let tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+        let key = tenant.current_key("localhost").expect("key");
+        issue_refresh_token_jwt(
+            TEST_ISSUER,
+            &key,
+            &user_id,
+            "client-a",
+            "openid offline_access",
+            &std::collections::HashSet::new(),
+            now as usize,
+            &family,
+            now,
+            600,
+        )
+        .expect("sign refresh token")
+    }
+
+    /// The `aud` a token minted for client-a must carry — derived from the
+    /// client row (`aud_is_domain = true` ⇒ the tenant domain), never
+    /// assumed. Mirrors the auth-code shape test's derivation.
+    async fn expected_aud_for_client_a(state: &crate::server::ServerState) -> String {
+        let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+        let client = tenant.oauth2client_get("client-a").await.expect("client");
+        aud_from_client(&client, "localhost")
+    }
+
+    /// Decode a minted OIDC access token as the unified `JwtData` payload —
+    /// the envelope (aud/sub) plus the data claims in one step.
+    async fn decode_oidc_access(
+        state: &crate::server::ServerState,
+        access_token: &str,
+    ) -> crate::jwt::Claim<crate::db::JwtData> {
+        let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+        crate::jwt::jwt_decode::<crate::db::JwtData>(
+            access_token,
+            crate::jwt::VERIFICATION_GRACE_MINUTES,
+            &mut tenant,
+        )
+        .await
+        .expect("the minted access token must decode as JwtData")
+        .claims
+    }
+
+    /// R5/U6 + R3: the refresh grant mints its successor access token through
+    /// the unified `JwtData` assembly — decoded from the real rotation
+    /// response: request domain, the user's effective roles, the
+    /// `OIDC_ACCESS_TYP` stamp, `aud` honoring the client's `aud_is_domain`
+    /// column, and the scope/jti/client_id superset echoed.
+    #[tokio::test]
+    async fn refresh_flow_access_token_carries_unified_shape() {
+        let _gate = crate::test_gate::store().await;
+        let (state, _tmp) = revoke_test_env().await;
+        let user1_id = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("user1").await.expect("user");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            tenant
+                .role_create(&bootstrap, "user", 0)
+                .await
+                .expect("role");
+            tenant
+                .user_add_role(&bootstrap, "user1", "user")
+                .await
+                .expect("grant");
+            tenant.user("user1").await.expect("user1").id.to_string()
+        };
+        let rt = mint_refresh_for(&state, "user1").await;
+        let service = token_service(state.clone());
+        let (status, body) = post_token(
+            &service,
+            &format!(
+                "grant_type=refresh_token&refresh_token={rt}&client_id=client-a&client_secret=secret-a"
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "refresh must succeed: {body}");
+        let access_token = body["access_token"]
+            .as_str()
+            .expect("access_token in the response")
+            .to_string();
+
+        let claims = decode_oidc_access(&state, &access_token).await;
+        assert_eq!(claims.aud, expected_aud_for_client_a(&state).await);
+        assert_eq!(claims.sub, user1_id);
+        let data = &claims.data;
+        assert_eq!(data.domain, "localhost");
+        assert!(
+            data.roles.contains("user"),
+            "user1's effective role rides the successor: {:?}",
+            data.roles
+        );
+        assert_eq!(data.typ.as_deref(), Some(crate::db::OIDC_ACCESS_TYP));
+        // No scope narrowing requested: the successor carries the RT's scope.
+        assert_eq!(data.scope.as_deref(), Some("openid offline_access"));
+        assert!(data.jti.as_deref().is_some_and(|j| !j.is_empty()));
+        assert_eq!(data.client_id.as_deref(), Some("client-a"));
+    }
+
+    /// G-128 extended to the OIDC family: the refresh mint re-derives the
+    /// user's roles at EVERY rotation, so a role change between the refresh
+    /// token's issuance and its redemption rides the successor — and the
+    /// role it dropped does not.
+    #[tokio::test]
+    async fn refreshed_oidc_token_rides_current_roles() {
+        let _gate = crate::test_gate::store().await;
+        let (state, _tmp) = revoke_test_env().await;
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("alice").await.expect("user");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            tenant
+                .role_create(&bootstrap, "viewer", 10)
+                .await
+                .expect("role");
+            tenant
+                .user_add_role(&bootstrap, "alice", "viewer")
+                .await
+                .expect("grant");
+            tenant.user("alice").await.expect("alice").id.to_string()
+        };
+        // Issued while alice holds `viewer`...
+        let rt = mint_refresh_for(&state, "alice").await;
+        // ...then the role set changes through the real role machinery.
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            tenant
+                .role_create(&bootstrap, "editor", 20)
+                .await
+                .expect("role");
+            tenant
+                .user_add_role(&bootstrap, "alice", "editor")
+                .await
+                .expect("grant editor");
+            tenant
+                .user_del_role_by_id(
+                    &bootstrap,
+                    uuid::Uuid::parse_str(&alice_id).expect("uuid"),
+                    "viewer",
+                )
+                .await
+                .expect("revoke viewer");
+        }
+        let service = token_service(state.clone());
+        let (status, body) = post_token(
+            &service,
+            &format!(
+                "grant_type=refresh_token&refresh_token={rt}&client_id=client-a&client_secret=secret-a"
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "refresh must succeed: {body}");
+        let access_token = body["access_token"]
+            .as_str()
+            .expect("access_token in the response")
+            .to_string();
+        let claims = decode_oidc_access(&state, &access_token).await;
+        let data = &claims.data;
+        assert!(
+            data.roles.contains("editor"),
+            "the successor rides the CURRENT role set: {:?}",
+            data.roles
+        );
+        assert!(
+            !data.roles.contains("viewer"),
+            "the revoked role must not ride along: {:?}",
+            data.roles
+        );
+    }
+
+    /// Fail-closed parity with the session path: a deactivated user's OIDC
+    /// family stops rotating. The refresh token here was minted WHILE alice
+    /// was active — a live token — and the deactivation landed after
+    /// issuance; the exchange must still be refused, at the grant boundary
+    /// and at the mint assembly's own active-check.
+    #[tokio::test]
+    async fn deactivated_user_fails_oidc_mint() {
+        let _gate = crate::test_gate::store().await;
+        let (state, _tmp) = revoke_test_env().await;
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("alice").await.expect("user");
+        }
+        let rt = mint_refresh_for(&state, "alice").await;
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let alice = tenant.user("alice").await.expect("alice");
+            tenant
+                .user_deactivate_by_id(&crate::role::Caller::Bootstrap, alice.id)
+                .await
+                .expect("deactivate");
+        }
+        let service = token_service(state.clone());
+        let (status, body) = post_token(
+            &service,
+            &format!(
+                "grant_type=refresh_token&refresh_token={rt}&client_id=client-a&client_secret=secret-a"
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "a deactivated user must not mint a successor: {body}"
+        );
+        assert_eq!(body["error"], "invalid_grant");
+    }
+
+    /// R5/U6 + R3: the device exchange mints its access token through the
+    /// unified `JwtData` assembly — decoded from the real exchange response:
+    /// request domain, the approver's effective roles, the `OIDC_ACCESS_TYP`
+    /// stamp, `aud` honoring the client's `aud_is_domain` column, and the
+    /// scope/jti/client_id superset echoed.
+    #[tokio::test]
+    async fn device_flow_access_token_carries_unified_shape() {
+        let (state, _tmp) = revoke_test_env().await;
+        let alice_id = {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            tenant.user_create("alice").await.expect("user");
+            let bootstrap = crate::role::Caller::Bootstrap;
+            tenant
+                .role_create(&bootstrap, "user", 0)
+                .await
+                .expect("role");
+            tenant
+                .user_add_role(&bootstrap, "alice", "user")
+                .await
+                .expect("grant");
+            tenant.user("alice").await.expect("alice").id.to_string()
+        };
+        let service = device_service(state.clone());
+        let auth = start_and_approve_device_flow(&service, &state, "alice").await;
+        let device_code = auth["device_code"].as_str().expect("device_code");
+        let grant = "urn:ietf:params:oauth:grant-type:device_code";
+        let (status, body) = post_token(
+            &service,
+            &format!(
+                "grant_type={grant}&device_code={device_code}&client_id=client-a&client_secret=secret-a"
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "device exchange must succeed: {body}");
+        let access_token = body["access_token"]
+            .as_str()
+            .expect("access_token in the response")
+            .to_string();
+
+        let claims = decode_oidc_access(&state, &access_token).await;
+        assert_eq!(claims.aud, expected_aud_for_client_a(&state).await);
+        assert_eq!(claims.sub, alice_id);
+        let data = &claims.data;
+        assert_eq!(data.domain, "localhost");
+        assert!(
+            data.roles.contains("user"),
+            "alice's effective role rides the token: {:?}",
+            data.roles
+        );
+        assert_eq!(data.typ.as_deref(), Some(crate::db::OIDC_ACCESS_TYP));
+        // The device ceremony requests scope=openid.
+        assert_eq!(data.scope.as_deref(), Some("openid"));
+        assert!(data.jti.as_deref().is_some_and(|j| !j.is_empty()));
+        assert_eq!(data.client_id.as_deref(), Some("client-a"));
+    }
+
 }
