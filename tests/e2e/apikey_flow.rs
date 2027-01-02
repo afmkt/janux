@@ -1,12 +1,13 @@
-//! E2E: an API key is a full session everywhere, *except* it may not mint
-//! another API key.
+//! E2E: an API key is a full session EVERYWHERE — mint included (U12/C5).
 //!
 //! The policy decision: a long-lived API key is accepted
-//! wherever a session is — including credential add/remove — because it is the
-//! same principal with the same roles. The one refusal is **self-mint**: a key
-//! that could mint a successor before its `exp` would escape its own lifetime
-//! bound via an unbounded rotation chain, so `reject_if_apikey` blocks the
-//! `api-key` endpoint when the presenter is itself an API key.
+//! wherever a session is — including credential add/remove and the key
+//! endpoints themselves — because it is the same principal with the same
+//! roles. The `reject_if_apikey` hoops are gone (R6): the control plane is
+//! the role set + policy engine + user-scoping, and a key fresh inside the
+//! sudo window (C1: `auth_time` = mint time) can mint/list/revoke its user's
+//! sibling keys and manage its user's clients. The one surviving refusal is
+//! U13 — a key cannot refresh.
 
 use crate::fixtures::TestApiClient;
 
@@ -45,10 +46,12 @@ async fn session_mints_an_api_key() {
     );
 }
 
-/// An API key presented to the mint endpoint is refused (403): a key that could
-/// self-mint would escape its `exp` and live forever.
+/// An API key presented to the mint endpoint mints a tracked successor (C5):
+/// the typ gate is gone (U12), the key is fresh inside the sudo window (C1),
+/// and the successor belongs to the key's user — a distinct key, individually
+/// revocable.
 #[tokio::test]
-async fn api_key_cannot_self_mint() {
+async fn fresh_api_key_mints_a_successor() {
     let base_url = super::shared_server().await;
     let session = TestApiClient::admin_bearer_token().await;
     let client = reqwest::Client::new();
@@ -59,7 +62,7 @@ async fn api_key_cannot_self_mint() {
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-self-mint-guard" }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-self-mint-predecessor" }))
         .send()
         .await
         .expect("mint request");
@@ -68,21 +71,26 @@ async fn api_key_cannot_self_mint() {
         .as_str()
         .expect("a minted access_token");
 
-    // 2. Present that API key to the mint endpoint → must be refused.
+    // 2. Present that API key to the mint endpoint → accepted (C5).
     let resp2 = client
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {api_key}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600 }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-self-mint-successor" }))
         .send()
         .await
         .expect("self-mint request");
 
     assert_eq!(
         resp2.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "an API key must not be able to mint another API key"
+        reqwest::StatusCode::OK,
+        "a fresh API key must be able to mint a successor (C5)"
     );
+    let body2: serde_json::Value = resp2.json().await.expect("successor json body");
+    let successor = body2["data"]["access_token"]
+        .as_str()
+        .expect("the successor access_token");
+    assert_ne!(successor, api_key, "the successor is a distinct key");
 }
 
 /// A minted key is listed through the registry as a non-secret projection and
@@ -184,31 +192,48 @@ async fn list_and_revoke_a_minted_key() {
     );
 }
 
-/// An API key presented to the management endpoints (list / revoke) is refused,
-/// just like self-mint: `reject_if_apikey` guards the whole `api-key` subtree.
+/// Keys manage keys (C5): an API key lists its user's keys and revokes a
+/// SIBLING key through the management endpoints. The `reject_if_apikey`
+/// refusal is gone (U12); user-scoping + the role set + the step-up hoop are
+/// the control plane.
 #[tokio::test]
-async fn api_key_cannot_manage_keys() {
+async fn api_key_manages_sibling_keys() {
     let base_url = super::shared_server().await;
     let session = TestApiClient::admin_bearer_token().await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/auth/api-key", base_url.trim_end_matches('/'));
     let revoke_url = format!("{}/revoke", url);
 
-    // Mint a key to use as the (untrusted) presenter.
+    // Mint the presenter and its sibling from the session.
     let mint = client
         .post(&url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {session}"))
-        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-manage-guard" }))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-manage-presenter" }))
         .send()
         .await
-        .expect("mint request");
+        .expect("presenter mint request");
+    assert_eq!(mint.status(), reqwest::StatusCode::OK, "mint the presenter");
     let mint_body: serde_json::Value = mint.json().await.expect("mint json body");
     let api_key = mint_body["data"]["access_token"]
         .as_str()
         .expect("a minted token");
 
-    // Both management verbs refuse an API-key presenter.
+    let mint2 = client
+        .post(&url)
+        .header("Host", "localhost")
+        .header("Authorization", format!("Bearer {session}"))
+        .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "e2e-manage-sibling" }))
+        .send()
+        .await
+        .expect("sibling mint request");
+    assert_eq!(mint2.status(), reqwest::StatusCode::OK, "mint the sibling");
+    let sibling_body: serde_json::Value = mint2.json().await.expect("mint json body");
+    let sibling_id = sibling_body["data"]["id"]
+        .as_str()
+        .expect("sibling registry id");
+
+    // The key lists its user's keys — no typ gate (C5).
     let list = client
         .get(&url)
         .header("Host", "localhost")
@@ -218,21 +243,29 @@ async fn api_key_cannot_manage_keys() {
         .expect("list-as-key request");
     assert_eq!(
         list.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "an API key must not list keys"
+        reqwest::StatusCode::OK,
+        "an API key may list its user's keys (C5)"
     );
+    let list_body: serde_json::Value = list.json().await.expect("list json body");
+    let items = list_body["data"]["items"].as_array().expect("items array");
+    assert!(
+        items.iter().any(|k| k["id"].as_str() == Some(sibling_id)),
+        "the key-driven list shows the user's keys: {list_body}"
+    );
+
+    // The key revokes a sibling — keys manage keys, user-scoped (C5).
     let revoke = client
         .post(&revoke_url)
         .header("Host", "localhost")
         .header("Authorization", format!("Bearer {api_key}"))
-        .json(&serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }))
+        .json(&serde_json::json!({ "id": sibling_id }))
         .send()
         .await
         .expect("revoke-as-key request");
     assert_eq!(
         revoke.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "an API key must not revoke keys"
+        reqwest::StatusCode::OK,
+        "an API key may revoke its user's sibling keys (C5)"
     );
 }
 

@@ -222,21 +222,27 @@ pub fn api(disable_rate_limits: bool) -> Router {
                         .hoop(read_limiter)
                         .push(Router::with_path("session").get(crate::verify::session_info))
                         .push(
-                            // Long-lived API key: session-gated, but an API key
-                            // may NOT mint/list/revoke one — `reject_if_apikey`
-                            // refuses it on the whole `api-key` subtree, so a
-                            // leaked key cannot grow a delegation chain or
-                            // retire its siblings.
+                            // Long-lived API key: session-gated, and a key
+                            // drives this surface exactly like the session it
+                            // was minted from (U12/C5): the control plane is
+                            // the role set + policy engine + user-scoping
+                            // (`list`/`revoke` act only on the session
+                            // owner's keys), never a `typ` gate. A leaked key
+                            // can therefore mint/list/revoke its user's
+                            // siblings within its role set — the accepted
+                            // consequence of R6 completion; the registry has
+                            // no mint lineage, so every key stays individually
+                            // revocable.
                             //
                             // M-13/H-4 step-up: LIST is a read (no gate); MINT
                             // and REVOKE destroy or extend long-lived bearer
                             // credentials — they ride the `require_fresh_auth`
-                            // hoop, so a stale (or machine) session gets 403 +
-                            // `X-Reauth-Required` instead of a key. The hoop
-                            // sits inside `audit`, so a gated refusal is still
-                            // recorded in the trail.
+                            // hoop, so a stale session gets 403 +
+                            // `X-Reauth-Required` instead of a key (a freshly
+                            // minted key is inside the sudo window — C1). The
+                            // hoop sits inside `audit`, so a gated refusal is
+                            // still recorded in the trail.
                             Router::with_path("api-key")
-                                .hoop(crate::apikey::reject_if_apikey)
                                 .hoop(crate::audit::audit)
                                 .get(crate::apikey::list)
                                 .push(
@@ -416,11 +422,10 @@ pub fn api(disable_rate_limits: bool) -> Router {
                     BasicQuota::per_minute(quota(disable_rate_limits, 120)),
                 ))
                 .push(
+                    // No typ gate here (U12/C5): an API key manages the
+                    // session's OWN clients exactly like the session it was
+                    // minted from — user-scoping is the control plane.
                     Router::with_path("oauth2client")
-                        // An API key may not register or manage clients —
-                        // self-service registration is the human surface and
-                        // must not be reachable from a machine identity.
-                        .hoop(crate::apikey::reject_if_apikey_clients)
                         .push(Router::with_path("list").get(crate::oidc_ext::self_list_clients))
                         .push(
                             Router::with_path("register")
@@ -925,12 +930,14 @@ pub fn api(disable_rate_limits: bool) -> Router {
                 // api-key (admin) — per-user management: an `admin` may
                 // list/mint/revoke any user's keys. Self-scoped when `name`
                 // is omitted, mirroring the `email/list`/`totp/list` target
-                // gate. `reject_if_apikey` refuses a key on the whole subtree,
-                // so a leaked key can never mint or retire a sibling.
+                // gate. No typ gate rides this subtree (U12/C5): a key whose
+                // role set passes `protect_admin` + the operation-shaped
+                // target gate drives it like any other caller — the level
+                // gate (H-5) and the `require_fresh_auth` step-up are the
+                // brakes.
                 .push(
                     Router::with_path("api-key/list")
                         .hoop(crate::verify::protect_admin)
-                        .hoop(crate::apikey::reject_if_apikey)
                         .hoop(crate::audit::audit)
                         .post(crate::apikey::admin_list),
                 )
@@ -939,7 +946,6 @@ pub fn api(disable_rate_limits: bool) -> Router {
                     // — `require_fresh_auth` after `audit` (see `user/activate`).
                     Router::with_path("api-key/mint")
                         .hoop(crate::verify::protect_admin)
-                        .hoop(crate::apikey::reject_if_apikey)
                         .hoop(crate::audit::audit)
                         .hoop(crate::verify::require_fresh_auth)
                         .post(crate::apikey::admin_mint),
@@ -948,7 +954,6 @@ pub fn api(disable_rate_limits: bool) -> Router {
                     // M-13 step-up: retiring a user's keys — see `api-key/mint`.
                     Router::with_path("api-key/revoke")
                         .hoop(crate::verify::protect_admin)
-                        .hoop(crate::apikey::reject_if_apikey)
                         .hoop(crate::audit::audit)
                         .hoop(crate::verify::require_fresh_auth)
                         .post(crate::apikey::admin_revoke),

@@ -4,8 +4,14 @@
 // payload. It carries the minting session's identity (with `mfa` frozen at mint
 // time) and an optional role subset, is signed with the tenant's current key
 // (so it verifies like every other Janux token), and lives until its `exp` or
-// explicit revocation. It must not drive session-only flows (credential
-// add/remove, sudo/reauth).
+// explicit revocation. Since R6 (U12/C5) the stamp is informational — no
+// `typ` gate remains: the control plane is the role set + policy engine +
+// user-scoping, and a key drives every session-shaped surface (credential
+// add/remove, sudo/reauth, its user's key and client management) exactly like
+// the session it was minted from. Freshness is universal (C1): `auth_time` =
+// mint time puts a fresh key inside the sudo window, bounded by the window
+// and governed by its role set. U13 is the one surviving refusal — a key never
+// refreshes (`refresh_jwt`).
 //
 // D3 (zonemail integration): `label` is REQUIRED and unique per
 // `(label, tenant_id)` — the key's handle within the tenant, and what a mail
@@ -794,67 +800,6 @@ pub fn resolve_api_key_roles(
     }
 }
 
-/// Shared core of the API-key rejection hoops: refuse an API key presented
-/// as the session with a surface-specific reason; otherwise proceed. When no
-/// session is injected (a first-time login) there is nothing to reject and
-/// the request proceeds.
-async fn reject_if_apikey_reason(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-    ctrl: &mut FlowCtrl,
-    reason: &str,
-) {
-    let is_apikey = match depot.get_typed_mut::<JwtVerify>() {
-        Ok(v) => v.jwt_data.typ.as_deref() == Some(API_KEY_TYP),
-        Err(_) => false,
-    };
-    if is_apikey {
-        res.status_code(StatusCode::FORBIDDEN);
-        res.render(Json(ApiProblem::forbidden_reason(reason)));
-        return;
-    }
-    ctrl.call_next(req, depot, res).await;
-}
-
-/// Refuse an API key presented as the session. Mounted (after the `session`
-/// hoop) on the mint endpoint, so an API key cannot mint another API key: a
-/// key that could self-mint before its `exp` would escape its own lifetime
-/// bound — an unbounded rotation chain. API keys are otherwise accepted
-/// wherever a session is (including credential add/remove); only self-mint is
-/// refused.
-#[handler]
-pub async fn reject_if_apikey(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-    ctrl: &mut FlowCtrl,
-) {
-    reject_if_apikey_reason(req, depot, res, ctrl, "API keys cannot mint other API keys").await;
-}
-
-/// The same brake on the self-service account surface
-/// (`/account/oauth2client/*`): a machine identity must not register or
-/// manage OAuth2 clients — self-service registration is the human surface,
-/// and clients minted from an API key would be an unattributable delegation
-/// chain.
-#[handler]
-pub async fn reject_if_apikey_clients(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-    ctrl: &mut FlowCtrl,
-) {
-    reject_if_apikey_reason(
-        req,
-        depot,
-        res,
-        ctrl,
-        "API keys cannot manage OAuth2 clients",
-    )
-    .await;
-}
-
 #[endpoint(
     summary = "Mint a long-lived API key for the current session",
     request_body = ApiKeyRequest,
@@ -862,7 +807,6 @@ pub async fn reject_if_apikey_clients(
         (status_code = 200, description = "API key minted", body = ApiResponse<ApiKeyData>),
         (status_code = 400, description = "Bad request / role escalation / empty label", body = ApiProblem),
         (status_code = 401, description = "No valid session", body = ApiProblem),
-        (status_code = 403, description = "API keys cannot mint other API keys", body = ApiProblem),
         (status_code = 409, description = "Label conflict: live / revoked / expired-other-owner", body = ApiProblem),
         (status_code = 500, description = "Signing failure", body = ApiProblem),
     )
@@ -1079,7 +1023,7 @@ pub async fn list(req: &mut Request, depot: &mut Depot, res: &mut Response) {
         (status_code = 200, description = "API key revoked", body = ApiResponse<()>),
         (status_code = 400, description = "Invalid request body", body = ApiProblem),
         (status_code = 401, description = "No valid session", body = ApiProblem),
-        (status_code = 403, description = "API keys cannot revoke", body = ApiProblem),
+        (status_code = 403, description = "Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)", body = ApiProblem),
         (status_code = 404, description = "Unknown API key", body = ApiProblem),
         (status_code = 500, description = "Revocation failure", body = ApiProblem),
     )
@@ -1157,8 +1101,10 @@ pub async fn revoke(req: &mut Request, depot: &mut Depot, res: &mut Response) {
 // `require_fresh_auth` step-up hoop (M-13: minting or retiring a long-lived
 // bearer credential needs a freshly authenticated session — a stale or stolen
 // one gets 403 + `X-Reauth-Required`).
-// `reject_if_apikey` rides the subtree so a leaked key can never drive this
-// surface (a key could not otherwise mint or retire a sibling).
+// No typ gate rides the route (U12/C5): a key whose role set passes the gates
+// above drives this surface like any other caller — a leaked admin-tier key
+// CAN mint or retire siblings, and the registry has no mint lineage, so every
+// key stays individually revocable.
 //
 // `name` omitted → the caller's own user, so an admin's own keys stay reachable
 // the same way. The minted key carries a role subset of the *target* user's
@@ -2158,6 +2104,116 @@ mod tests {
                 .await,
             Err(MintError::Conflict(LabelConflict::Revoked))
         ));
+    }
+
+    /// C5 pin (U12): the typ gate is gone — a freshly minted API key
+    /// presented to the mint endpoint mints a successor. The mechanism is
+    /// Task 5's auth_time-only freshness: the key's `auth_time` is its mint
+    /// time, so it rides `require_fresh_auth` inside the sudo window; what
+    /// governs after that is the role set (subset resolution, no escalation)
+    /// and user-scoping (the successor belongs to the key's user). The
+    /// successor is a tracked registry row (the label state machine is
+    /// intact), and the predecessor keeps verifying — minting a successor
+    /// is not a lineage: every key stays individually revocable.
+    #[tokio::test]
+    async fn api_key_mints_successor_key() {
+        use salvo::test::ResponseExt;
+        let (storage, _tmp, alice_id, _bob_id) = labelled_setup().await;
+
+        // 1. K1: minted from alice's session identity, exactly as the
+        // endpoint does after subset resolution.
+        let k1 = {
+            let mut tenant = storage.tenant_by_domain("localhost").expect("tenant");
+            tenant
+                .mint_or_rotate_labelled(
+                    alice_id,
+                    "http://localhost",
+                    "localhost",
+                    &labelled_identity(alice_id),
+                    Some(3600),
+                    &roles("user", &[]),
+                    "c5-predecessor",
+                )
+                .await
+                .expect("K1 mints")
+                .token
+        };
+
+        // 2. The production api-key mount: session → audit →
+        // require_fresh_auth → mint (the reject hoop is gone — U12/C5).
+        let state = crate::server::ServerState::create_with(
+            storage,
+            false,
+            false,
+            &crate::server::JanuxConfig::default(),
+        )
+        .await
+        .expect("server state");
+        let service = salvo::Service::new(
+            Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(
+                    Router::with_path("auth")
+                        .hoop(crate::verify::session)
+                        .push(
+                            Router::with_path("api-key")
+                                .hoop(crate::audit::audit)
+                                .push(
+                                    Router::new()
+                                        .hoop(crate::verify::require_fresh_auth)
+                                        .post(crate::apikey::mint),
+                                ),
+                        ),
+                ),
+        );
+
+        // 3. K1 presented as Bearer → the mint endpoint accepts.
+        let mut res = salvo::test::TestClient::post("http://localhost/auth/api-key")
+            .add_header("Host", "localhost", true)
+            .add_header("Authorization", format!("Bearer {k1}"), true)
+            .json(&serde_json::json!({ "lifetime_seconds": 3600, "label": "c5-successor" }))
+            .send(&service)
+            .await;
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::OK,
+            "a fresh API key must be able to mint a successor (C5)"
+        );
+        let body: serde_json::Value = serde_json::from_str(
+            &res.take_string().await.unwrap_or_default()
+        )
+        .expect("json body");
+        let successor = body["data"]["access_token"]
+            .as_str()
+            .expect("the successor token");
+        assert_ne!(successor, k1, "the successor is a distinct key");
+
+        // 4. The successor is a tracked registry row — the label state
+        // machine is intact through a key-driven mint.
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            let row = tenant
+                .api_key_row("c5-successor")
+                .await
+                .expect("row read")
+                .expect("the successor is a tracked registry row");
+            assert_eq!(row.user_id, alice_id);
+        }
+
+        // 5. K1 still verifies — minting a successor does not retire the
+        // predecessor (no lineage; each key is individually revocable).
+        {
+            let mut tenant = state.storage.tenant_by_domain("localhost").expect("tenant");
+            crate::utils::validate_token::<JwtData>(
+                &mut tenant,
+                "http://localhost",
+                "localhost",
+                &k1,
+                crate::utils::ValidateOpts::default(),
+            )
+            .await
+            .expect("K1 still verifies after its successor minted");
+        }
     }
 
     // ── H-5: the operation-shaped target gate ─────────────────────────

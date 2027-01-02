@@ -102,7 +102,7 @@ protect → policy → handler stack.
 | `signup_flow` | SPA entry, health, parameterless `/authorize` contract |
 | `passkey_flow` | Passkey request/verify wire contracts, admin SPA path |
 | `oidc_flow` | Discovery (provisioned doc), userinfo/token/revoke/introspect error semantics, JWKS populated |
-| `apikey_flow` | API keys are sessions everywhere except self-mint; list/revoke, admin management |
+| `apikey_flow` | API keys are sessions everywhere — self-mint included (C5); list/revoke, sibling management, admin management |
 | `host_resolution` | Tenant resolution from Host, unprovisioned-host skeletons |
 | `tenant_lifecycle` | Unauthenticated-contract probes (the authenticated lifecycle runs in the integration tier) |
 
