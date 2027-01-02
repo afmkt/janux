@@ -745,9 +745,6 @@ pub enum TokenReject {
     IssuerMismatch,
     /// The token is recorded in the process-wide revocation store.
     Revoked,
-    /// The token carries a rejected `typ` marker (e.g. a refresh token
-    /// presented where only access tokens are accepted).
-    TypeMismatch,
     /// The token is bound to a different tenant domain.
     DomainMismatch,
 }
@@ -758,7 +755,6 @@ impl std::fmt::Display for TokenReject {
             TokenReject::Invalid => "token is invalid or expired",
             TokenReject::IssuerMismatch => "token issuer does not match",
             TokenReject::Revoked => "token is revoked",
-            TokenReject::TypeMismatch => "token type is not accepted here",
             TokenReject::DomainMismatch => "token is bound to another tenant domain",
         };
         f.write_str(msg)
@@ -788,10 +784,6 @@ pub struct ValidateOpts<'a> {
     /// Require the token's bound domain to equal the request's tenant
     /// domain (session tokens are tenant-bound).
     pub domain_bound: bool,
-    /// Reject tokens whose `typ` marker equals this value (e.g. `"refresh"`
-    /// at `/userinfo`, where a refresh token must never pass as an access
-    /// token).
-    pub reject_typ: Option<&'a str>,
 }
 
 /// The outcome of [`validate_token`]: the decoded claim envelope plus the
@@ -804,8 +796,11 @@ pub struct TokenDecision<T> {
 }
 
 /// The single token-validation primitive (Step 1.1): signature, expiry,
-/// issuer, `typ`, tenant-domain binding, revocation — and, opt-in, the
-/// tenant policy engine. Every validation path in the server calls this:
+/// issuer, tenant-domain binding, revocation — and, opt-in, the
+/// tenant policy engine. No `typ` gate (R6): `typ` is informational, and
+/// the one refusal that survives (`refresh_jwt`'s API-key refusal, U13)
+/// is a direct check at that call site, not a feature of this primitive.
+/// Every validation path in the server calls this:
 /// the `verify`/`protect`/`session` hoops through the request adapters
 /// below, `/introspect` and `/userinfo` directly.
 ///
@@ -861,11 +856,6 @@ where
             .await
     {
         return Err(TokenReject::Revoked);
-    }
-    if let Some(rejected) = opts.reject_typ
-        && all_data.claims.data.typ() == Some(rejected)
-    {
-        return Err(TokenReject::TypeMismatch);
     }
     if opts.domain_bound && all_data.claims.data.bound_domain() != Some(domain) {
         return Err(TokenReject::DomainMismatch);

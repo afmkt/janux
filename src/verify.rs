@@ -468,17 +468,13 @@ pub const SUDO_WINDOW_SEC: usize = 15 * 60;
 /// A missing `auth_time` fails closed: without it the authentication's
 /// freshness cannot be proven.
 ///
-/// M-12: a machine identity NEVER satisfies this gate. An API-key JWT is
-/// stamped `auth_time = now` at mint (the `jwt_authenticate` default — the
-/// issue path's `None` means "inert" only aspirationally), and API keys are
-/// accepted as sessions for ordinary API calls; without this `typ` refusal a
-/// leaked key would pass every sudo gate on the credential-mutating surfaces
-/// for 15 minutes after mint. The freshness proof must be something only a
-/// human ceremony produces — a key can never be one.
+/// C1 (R6): freshness is `auth_time` for EVERY token — including API keys.
+/// A freshly minted key is stamped `auth_time = now` at mint, so it passes
+/// this gate for 15 minutes after mint, bounded by the window and governed
+/// by its role set. The former M-12 machine refusal (a `typ` check that made
+/// keys categorically refuse) is gone with R6; a key can never self-extend,
+/// but it is not categorically refused here (U13 lives in `refresh_jwt`).
 pub fn session_is_fresh(data: &JwtVerify) -> bool {
-    if data.jwt_data.typ.as_deref() == Some(crate::db::API_KEY_TYP) {
-        return false;
-    }
     match data.auth_time {
         Some(auth_time) => {
             let now = jiff::Timestamp::now().as_second().max(0) as usize;
@@ -508,9 +504,10 @@ pub fn mark_reauth_required(res: &mut Response) {
 ///
 /// The semantics are the G-132 credential-surface gate's, applied at the
 /// router instead of inside handlers: a fresh session proceeds; a stale one
-/// gets 403 + `X-Reauth-Required`; a machine identity (API-key `typ`) never
-/// proceeds (M-12 — [`session_is_fresh`] refuses that typ); no session at
-/// all fails closed (the route is misconfigured without its `protect_*`).
+/// gets 403 + `X-Reauth-Required`; no session at all fails closed (the route
+/// is misconfigured without its `protect_*`). Machine identities are judged
+/// by the same `auth_time` window as human sessions (C1 — the M-12 `typ`
+/// refusal is gone; a freshly minted key proceeds, role-governed as always).
 #[handler]
 pub async fn require_fresh_auth(
     req: &mut Request,
@@ -658,17 +655,25 @@ mod tests {
         );
     }
 
-    /// M-12: a machine identity never satisfies the human freshness gate —
-    /// an API-key JWT is stamped `auth_time = now` at mint, and must be
-    /// refused even inside the window (it is accepted as a session for
-    /// ordinary API calls; the sudo gate is where the two worlds part).
+    /// C1: the sudo gate is `auth_time`-ONLY — no `typ` refusal. An API-key
+    /// JWT is stamped `auth_time = now` at mint, so a freshly minted key
+    /// PROCEEDS through the gate for the window's 15 minutes (role-governed
+    /// downstream, as always); a stale one is refused exactly like a human
+    /// session whose ceremony aged out.
     #[test]
-    fn sudo_gate_rejects_api_key_typ() {
-        let mut v = verify_with_auth_time(Some(now_sec()));
-        v.jwt_data.typ = Some(crate::db::API_KEY_TYP.to_string());
+    fn sudo_gate_is_auth_time_only() {
+        let mut fresh = verify_with_auth_time(Some(now_sec()));
+        fresh.jwt_data.typ = Some(crate::db::API_KEY_TYP.to_string());
         assert!(
-            !session_is_fresh(&v),
-            "a freshly-stamped API key must not pass the sudo gate"
+            session_is_fresh(&fresh),
+            "a freshly-stamped API key is inside the window like any session (C1)"
+        );
+
+        let mut stale = verify_with_auth_time(Some(now_sec() - SUDO_WINDOW_SEC - 60));
+        stale.jwt_data.typ = Some(crate::db::API_KEY_TYP.to_string());
+        assert!(
+            !session_is_fresh(&stale),
+            "an aged-out API key fails the gate like any aged-out session"
         );
     }
 
@@ -727,11 +732,13 @@ mod tests {
         )
     }
 
-    /// The hoop's four answers: a fresh session proceeds; a stale one gets
-    /// 403 + `X-Reauth-Required`; a machine identity never proceeds (M-12);
-    /// no session at all fails closed.
+    /// The hoop's answers: a fresh session proceeds; a stale one gets
+    /// 403 + `X-Reauth-Required`; no session at all fails closed. A machine
+    /// identity is judged by the same `auth_time` window (C1 — the M-12
+    /// `typ` refusal is gone): a freshly minted key proceeds like any
+    /// fresh session.
     #[tokio::test]
-    async fn require_fresh_auth_hoop_gates_stale_and_machine_sessions() {
+    async fn require_fresh_auth_hoop_gates_stale_sessions() {
         // Fresh → proceeds.
         let res = salvo::test::TestClient::get("http://localhost/x")
             .send(&hoop_service(inject_fresh_session))
@@ -751,12 +758,17 @@ mod tests {
             "the 403 must carry the re-auth signal"
         );
 
-        // API key, fresh timestamp → still refused (M-12: machine identities
-        // never satisfy the human gate).
+        // API key, fresh timestamp → PROCEEDS (C1: freshness is auth_time
+        // for every token; the M-12 typ refusal is gone). The hoop itself
+        // is unchanged — only its machine refusal went.
         let res = salvo::test::TestClient::get("http://localhost/x")
             .send(&hoop_service(inject_apikey_session))
             .await;
-        assert_eq!(res.status_code.expect("status"), StatusCode::FORBIDDEN);
+        assert_eq!(
+            res.status_code.expect("status"),
+            StatusCode::OK,
+            "a freshly minted API key passes the hoop like any fresh session"
+        );
 
         // No session → fail closed.
         let service = Service::new(

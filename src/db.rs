@@ -171,11 +171,13 @@ pub struct JwtData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
     /// Token-type marker in the payload: `None` for ordinary sessions;
-    /// `Some(API_KEY_TYP)` for a long-lived API key. Read via
-    /// `TokenPayload::typ()` so `ValidateOpts::reject_typ` can refuse the
-    /// type on session-only flows (refresh, credential mutation). Absent
-    /// from the wire for sessions (`skip_serializing_if`), so existing
-    /// tokens verify unchanged and `serde(default)` keeps them deserializable.
+    /// `Some(API_KEY_TYP)` for a long-lived API key; `Some(OIDC_ACCESS_TYP)`
+    /// for OIDC access tokens. INFORMATIONAL (R6): no gate reads it for
+    /// authorization — the sole surviving refusal is `refresh_jwt`'s direct
+    /// U13 check ("is this token refreshable?"), a routing read at that one
+    /// call site. Absent from the wire for sessions (`skip_serializing_if`),
+    /// so existing tokens verify unchanged and `serde(default)` keeps them
+    /// deserializable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typ: Option<String>,
     /// OIDC scope string (bearer access tokens); None for sessions/keys.
@@ -190,8 +192,9 @@ pub struct JwtData {
 }
 
 /// The payload `typ` marker stamped on a long-lived API key (see
-/// `apikey::mint`). An API key is a session JWT carrying this marker; every
-/// accept/reject path discriminates on it via `TokenPayload::typ()`.
+/// `apikey::mint`). An API key is a session JWT carrying this marker.
+/// Informational under R6 — the one read that remains is `refresh_jwt`'s
+/// direct U13 refusal (keys never self-extend), via `TokenPayload::typ()`.
 pub const API_KEY_TYP: &str = "api_key+jwt";
 
 /// Informational marker on OIDC access tokens (paths 5-7). Read by no gate (U11).
@@ -281,7 +284,7 @@ impl Tenant {
     /// `current_key(domain)` and `aud = domain` (via `client_id`). It
     /// assembles NO payload — `crate::jwt::jwt_authenticate` remains the
     /// single encoder (R2's "collapse": the wrapper carries no divergent
-    /// logic; the OIDC inline copies it once replaced are gone).
+    /// logic; the OIDC inline copies it replaced have been collapsed).
     pub async fn jwt_authenticate<T: Serialize + Clone>(
         &mut self,
         issuer: &str,
@@ -506,8 +509,9 @@ impl Tenant {
                 amr: None,
                 acr: None,
                 access_token: None,
-                // Mint time; inert for an API key (it cannot refresh and is
-                // refused on session-only flows).
+                // Mint time = the sudo-window freshness (C1: every token is
+                // auth_time-fresh for 15 min). The one key-specific refusal
+                // is U13 — it cannot refresh.
                 auth_time: None,
             },
         )?;
@@ -521,20 +525,22 @@ impl Tenant {
         jwt: &str,
         minutes: i32,
     ) -> Result<String> {
-        // API keys live until `exp` or explicit revoke — they are NOT
-        // refreshed. `reject_typ` refuses the marker here so a stolen or
-        // long-lived API key can never enter the rotation chain (and the
-        // `Revoked` arm below won't poison an interactive session family on
-        // its behalf — a `TypeMismatch` is a plain refusal, not a replay).
+        // U13 — the SOLE surviving `typ` gate in the tree (R6's one
+        // exception): API keys never self-extend. Validation here is plain
+        // (no `ValidateOpts` feature); the refusal below is a DIRECT
+        // check — a refresh-routing read ("is this token refreshable?"),
+        // consistent with typ-as-routing — so a stolen or long-lived key
+        // can never enter the rotation chain. Keys live until `exp` or
+        // explicit revoke. Every OTHER typ gate is gone: freshness is
+        // auth_time-only (C1, `verify::session_is_fresh`), userinfo accepts
+        // refresh tokens (C3); the router-mounted hoops go with R6 too (C5,
+        // its own step).
         let decision = match crate::utils::validate_token::<JwtData>(
             self,
             issuer,
             domain,
             jwt,
-            crate::utils::ValidateOpts {
-                reject_typ: Some(API_KEY_TYP),
-                ..Default::default()
-            },
+            crate::utils::ValidateOpts::default(),
         )
         .await
         {
@@ -563,6 +569,14 @@ impl Tenant {
             }
             Err(e) => return Err(anyhow::anyhow!("{e}")),
         };
+        // U13: the sole R6 exception — a direct refusal, not a primitive
+        // feature. Keys live until `exp` or explicit revoke. (`typ()` is
+        // `Option<&str>` — no deref needed; compare directly.)
+        if decision.claims.data.typ() == Some(API_KEY_TYP) {
+            return Err(anyhow::anyhow!(
+                "an API key cannot refresh — keys live until exp or explicit revoke"
+            ));
+        }
         // H4: a family poisoned by an earlier reuse detection refuses
         // every surviving chain member — the stolen token's successors
         // must not keep rotating (RFC 9700 §4.14.2 replay response,
@@ -3814,59 +3828,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reject_typ_flag_controls_refresh_token_acceptance() {
-        let (storage, _tmp) = refresh_test_env().await;
-        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
-        let key = tenant.current_key(DOMAIN).expect("signing key");
-        let token = crate::jwt::jwt_authenticate(
-            TEST_ISSUER,
-            "alice",
-            &serde_json::json!({ "typ": "refresh", "scope": "openid" }),
-            &key,
-            15,
-            crate::jwt::JwtOidcParams {
-                client_id: DOMAIN.to_string(),
-                nonce: None,
-                amr: None,
-                acr: None,
-                access_token: None,
-                auth_time: None,
-            },
-        )
-        .expect("refresh-typed token");
-
-        assert!(
-            matches!(
-                crate::utils::validate_token::<serde_json::Value>(
-                    &mut tenant,
-                    TEST_ISSUER,
-                    DOMAIN,
-                    &token,
-                    crate::utils::ValidateOpts {
-                        reject_typ: Some("refresh"),
-                        ..Default::default()
-                    },
-                )
-                .await,
-                Err(crate::utils::TokenReject::TypeMismatch)
-            ),
-            "userinfo-style validation must refuse refresh tokens"
-        );
-        assert!(
-            crate::utils::validate_token::<serde_json::Value>(
-                &mut tenant,
-                TEST_ISSUER,
-                DOMAIN,
-                &token,
-                crate::utils::ValidateOpts::default(),
-            )
-            .await
-            .is_ok(),
-            "introspection-style validation must still accept them"
-        );
-    }
-
-    #[tokio::test]
     async fn deactivated_user_cannot_authenticate() {
         let (storage, _tmp) = refresh_test_env().await;
         let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
@@ -5469,7 +5430,7 @@ mod tests {
     }
 
     /// An API key is accepted wherever a session is — the marker is
-    /// transparent to a plain (non-`reject_typ`) session-style validation.
+    /// informational under R6; plain session-style validation passes it.
     #[tokio::test]
     async fn api_key_is_accepted_as_a_session() {
         let (storage, _tmp) = refresh_test_env().await;
@@ -5506,8 +5467,11 @@ mod tests {
         assert!(decision.can_access);
     }
 
-    /// An API key must never enter the refresh chain — `refresh_jwt` refuses
-    /// the marker, so a long-lived token can neither rotate nor extend.
+    /// U13 (the sole R6 exception): an API key must never enter the refresh
+    /// chain — `refresh_jwt`'s DIRECT check refuses the marker, so a
+    /// long-lived token can neither rotate nor extend. The marker itself is
+    /// otherwise informational: the key still validates session-style and
+    /// still carries `typ == api_key+jwt` on the wire.
     #[tokio::test]
     async fn api_key_is_refused_on_refresh() {
         let (storage, _tmp) = refresh_test_env().await;
@@ -5529,29 +5493,33 @@ mod tests {
             .mint_api_key(TEST_ISSUER, DOMAIN, &session, None, HashSet::new())
             .await
             .expect("mint");
+        // The U13 pin: the direct refusal in `refresh_jwt` stands.
         assert!(
             tenant
                 .refresh_jwt(TEST_ISSUER, DOMAIN, &jwt, 15)
                 .await
                 .is_err(),
-            "an API key must not rotate"
+            "an API key must not rotate (U13)"
         );
-        assert!(
-            matches!(
-                crate::utils::validate_token::<JwtData>(
-                    &mut tenant,
-                    TEST_ISSUER,
-                    DOMAIN,
-                    &jwt,
-                    crate::utils::ValidateOpts {
-                        reject_typ: Some(API_KEY_TYP),
-                        ..Default::default()
-                    },
-                )
-                .await,
-                Err(crate::utils::TokenReject::TypeMismatch)
-            ),
-            "reject_typ must refuse the marker"
+        // …and the marker is informational everywhere else: the key still
+        // validates session-style, and the typ still rides the payload.
+        let decision = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            TEST_ISSUER,
+            DOMAIN,
+            &jwt,
+            crate::utils::ValidateOpts {
+                domain_bound: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the key still validates session-style");
+        assert!(decision.can_access);
+        assert_eq!(
+            decision.claims.data.typ.as_deref(),
+            Some(API_KEY_TYP),
+            "typ == api_key+jwt is informational, not a gate"
         );
     }
 
@@ -5995,6 +5963,59 @@ mod tests {
                 .is_err(),
             "a deactivated user must not assemble OIDC token data"
         );
+    }
+
+    /// Review Focus #2: an OIDC-shaped token — assembled by `oidc_token_data`
+    /// (Task 2's helper) and signed by the ONE encoder — PASSES session-style
+    /// validation. After unification the OIDC family decodes as `JwtData`
+    /// everywhere, and `domain_bound` binds on `JwtData.domain`, which every
+    /// bearer payload now carries. Audience acceptance is the author's
+    /// RBAC-only decision (spec: audience is not a janux concern; U7 — no
+    /// audience gating): a token unauthenticated-by-role is rejected by the
+    /// role set, not by its origin. Do NOT "fix" this by adding audience
+    /// checks here. Doubles as the decode-surface verification deferred from
+    /// Task 2's review.
+    #[tokio::test]
+    async fn oidc_shaped_token_passes_session_style_validation() {
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        tenant
+            .role_create(&bootstrap, "user", 0)
+            .await
+            .expect("role");
+        tenant
+            .user_add_role(&bootstrap, "alice", "user")
+            .await
+            .expect("grant");
+        let alice = tenant.user("alice").await.expect("alice");
+
+        let mfa: HashSet<String> = HashSet::new();
+        let jti = uuid::Uuid::new_v4().to_string();
+        let data = tenant
+            .oidc_token_data(alice.id, DOMAIN, &mfa, "openid profile", &jti, "client-a")
+            .await
+            .expect("assembly");
+        let token = tenant
+            .jwt_authenticate(TEST_ISSUER, DOMAIN, &data.user, &data, 15)
+            .await
+            .expect("sign");
+
+        let decision = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            TEST_ISSUER,
+            DOMAIN,
+            &token,
+            crate::utils::ValidateOpts {
+                domain_bound: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an OIDC-shaped token passes session-style validation");
+        assert!(decision.can_access);
+        assert_eq!(decision.claims.data.typ.as_deref(), Some(OIDC_ACCESS_TYP));
+        assert_eq!(decision.claims.data.domain, DOMAIN);
     }
 
     /// R1/R3 matrix: the three internal bearer paths — session mint,

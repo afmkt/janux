@@ -3548,19 +3548,18 @@ pub async fn userinfo(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     };
 
     // STEP 2: validate through the shared primitive (Step 1.1) — signature,
-    // expiry, issuer and revocation in one place. Decoded as Value with
-    // refresh tokens rejected by type, so a refresh token (typ="refresh")
-    // can never pass as an access token; an ID token fails the scope check
-    // below. No policy engine: userinfo serves claims, not authorization.
+    // expiry, issuer and revocation in one place. Decoded as Value. No typ
+    // gate (R6/C3): a refresh token presented here is accepted — the holder
+    // could mint an access token at `/token` anyway with the same claims
+    // (only the 30-day-vs-60-minute window differs); an ID token fails the
+    // scope check below. No policy engine: userinfo serves claims, not
+    // authorization.
     let decision = match crate::utils::validate_token::<serde_json::Value>(
         &mut tenant,
         &issuer,
         domain,
         &bearer,
-        crate::utils::ValidateOpts {
-            reject_typ: Some("refresh"),
-            ..Default::default()
-        },
+        crate::utils::ValidateOpts::default(),
     )
     .await
     {
