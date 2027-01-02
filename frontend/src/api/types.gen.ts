@@ -4479,7 +4479,7 @@ export type OpenapiApikeyMintErrors = {
      */
     401: OpenapiUtilsApiProblem;
     /**
-     * API keys cannot mint other API keys
+     * Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)
      */
     403: OpenapiUtilsApiProblem;
     /**
@@ -4520,7 +4520,7 @@ export type OpenapiApikeyRevokeErrors = {
      */
     401: OpenapiUtilsApiProblem;
     /**
-     * API keys cannot revoke
+     * Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)
      */
     403: OpenapiUtilsApiProblem;
     /**

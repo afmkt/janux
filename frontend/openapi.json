@@ -8055,7 +8055,7 @@
                 }
               }
             },
-            "description": "API keys cannot mint other API keys"
+            "description": "Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)"
           },
           "409": {
             "content": {
@@ -8133,7 +8133,7 @@
                 }
               }
             },
-            "description": "API keys cannot revoke"
+            "description": "Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)"
           },
           "404": {
             "content": {

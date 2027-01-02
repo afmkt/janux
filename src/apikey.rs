@@ -807,6 +807,7 @@ pub fn resolve_api_key_roles(
         (status_code = 200, description = "API key minted", body = ApiResponse<ApiKeyData>),
         (status_code = 400, description = "Bad request / role escalation / empty label", body = ApiProblem),
         (status_code = 401, description = "No valid session", body = ApiProblem),
+        (status_code = 403, description = "Stale session: the step-up hoop requires a fresh authentication (X-Reauth-Required)", body = ApiProblem),
         (status_code = 409, description = "Label conflict: live / revoked / expired-other-owner", body = ApiProblem),
         (status_code = 500, description = "Signing failure", body = ApiProblem),
     )

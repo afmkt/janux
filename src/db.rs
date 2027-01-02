@@ -570,8 +570,7 @@ impl Tenant {
             Err(e) => return Err(anyhow::anyhow!("{e}")),
         };
         // U13: the sole R6 exception — a direct refusal, not a primitive
-        // feature. Keys live until `exp` or explicit revoke. (`typ()` is
-        // `Option<&str>` — no deref needed; compare directly.)
+        // feature. Keys live until `exp` or explicit revoke.
         if decision.claims.data.typ() == Some(API_KEY_TYP) {
             return Err(anyhow::anyhow!(
                 "an API key cannot refresh — keys live until exp or explicit revoke"
