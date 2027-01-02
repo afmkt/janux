@@ -277,6 +277,11 @@ pub struct Tenant {
 }
 
 impl Tenant {
+    /// Thin internal-family convenience: key selection via
+    /// `current_key(domain)` and `aud = domain` (via `client_id`). It
+    /// assembles NO payload — `crate::jwt::jwt_authenticate` remains the
+    /// single encoder (R2's "collapse": the wrapper carries no divergent
+    /// logic; the OIDC inline copies it once replaced are gone).
     pub async fn jwt_authenticate<T: Serialize + Clone>(
         &mut self,
         issuer: &str,
@@ -385,7 +390,11 @@ impl Tenant {
             groups,
             typ: None,
             scope: None,
-            jti: None,
+            // U14: per-mint uniqueness — string-based revocation blacklists
+            // the full token string, so a same-second re-mint with no entropy
+            // left would be born revoked (the random nonce it replaced was
+            // the old noise source; now_v7 is time-ordered).
+            jti: Some(uuid::Uuid::now_v7().to_string()),
             client_id: None,
         };
         let jwt = jwt_authenticate(
@@ -396,7 +405,7 @@ impl Tenant {
             minutes,
             JwtOidcParams {
                 client_id: domain.to_string(),
-                nonce: Some(uuid::Uuid::new_v4().to_string()),
+                nonce: None,
                 amr: amr_values(mfa),
                 acr: acr_value(mfa),
                 access_token: None,
@@ -481,7 +490,8 @@ impl Tenant {
             groups: session.groups.clone(),
             typ: Some(API_KEY_TYP.to_string()),
             scope: None,
-            jti: None,
+            // U14: per-mint uniqueness — see the session-mint site.
+            jti: Some(uuid::Uuid::now_v7().to_string()),
             client_id: None,
         };
         let jwt = jwt_authenticate(
@@ -492,7 +502,7 @@ impl Tenant {
             minutes,
             JwtOidcParams {
                 client_id: domain.to_string(),
-                nonce: Some(uuid::Uuid::new_v4().to_string()),
+                nonce: None,
                 amr: None,
                 acr: None,
                 access_token: None,
@@ -617,6 +627,11 @@ impl Tenant {
         // rotation — without this, group roles and paths silently drop out of
         // every token at the first refresh.
         d.groups = self.group_name_paths(user.id).await.unwrap_or_default();
+        // U14: a FRESH jti per rotation — the successor must never reproduce
+        // the presented token (string-based revocation would then blacklist
+        // the successor at birth; the nonce it replaced was the old entropy
+        // source).
+        d.jti = Some(uuid::Uuid::now_v7().to_string());
         // G-90: a client-shortened session stays shortened across
         // rotation — re-mint with the lifetime the presented token
         // itself carried (exp − iat), clamped into [1, `minutes`].
@@ -636,7 +651,7 @@ impl Tenant {
             presented_minutes,
             JwtOidcParams {
                 client_id: domain.to_string(),
-                nonce: Some(uuid::Uuid::new_v4().to_string()),
+                nonce: None,
                 amr: amr_values(&d.mfa),
                 acr: acr_value(&d.mfa),
                 access_token: None,
@@ -5980,5 +5995,189 @@ mod tests {
                 .is_err(),
             "a deactivated user must not assemble OIDC token data"
         );
+    }
+
+    /// R1/R3 matrix: the three internal bearer paths — session mint,
+    /// API-key mint, refresh successor — share ONE shape on the wire: the
+    /// same `JwtData` superset fields, `aud = domain` (no client row), no
+    /// nonce noise (D-d), `jti` stamped per mint (U14 — the uniqueness
+    /// source that replaced the nonce), and `scope`/`client_id` left None.
+    /// Only the `typ` stamp differs (None / `api_key+jwt` / None).
+    #[tokio::test]
+    async fn bearer_paths_share_one_shape() {
+        let _gate = crate::test_gate::store().await;
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        tenant
+            .role_create(&bootstrap, "user", 0)
+            .await
+            .expect("role");
+        tenant
+            .user_add_role(&bootstrap, "alice", "user")
+            .await
+            .expect("role grant");
+
+        // (a) session mint
+        let alice = tenant.user("alice").await.expect("alice");
+        let session = tenant
+            .authenticate_jwt_by_id(&HashSet::new(), TEST_ISSUER, DOMAIN, alice.id, 15)
+            .await
+            .expect("session");
+
+        // (b) API key minted FROM the session's decoded claims — the same
+        // JwtData the wire carries.
+        let session_claims =
+            jwt_decode::<JwtData>(&session, crate::jwt::VERIFICATION_GRACE_MINUTES, &mut tenant)
+                .await
+                .expect("session decodes as JwtData")
+                .claims;
+        let (api_key, _secs) = tenant
+            .mint_api_key(
+                TEST_ISSUER,
+                DOMAIN,
+                &session_claims.data,
+                None,
+                session_claims.data.roles.clone(),
+            )
+            .await
+            .expect("api key");
+
+        // (c) the refresh successor of the session token (never an API key:
+        // refresh refuses `api_key+jwt` by design until the U13 work).
+        let refreshed = tenant
+            .refresh_jwt(TEST_ISSUER, DOMAIN, &session, 15)
+            .await
+            .expect("refresh");
+
+        let mut jtis = Vec::new();
+        for (label, token, expect_typ) in [
+            ("session", session.as_str(), None),
+            ("api_key", api_key.as_str(), Some(API_KEY_TYP)),
+            ("refresh successor", refreshed.as_str(), None),
+        ] {
+            let claims = jwt_decode::<JwtData>(
+                token,
+                crate::jwt::VERIFICATION_GRACE_MINUTES,
+                &mut tenant,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{label} must decode as JwtData: {e}"))
+            .claims;
+            let data = &claims.data;
+            assert_eq!(data.domain, DOMAIN, "{label}: domain claim");
+            assert!(!data.roles.is_empty(), "{label}: roles must be non-empty");
+            assert_eq!(claims.aud, DOMAIN, "{label}: aud is the request domain");
+            assert_eq!(data.typ.as_deref(), expect_typ, "{label}: typ stamp");
+            assert!(
+                claims.nonce.is_none(),
+                "{label}: internal mints carry no nonce (D-d)"
+            );
+            assert!(data.scope.is_none(), "{label}: scope stays None");
+            let jti = data
+                .jti
+                .as_deref()
+                .unwrap_or_else(|| panic!("{label}: jti must be stamped (U14)"));
+            assert!(!jti.is_empty(), "{label}: jti must be non-empty");
+            jtis.push(jti.to_string());
+            assert!(
+                data.client_id.is_none(),
+                "{label}: client_id stays None"
+            );
+        }
+        let unique: std::collections::HashSet<&str> = jtis.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique.len(),
+            3,
+            "the three mints carry DISTINCT jtis (per-mint uniqueness, U14)"
+        );
+    }
+
+    /// U14 regression pin (rev-D-d): a rotation landing in the presented
+    /// token's `iat` second must NOT reproduce it byte-for-byte — revocation
+    /// blacklists the full token string, so an identical successor would be
+    /// BORN REVOKED. The random nonce this replaced was the old (noise)
+    /// uniqueness source; `jti` (time-ordered v7) is the canonical one.
+    #[tokio::test]
+    async fn same_second_rotation_successor_not_born_revoked() {
+        let _gate = crate::test_gate::store().await;
+        let (storage, _tmp) = refresh_test_env().await;
+        let mut tenant = storage.tenant_by_domain(DOMAIN).expect("tenant");
+        let bootstrap = crate::role::Caller::Bootstrap;
+        tenant
+            .role_create(&bootstrap, "user", 0)
+            .await
+            .expect("role");
+        tenant
+            .user_add_role(&bootstrap, "alice", "user")
+            .await
+            .expect("role grant");
+        let alice = tenant.user("alice").await.expect("alice");
+
+        // Force the collision: mint and rotate until a rotation lands in the
+        // presented token's `iat` second (mint→refresh is sub-millisecond, so
+        // this hits on the first or second attempt; the cap keeps a
+        // pathological clock from spinning forever).
+        let mut attempts = 0;
+        let (session, refreshed) = loop {
+            attempts += 1;
+            assert!(
+                attempts <= 100,
+                "no same-second collision observed in 100 mint/rotate attempts"
+            );
+            let session = tenant
+                .authenticate_jwt_by_id(&HashSet::new(), TEST_ISSUER, DOMAIN, alice.id, 15)
+                .await
+                .expect("session");
+            let refreshed = tenant
+                .refresh_jwt(TEST_ISSUER, DOMAIN, &session, 15)
+                .await
+                .expect("refresh");
+            let s_iat = jwt_decode::<JwtData>(
+                &session,
+                crate::jwt::VERIFICATION_GRACE_MINUTES,
+                &mut tenant,
+            )
+            .await
+            .expect("decode session")
+            .claims
+            .iat;
+            let r_iat = jwt_decode::<JwtData>(
+                &refreshed,
+                crate::jwt::VERIFICATION_GRACE_MINUTES,
+                &mut tenant,
+            )
+            .await
+            .expect("decode successor")
+            .claims
+            .iat;
+            if s_iat == r_iat {
+                break (session, refreshed);
+            }
+            // Otherwise the rotation crossed a second boundary — try again
+            // until a same-second pair actually exercises the collision class.
+        };
+
+        assert_ne!(
+            session, refreshed,
+            "a same-second rotation must not reproduce the presented token byte-for-byte"
+        );
+        assert!(
+            !InvalidJwt::global().is_valid(&refreshed).await,
+            "the successor must not be born revoked"
+        );
+        let decision = crate::utils::validate_token::<JwtData>(
+            &mut tenant,
+            TEST_ISSUER,
+            DOMAIN,
+            &refreshed,
+            crate::utils::ValidateOpts {
+                domain_bound: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the successor validates cleanly after rotation");
+        assert_eq!(decision.claims.data.user, alice.id.to_string());
     }
 }
